@@ -8,11 +8,14 @@
 // below one of them (for example internal/proxy/wire) has no row and is
 // refused until a row is added here and in design 11. "tools/*" matches one
 // directory level. A package's test files follow its row plus
-// internal/testkit.
+// internal/testkit, plus what its row lists in testAllow: the test files of
+// internal/probe may also import internal/fakebroker (design 15: probes are
+// tested by golden tests against the fake broker), and nothing wider.
 package archtest
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -35,6 +38,10 @@ type row struct {
 	anything bool     // may import any package
 	noImport bool     // no package may import it
 	testOnly bool     // only _test.go files may import it
+
+	// testAllow lists what only the package's test files may import besides
+	// internal/testkit (design 15).
+	testAllow []string
 }
 
 // internalPaths turns short package names into module-relative paths.
@@ -64,7 +71,11 @@ func lookup(pkg string) (row, bool) {
 	case "config":
 		return row{name: "config", allow: internalPaths("model", "validate", "secret")}, true
 	case "probe":
-		return row{name: "probe", allow: internalPaths("model", "secret")}, true
+		return row{
+			name:      "probe",
+			allow:     internalPaths("model", "secret"),
+			testAllow: internalPaths("fakebroker"),
+		}, true
 	case "state", "proxy", "admin", "metrics", "sysinfo":
 		return row{name: "state, proxy, admin, metrics, sysinfo", allow: internalPaths("model")}, true
 	case "fakebroker":
@@ -135,6 +146,9 @@ func Check(pkg string, isTest bool, imp string) error {
 	if isTest && imp == testkitPkg {
 		return nil
 	}
+	if isTest && slices.Contains(from.testAllow, imp) {
+		return nil
+	}
 	return fmt.Errorf("%s imports %s, which its row %q of the import table does not allow (it may import %s): "+
 		"move the shared type or seam to internal/model, or %s",
 		who, imp, from.name, allowedText(from, isTest), fixHint)
@@ -145,6 +159,7 @@ func allowedText(r row, isTest bool) string {
 	list := append([]string(nil), r.allow...)
 	if isTest {
 		list = append(list, testkitPkg)
+		list = append(list, r.testAllow...)
 	}
 	if len(list) == 0 {
 		return "nothing"

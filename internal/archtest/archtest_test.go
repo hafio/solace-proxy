@@ -296,6 +296,8 @@ func checkCases() []checkCase {
 					continue
 				}
 				allowed := test && imp == "testkit"
+				// Design 15: probe tests run against the fake broker.
+				allowed = allowed || (test && pkg == "probe" && imp == "fakebroker")
 				for _, a := range list {
 					allowed = allowed || a == imp
 				}
@@ -366,8 +368,13 @@ func checkCases() []checkCase {
 	add("internal/app", false, "internal/app", "imports internal/app")
 
 	// Test files follow the row of their package plus testkit, and no more:
-	// probe tests do not get fakebroker (design 15 does not say they do).
-	add("internal/probe", true, "internal/fakebroker", "imports internal/fakebroker")
+	// only the probe tests also get fakebroker (design 15: golden tests
+	// against the fake broker); a non-test file of probe, and the test files
+	// of the other packages, do not.
+	add("internal/probe", true, "internal/fakebroker", "")
+	add("internal/probe", false, "internal/fakebroker", "imports internal/fakebroker",
+		"row \"probe\"", "internal/model, internal/secret")
+	add("internal/state", true, "internal/fakebroker", "imports internal/fakebroker")
 	add("internal/proxy", true, "internal/fakebroker", "imports internal/fakebroker")
 	add("internal/app", true, "internal/fakebroker", "imports internal/fakebroker")
 
@@ -390,7 +397,7 @@ func checkCases() []checkCase {
 		"move the shared type or seam to internal/model",
 		"docs/plan/design.md section 11", "internal/archtest/rules.go")
 	add("internal/probe", true, "internal/state", "imports internal/state",
-		"row \"probe\"", "internal/model, internal/secret, internal/testkit")
+		"row \"probe\"", "internal/model, internal/secret, internal/testkit, internal/fakebroker")
 	add("internal/state", false, "internal/testkit", "test files only",
 		"keep the import in a _test.go file", "docs/plan/design.md section 11")
 	add("internal/model", false, "tools/labcapture", "no package may import it",

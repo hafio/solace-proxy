@@ -13,7 +13,7 @@ yet.
 | --- | --- |
 | `internal/model`, `validate`, `secret` (exist) | nothing |
 | `config` (planned) | `model`, `validate`, `secret` |
-| `probe` (planned) | `model`, `secret` |
+| `probe` (exists) | `model`, `secret`; its test files also `fakebroker` |
 | `proxy` (exists in part), `state`, `admin`, `metrics`, `sysinfo` (planned) | `model` |
 | `fakebroker` (exists) | `model` |
 | `testkit` (exists) | `model`; imported by test files only |
@@ -84,6 +84,24 @@ What exists so far, and what each package must not do:
   `RouteTableStore` publishes the whole set through one atomic pointer,
   so a reload swaps every table in one step. The package parses no TLS
   itself.
+- `internal/probe`: asks every node what it is. One `http.Transport` per
+  node (no environment proxy, no keep-alive, no compression, no redirects,
+  HTTP/1.1, TLS 1.2 or later; name resolution and the handshake run inside
+  the one request deadline). Two probers: P1 `show redundancy` and, in
+  `dr` mode, P2a `show message-vpn *` with a paging loop whose cookie is
+  checked against an allow-list before it is sent back. Every failure
+  ends in one class (timeout, connect, tls, auth, redirect, http,
+  execute, parse) and every text from a broker passes `model.BrokerText`.
+  One goroutine, the round runner, owns all per-node state: it ticks on
+  the injected clock, skips missed ticks, closes a round when every
+  request has ended or at tick + interval - 1 s, and hands exactly one
+  `model.RoundResult` per round to the sink. A rejected credential starts
+  a per-node backoff shared by both request kinds; a reload ends it. A
+  DNS task refreshes addresses (the last good answer is kept) and a
+  watchdog emits synthetic results when nothing was published for
+  `(fall + 1) * interval`. `app` drives it with `New`, `Start`, `Reload`
+  and `Close`; `Close` joins every goroutine. Credentials never reach a
+  log line, an error or a request URL.
 - `internal/archtest`: the import test. It holds the rule table
   (`rules.go`) and the tree walk (`archtest_test.go`); nothing imports it.
 - `cmd/solace-proxy`: flags and subcommands, and the stamped version. It
