@@ -1,0 +1,2380 @@
+# Design
+
+Target design for v1 (revision 2, after the plan review). Fact references
+(`F-xx`) point to `facts.md`. Items a lab result may change are marked
+`[LAB]`; WO-05 folds the results back into this file. Signal items carry no
+`[LAB]` mark: under H33 the human's statements and the measurements F-M1 to
+F-M11 are the design basis, and the signal captures (`scenarios.md` 6.2)
+are confirmations that block no work order.
+
+The signal logic was rewritten on 2026-12-17 from `scenarios.md` (H30 to
+H33), which is normative for it (section 4); the lines that carry it in
+sections 2, 3, 4, 5, 7, 9, 10 and 13 to 16 have had one independent review,
+whose decisions are applied (2026-12-17). The conflict hold (H34,
+2026-12-18; `scenarios.md` R30) is applied in sections 1, 3, 4, 5, 7, 9 and
+14 to 16; it has had one independent review, whose decisions are applied
+(2026-12-18).
+
+Transparent mode and the source allow-list (H15, added 2026-12-17: 6.2,
+6.7 and the lines that point there) have had one verification pass, not
+the two full review passes (README section 9).
+
+The answers H25 to H29 (instance-agnostic config and replicas in 3 and 14,
+the Compose transparent set in 13 and 10, the library and reload answers
+in 7 and 9) were added later the same day and have had no review pass.
+
+## 1. Principles
+
+1. The proxy routes; the broker enforces. A wrong or stale route must end in
+   a broker-side rejection, never in data reaching the wrong place.
+2. One target per route at any time. Ambiguity (two actives) keeps the
+   originally active target for `hold`, then refuses new connections
+   (H34, R30); it never splits traffic.
+3. The data path carries bytes only. The single exception is reading the TLS
+   ClientHello to get the SNI name, done by `crypto/tls`.
+4. Established connections are never closed by a routing change (H6).
+5. Every operator value passes the validation gate before use. Nothing an
+   operator or a client supplies is interpolated into a URL, a command or a
+   structured format.
+6. A systemic misconfiguration stops startup (or rejects a reload) with an
+   actionable error. A single bad runtime item (one probe, one connection) is
+   skipped and counted.
+7. No global state. Packages export factory functions; state lives in the
+   returned value; clock, dialer, logger and metrics are injected.
+8. A problem with one VPN, one listener or one node must not take capacity
+   from the others.
+
+## 2. Topology and modes
+
+- A group is 1 or 2 sites. A site is 1 or 2 nodes. A group names at least
+  two brokers in total (H24). The monitor node is never configured (it
+  carries no traffic, F-H10); one configured by mistake is excluded by the
+  role guard (4.3, R11, SC14).
+- `mode: ha` requires exactly 1 site with exactly 2 nodes. `mode: dr`
+  requires exactly 2 sites, of 1 or 2 nodes each, and at least one VPN. A
+  mismatch is a load error. A one-node site exists only in `dr` mode.
+- Four named deployment shapes (H16); they are the complete list of valid
+  topologies (H24):
+
+  | Shape | Mode | Sites and nodes |
+  | --- | --- | --- |
+  | HA only | `ha` | 1 site, 2 nodes |
+  | DR only | `dr` | 2 sites, 1 node each (a replicated pair of brokers without HA redundancy) |
+  | HA with DR | `dr` | 2 sites, 2 nodes each |
+  | HA with DR on one site only | `dr` | 2 sites, one with 2 nodes and one with 1 node |
+
+  A group that names a single broker is refused at load (H24): the proxy
+  needs at least two brokers to choose between. A `mode: ha` group of one
+  node is a load error whose message names the fix (3).
+- A one-node site has no HA election to follow. Its single node is read
+  like any node (R12): a standalone broker reports `Primary` with the
+  primary virtual router `Local Active` (F-M4, F-M9), so it is the site's
+  active node while it answers so, and its VPNs are read with
+  `show message-vpn *` like those of any resolved node (R19). No `standby`
+  node exists on it: a slot that needs one there resets with
+  `standby-unavailable` (R23 row 6), and a `standby` node
+  selector that can never find one is a load error (5). Each site is
+  judged by its own node count. In the asymmetric shape the two-node site
+  follows its HA election and the one-node site has none, so of the two
+  `standby` node slots only the one that falls on the two-node site
+  resolves: `active/standby` while that site is the active site,
+  `standby/standby` while it is the standby site.
+- In `ha` mode the question is "which node is HA-active". No VPN is involved.
+- In `dr` mode the question is asked per VPN: "at which site does the
+  HA-active node read this VPN `Up`" (the active site, R19 to R21; no
+  configured replication role is read), "and which node is HA-active
+  there" (R13).
+- The four roles for a VPN: `active/active` (active site, active node),
+  `active/standby`, `standby/active`, `standby/standby`. They are called
+  slots. Every route selects one slot; the default is `active/active` (H4).
+
+## 3. Configuration
+
+One YAML file, strict: unknown keys, duplicate keys and wrong types are
+errors. No environment expansion inside the file. Secrets are referenced by
+file path only.
+
+```yaml
+version: 1
+mode: dr                         # ha | dr
+group: emea-prod                 # label for logs and metrics
+
+sites:                           # ha: 1 site of 2 nodes; dr: 2 sites
+  - name: site-a
+    nodes:                       # dr: 1 or 2 per site; ha: exactly 2
+      - name: a1
+        host: broker-a1.dc1.example.internal   # data-plane address
+        probe_host: ""           # optional address for probes; default: host
+      - name: a2
+        host: broker-a2.dc1.example.internal
+  - name: site-b
+    nodes:
+      - { name: b1, host: broker-b1.dc2.example.internal }
+      - { name: b2, host: broker-b2.dc2.example.internal }
+
+probes:
+  interval: 3s                   # 2s..60s; a round closes at tick + interval - 1s
+  rise: 2                        # 2..10; a floor (scenarios.md 3.9)
+  fall: 3                        # 1..10
+  dns_refresh: 30s
+  semp:                          # required in every mode: SEMP v1 is the only signal
+    scheme: https                # https; http needs allow_plaintext
+    port: 1943                   # default: 1943 with https, 8080 with http
+    allow_plaintext: false       # named opt-in for scheme http
+    timeout: 5s                  # 1s..30s and at most 2 x interval - 1s
+    username_file: /run/secrets/semp-username
+    password_file: /run/secrets/semp-password
+  tls:                           # for https SEMP
+    ca_file: ""                  # PEM bundle; empty means system roots
+    server_name: ""              # optional name to verify instead of the host
+    insecure_skip_verify: false  # named opt-in, warned at every load
+
+resolution:
+  hold: 15s                      # 0..10m; for a silent target (R14) and a conflict (R30)
+
+transparent:                     # instance-wide, used only with upstream_source: client
+  topology: active-passive       # active-passive | multi-active (6.7, E47)
+
+vpns:                            # dr only
+  - name: orders                 # replicated VPN (default)
+  - name: payments               # replicated VPN (the SNI route below)
+  - name: audit
+    pinned_site: site-a          # not replicated: always this site
+
+listeners:
+  - name: orders-smf
+    bind: "0.0.0.0:55555"        # port 1024..65535
+    protocol: tcp                # tcp | tcps | ws | wss | http | https
+    backend_port: 55555
+    backend_port_overrides: {}   # node name -> port
+    vpn: orders
+    target: { site: active, node: active }
+    max_connections: 0           # 0 means no listener cap
+    allow_sources: []            # CIDR prefixes or addresses; [] = all
+    upstream_source: proxy       # proxy | client (transparent, 6.7)
+  - name: tls-shared
+    bind: "0.0.0.0:55443"
+    protocol: tcps
+    backend_port: 55443
+    sni:
+      peek_timeout: 5s
+      no_sni: reject             # reject | default
+      unknown_sni: reject        # reject | default
+      default: null              # optional: { vpn, target } or a named site
+      routes:
+        - host: orders.msg.example.com
+          vpn: orders
+        - host: "*.pay.example.com"
+          vpn: payments
+
+limits:
+  max_connections: 20000         # global
+  max_peeks: 1024                # per listener, connections in SNI peek
+  max_dials_per_node: 512        # connections dialling one node
+  max_per_source: 0              # per client address; 0 disables
+  handshake_timeout: 10s         # accept to relay start, absolute
+  dial_timeout: 5s               # per address, inside handshake_timeout
+  half_close_timeout: 60s        # after one direction ends
+  fd_check: enforce              # enforce | warn
+
+keepalive:
+  client:   { idle: 15s, interval: 5s, count: 3 }
+  upstream: { idle: 15s, interval: 5s, count: 3 }
+  user_timeout: 10s              # Linux TCP_USER_TIMEOUT per leg: a
+                                 # duration (default 10s), auto (idle +
+                                 # interval * count), or 0 (off)
+
+admin:
+  bind: "0.0.0.0:9900"
+  pprof: false                   # allowed only on a loopback bind
+
+log:
+  level: info                    # debug | info | warn | error
+  connections: errors            # off | errors | all
+
+reload:
+  watch_interval: 0s             # 0: SIGHUP only
+
+shutdown:
+  pre_stop_delay: 0s
+  drain_timeout: 20s
+  close_spread: 5s
+```
+
+The sample shows every key of the probe and resolution blocks; `interval`,
+`rise`, `fall`, `semp.timeout` and `hold` carry their defaults
+(`scenarios.md` 3.7, 3.9). Removed 2026-12-17 (`scenarios.md` 3.9):
+`probes.timeout`, `probes.ha_signal`, the `probes.health_check` block with
+the health-check port and its paths, `probes.semp.enabled`,
+`resolution.dr_role_hold` and `resolution.require_vpn_up`; the strict
+parse refuses each as an unknown key. The VPN `audit` is pinned here; the
+scenarios of `scenarios.md` 4.2 use a replicated `audit` instead, as that
+section notes.
+
+Validation (all problems are collected and reported together). Every field
+has a registered rule; a test walks the config struct by reflection and
+fails when a field has none.
+
+| Field | Rule |
+| --- | --- |
+| `group`, site, node, listener names | `[a-z0-9]([a-z0-9-]*[a-z0-9])?`, at most 48 characters, unique in scope |
+| `host`, `probe_host`, `probes.tls.server_name` | RFC 1123 host name or IP literal (`server_name`: name only, no wildcard); no scheme, port, path, user info, whitespace |
+| VPN name | 1 to 32 characters, printable ASCII only (0x20 to 0x7E), not `*` and not `?`, no leading or trailing space; inner spaces allowed (F-X1, F-M1, U13, E31); unique among `vpns`. Anything else is a load error naming the key and the quoted value. It is never put into a request (P2a asks for `*`, 4.1). It is compared with reply text after that text is trimmed (4.1 step 5, E26), so a name with outer spaces could never match; invisible and non-ASCII characters are refused here, at the boundary. It is written to logs, metrics and `/status` encoded for each (9) |
+| SNI host | DNS name, lower-cased at load, optional single leading `*.`; duplicates on one listener refused |
+| Ports | 1..65535; bind ports 1024..65535 (A7), with the hint to publish the low port from the runtime (on host networking, the transparent set: a host nft redirect, 13) |
+| `bind`, `admin.bind` | IP literal and port; unique across listeners and admin |
+| `allow_sources` entries | IPv4 or IPv6 CIDR prefix or single address (taken as /32 or /128); canonical prefix (host bits set is a load error that prints the canonical form); an IPv4-mapped IPv6 entry is refused with its IPv4 form as the hint; no duplicates on one listener after canonicalization; at most 256 entries per listener |
+| File paths | absolute, clean, no `..` |
+| Enums | `mode`, `protocol`, `probes.semp.scheme`, policies, `upstream_source`, `transparent.topology`, `fd_check`, `log.*`: fixed word lists |
+| References | listener and route `vpn`, `sni.default.vpn` name a declared VPN; `target.site` is `active`, `standby` or a declared site; `pinned_site` is a declared site; `backend_port_overrides` keys are declared nodes |
+| Durations | `interval` 2s..60s (R2); `semp.timeout` 1s..30s and at most `2 * interval - 1s` (R3; cross-field rule below); `dns_refresh` 5s..1h; `hold` 0..10m; `peek_timeout` 1s..30s; `handshake_timeout` 1s..60s; `dial_timeout` 1s..30s and at most `handshake_timeout`; `half_close_timeout` 1s..10m; keepalive `idle` 1s..2h and `interval` 1s..5m; `user_timeout` `auto`, 0 or 1s..1h; `watch_interval` 0 or 1s..10m; `pre_stop_delay` 0..5m; `drain_timeout` 0..1h; `close_spread` 0..5m |
+| Counts | `version` is 1; `rise` 2..10 (a floor: a node that turns active is confirmed only in a round after its first `A`, `scenarios.md` 3.9); `fall` 1..10; keepalive `count` 1..20; `limits.max_connections` 1..1000000; `max_peeks`, `max_dials_per_node` 1..65536; listener `max_connections` and `max_per_source` 0 or more (0 = off) |
+
+Optional keys: for `probe_host`, `probes.tls.ca_file` and
+`probes.tls.server_name` an empty string means not set (then `host`, the
+system roots and the probe host apply). `probes.semp.port` defaults to 1943
+with `scheme: https` and to 8080 with `scheme: http` (F-H7).
+
+Cross-field rules: `mode: ha` needs exactly one site of exactly two nodes
+(H24); a one-node `ha` group is refused with: `group "<name>" in mode ha
+names one broker; the proxy needs at least two brokers to choose between;
+add the second node of the HA pair, or use mode dr with two sites`. A `dr`
+group has two sites of one or two nodes each, so it always has at least two
+brokers. `sni` only on `tcps`, `wss`, `https`. In `dr` mode a
+listener has exactly one of `vpn`, `sni`, or a `target.site` that names a
+site. An SNI route and the SNI default each have exactly one of `vpn` or a
+`target.site` that names a site. So a `vpn` together with a named site is
+always a load error. In `ha` mode `vpns`, `vpn` and `sni` are errors.
+The `probes.semp` block with `username_file` and `password_file` is
+required in every mode, `ha` included (H30); a config without it, or
+without either file key, is refused by load and by `check-config`, for
+example `config: probes.semp.password_file "": required in every mode,
+SEMP v1 is the only signal; mount the password of the read-only SEMP user
+as a file and name its path here`. `check-config` always checks that the
+block and both file keys are present; it checks that the files exist and
+are readable only with `--files`, since it may run where the secrets are
+not mounted.
+`probes.semp.timeout` is at most `2 * probes.interval - 1s` (R3); a larger
+value is refused with an error that names both keys and both values, for
+example `config: probes.semp.timeout "5s": above 2 x probes.interval - 1s
+= 3s (probes.interval "2s"); set probes.semp.timeout to 3s or less, or
+probes.interval to 3s or more`. An `interval` below 2 s is refused by its
+range: `config: probes.interval "1s": below 2s (a round closes at its tick
++ interval - 1s); set 2s or more`. A `rise` of 1 is refused by its range
+too: `config: probes.rise "1": below 2 (a node must be confirmed in a
+round after its first active answer, scenarios.md 3.9); set 2 or more`. A
+policy value `default` (`no_sni`, `unknown_sni`) needs `sni.default`.
+`semp.scheme: http` is refused unless `allow_plaintext` is true.
+`admin.pprof` is refused unless `admin.bind` is a loopback address. Until
+WO-16, `target` accepts only `{site: active, node: active}`. Until WO-22,
+`upstream_source` accepts only `proxy`; from then on `client` is accepted
+on every protocol, and a non-Linux build refuses it at `run` while
+`check-config` parses it on any OS (6.7). A config with any listener on
+`upstream_source: client` refuses a wildcard `admin.bind` (the unspecified
+address of either family: `0.0.0.0`, `::` or `::ffff:0.0.0.0`), because
+the transparent sets run on host networking (13); the error names the
+fix: a loopback or a specific address. With `transparent.topology:
+multi-active` (E47) every listener with `upstream_source: client` needs a
+non-empty `allow_sources`, the client networks of this instance (one
+address is allowed); otherwise the load is refused, for example `config:
+listeners[1].allow_sources []: required on a transparent listener when
+transparent.topology is multi-active; list the client networks of this
+instance, or set transparent.topology to active-passive`. With
+`active-passive` (the default) nothing is required. With `multi-active`
+and no listener on `upstream_source: client`, each successful load (start
+or reload) logs one WARN; an explicit `active-passive`, or the key absent,
+never warns. Bounds: at most
+64 listeners, 64 VPNs, 256 SNI routes per listener (they bound metric label
+sets). `mode`, `group`, `admin.bind` and `admin.pprof` are not reloadable.
+`allow_sources`, `upstream_source` and `transparent.topology` are
+reloadable; the first two apply to new connections only, and the topology
+only validates (E47); a reload that breaks the rule above is rejected like
+any load error and the running config stays.
+
+The config is instance-agnostic (H25): every replica of a standard-mode
+group reads the same file unchanged, on any host. Nothing in it names the
+instance or the host it runs on. `bind` and `admin.bind` take addresses
+that are valid on every host: the shipped standard examples bind the
+wildcard address for the listeners and for the admin endpoint, and the
+transparent sets bind the admin endpoint to loopback, which is the same on
+every host. There is no local source address (6.4: on a standard listener
+the kernel picks it). Credential, CA and config paths are the fixed
+absolute paths of the examples (`/run/secrets/...`,
+`/etc/solace-proxy/config.yaml`), the same in every container, and `group`
+is the name of the group, shared by all replicas. What identifies one
+instance in logs and metrics comes from the runtime, never from the file:
+`/status` and the startup summary carry `instance`, the host name that the
+process reads from its runtime at start (9), and metrics carry no instance
+label, because the scraper adds one per target. No key may be added whose
+value must differ between replicas; the posture test of section 13 checks
+the example configs for this.
+
+Named opt-ins (`insecure_skip_verify`, `allow_plaintext`) log a warning at
+every load and set a gauge.
+
+`check-config` prints, for the mode of the file, the requests asked of every
+node per round (`ha`: `show redundancy`; `dr`: `show redundancy` and
+`show message-vpn *`; 4.1) and the figures derived from the values in force
+(`scenarios.md` 3.7): the round close (`interval` - 1 s; 2 s at defaults,
+R2); the time to confirm a node (`rise` answered rounds: 3 to 6 s, TM1); the
+time a target that stops answering `A` leaves `ACTIVE` (`fall * interval`
+after its last `A`: 9 s, TM2); the end of the hold and of kept VPN readings
+(`fall * interval + hold` after its last `A`: 24 s, TM3, TM11); and the
+warm-up (`max(rise, fall)` rounds, TM7); the refusal of a conflict
+(`hold` after its declaration, TM12). With `hold: 0s` it states that a
+silent target is refused from its verdict on and a conflict from its
+declaration (4.5, R30). It also lists the named opt-ins in use. It warns
+when `fall * interval + hold` exceeds 120 s (E28), and `run` and reload log
+the same warning: that figure is how long a silent target stays dialled
+and how long a kept `Up` still counts toward `dr-conflict` after the other
+site is promoted (R29, SC34), so above 120 s a promotion is refused for
+minutes, and an unread node of a conflict keeps the conflict refused as
+long (its claim, R30 point 5). The conflict hold itself lasts `hold`
+(TM12).
+
+Error format: `config: <path> <quoted value>: <rule>; <what to do>`, for
+example `config: listeners[1].bind "0.0.0.0:443": port is below 1024; bind
+1024 or higher and publish 443 from the container runtime`, or
+`config: listeners[0].allow_sources[2] "10.20.1.0/16": host bits set; write
+10.20.0.0/16`. The value is quoted with Go's `%q`, so a space or a control
+character in it (a VPN name, for example) prints visible and escaped.
+Secrets are never echoed; a secret file error names the path only.
+
+Loading is two steps. `config.Parse(bytes)` does the strict decode, defaults
+and every rule above without touching the file system. `config.ResolveFiles`
+reads the credential and CA files. `run` and reload do both.
+`solace-proxy check-config --config <file>` does the first; with `--files`
+it also does the second. Tests of the example configs use `Parse`.
+
+## 4. Control plane
+
+`scenarios.md` section 3 is normative for the decision logic: the rules R1
+to R30 (R7, R9 and R16 removed), the timing figures TM1 to TM12 (TM4
+removed), the terms of its 3.1 (sample, verdict, site result, reading,
+value, slot, refusal reasons, conflict episode) and the config keys of its
+3.9. Its scenarios SC1 to SC70 (section 4; SC25 and SC26 removed) are the
+behaviour the resolver must show, and the 38 agent defaults of its 6.1 (O5) are
+built as written (README A11). This section does not restate the rules; it
+cites them by id and covers what they leave to the design: how the
+requests are made and read (4.1), how rounds are scheduled (4.2), what the
+state store keeps per node, site, VPN and route (4.3 to 4.6, 4.10), how the
+result reaches the connection path (4.9), the consistency checks (4.11) and
+which package implements which rule (4.12). Where this file and
+`scenarios.md` disagree on the decision logic, `scenarios.md` wins and the
+difference is a defect of this file.
+
+In one line: SEMP v1 on every node every round, `show redundancy` in every
+mode and `show message-vpn *` in `dr` mode as well (R1), credentials
+mandatory in every mode (H30); one key, `resolution.hold`, 15 s, for the
+hold of a silent target (R14) and the conflict hold (R30, H34). Not asked,
+on any path: the broker's health-check service (readiness included),
+SEMP v2 and the `replication` form of `show message-vpn` (H31, H32; their
+measured values stay in `facts.md` 5a for reference).
+
+### 4.1 Probes
+
+Two requests per node (`scenarios.md` 2.1), made by one HTTP client
+factory:
+
+| Id | `probe` label | Asked of | Body (a constant) | Fields read |
+| --- | --- | --- | --- | --- |
+| P1 | `redundancy` | every node, every round, every mode (R1) | `<rpc><show><redundancy/></show></rpc>` | `active-standby-role`; the activity of both virtual routers; `mate-router-name` |
+| P2a | `message-vpn` | every node, every round, `dr` mode only (R1) | `<rpc><show><message-vpn><vpn-name>*</vpn-name></message-vpn></show></rpc>` | per entry: `name`, `local-status`, `down-reason`, `enabled`, `operational`, `locally-configured` |
+
+Both are `POST <scheme>://<probe_host>:<port>/SEMP` with
+`probes.semp.scheme` and `probes.semp.port` (the management port: 8080
+plain, 1943 TLS, F-H7) and Basic auth. Access: a read-only SEMP account,
+mandatory in every mode (H30, README A3). Whether a non-admin read-only
+account sees every Message VPN in `show message-vpn *` is a confirmation
+(U4, U8); a configured VPN missing from the reply reads `not-up` (SC60).
+
+Client rules:
+
+- URLs are built with `net/url` and `net.JoinHostPort` from validated
+  parts; the path `/SEMP` is a constant. The first request of each kind
+  sends one of the two constant bodies above. A next-page request sends the
+  broker's own `more-cookie` back after the checks of the paging rule
+  below. Nothing from the config, from a client or from a broker reply is
+  interpolated into a URL or a body; the proxy never sends a VPN name (P2a
+  asks for `*`, R4).
+- One `http.Transport` per node: `Proxy: nil` (no proxy from the
+  environment), no cookie jar, TLS 1.2 or later, HTTP/1.1, keep-alive off,
+  so every request opens a fresh connection (E20). Compression is off
+  (`DisableCompression`), so the 4 MiB cap below applies to the body as it
+  is parsed, and the response header is bounded (`MaxResponseHeaderBytes`,
+  64 KiB; E40). The runner, not the transport, keeps one request per kind
+  per node in flight (4.2).
+- Redirects are refused (`CheckRedirect` returns `http.ErrUseLastResponse`),
+  so credentials never follow a redirect; the 3xx is the class `redirect`.
+- Deadline: `probes.semp.timeout` (5 s) is the context deadline of one
+  whole request: name resolution when the node has no cached address,
+  connect, TLS handshake, send and reply, and for P2a every page (R3, R4).
+  There is no other probe timeout. Its bound, at most `2 * interval - 1 s`,
+  is a load rule (3).
+- Reply size: each HTTP reply (each page) is read through a 4 MiB limit
+  (R5); a longer reply is the class `parse`. The broker's own limit is
+  32 MiB and a page holds at most 100 objects (F-R4).
+- TLS: verification on, against `ca_file` or the system roots, with
+  `server_name`, or else the probe host, as the verified name;
+  `insecure_skip_verify` is a named opt-in (3).
+- Basic auth is set per request from the `secret` type. Username and
+  password come from `username_file` and `password_file`, read at load and
+  reload by `config.ResolveFiles`; they are never logged and are masked in
+  every error (10).
+
+Reply parsing: `encoding/xml` in strict mode into typed structs that name
+only the fields read; other elements are skipped; no DTD is processed.
+
+1. HTTP status: 200 goes on; 401 and 403 are `auth`; 3xx is `redirect`;
+   any other status is `http`.
+2. `/rpc-reply/execute-result/@code` must read `ok` (F-H7): a missing
+   element is `parse`, another code is `execute`.
+3. P1, under `/rpc-reply/rpc/show/redundancy/`: a reply without the
+   `redundancy` element is `parse`. `active-standby-role` must be present
+   and non-empty, else `parse`. When it reads `Primary` or `Backup`, the
+   activity of the own-role virtual router
+   (`virtual-routers/primary/status/activity` for `Primary`,
+   `virtual-routers/backup/status/activity` for `Backup`; F-H7, F-H8) must
+   be present and non-empty, else `parse`. Only that exact path is read: the
+   reply holds other `status` elements, for example under the VRRP
+   interfaces. With any other role the reply is still an answer and gives
+   `X` (R8, R11). The other virtual router's activity and `mate-router-name`
+   are read for display (R17) when present; their absence is not a failure.
+   `redundancy-status` is never read (R18, F-M4).
+4. P2a: a reply without the `/rpc-reply/rpc/show/message-vpn` element is
+   `parse`. With the element and no `vpn` entry it is a complete reply in
+   which every configured VPN is absent (E34). Each
+   `/rpc-reply/rpc/show/message-vpn/vpn` entry: `name` and `local-status`
+   are needed. An entry without either is a malformed item: it is skipped
+   and counted (`solace_proxy_probe_malformed_items_total`, 9), the reply
+   stays an answer, and a configured VPN whose entry was malformed reads
+   `not-up` with the detail "malformed entry" (E24); it is not absent
+   (4.11). An empty `local-status` is a reading and reads `not-up` (R20). A
+   second entry of the same name, in one page or across pages, is skipped
+   and counted as malformed without changing the reading: the first entry
+   wins (E27). `down-reason` is kept as text for logs and `/status`, never
+   parsed; `enabled`, `operational` and `locally-configured` are kept for
+   `/status` and never used (R20, F-M8). Names that are not configured, such
+   as `#config-sync` (F-M8), are dropped (R4).
+5. Comparisons (E26): role, activity, `local-status` and VPN name text is
+   trimmed of leading and trailing XML whitespace, then compared exactly
+   and case-sensitively, byte for byte, with the expected word or the
+   configured name (names may contain inner spaces, F-M1; a configured
+   name has no outer space, 3). An activity text outside the five of
+   F-H8 is still another activity (`N`, R8) and logs a rate-limited WARN
+   with the text quoted.
+6. Broker text: every string taken from a reply or from a broker-side
+   failure (role, activity and status text, `down-reason`, router names,
+   the `reason` attribute, the `Location` value, the certificate names in
+   a `tls` error, the element path of a `parse` failure) is cut to 256
+   bytes and its invalid UTF-8 replaced (`strings.ToValidUTF8`) after the
+   comparisons of step 5 and before it reaches a log line, an error,
+   `/status` or a metric help text (10).
+
+Paging (P2a; R4, F-R4, F-X5): a reply that carries a non-empty
+`/rpc-reply/more-cookie` is not the last page. The cookie's single child
+element is the next request: the prober decodes it as XML tokens, checks
+it, and re-encodes it with `encoding/xml`, so the body sent is well-formed
+and holds nothing that was not inside the cookie. The check (E21):
+
+- the root is `rpc` (the attribute `semp-version` allowed, no other) with
+  exactly one child element, `show`; `show` has exactly one child element,
+  `message-vpn`;
+- below `message-vpn` only these element names of the summary branch of
+  the request schema are accepted: `vpn-name`, `following`,
+  `following-vpn-name`, `count`, `num-elements`; each without attributes,
+  without child elements, and with text of at most 64 bytes;
+- the whole cookie is at most 64 KiB.
+
+Anything else is class `parse` and ends the request. The allow-list is
+derived from the schema (F-X1, F-X2, F-X5 and the request schema): paging
+was never observed on the lab brokers (one reply, no cookie, up to five
+VPNs; F-M1, U8). Capture C9 (`scenarios.md` 6.2) confirms the real cookie's
+shape; widening the list is a one-line change. The checked cookie goes to
+the same node, scheme, port and path, with the same client and credentials,
+under the same deadline. Entries are de-duplicated by name across pages; the
+first entry wins, a later duplicate is counted as malformed (step 4, E27),
+and one with another `local-status` also logs a rate-limited WARN. At most
+100 pages per request (E21). A cookie that fails a check, the page cap, a
+cookie equal to the previous one, or a page that fails in any class ends the
+request: the reply stopped before its last page, which is a failure for
+every VPN of that node (R4; class `parse`, or the class of the failing
+page), never an absence. A configured VPN missing from a complete reply is
+absent and reads `not-up` (R20).
+
+Failure classes (R5). Every failure gives the node `U` for that request
+kind (R8 for P1; for P2a the readings follow R29) and one count in
+`solace_proxy_probe_total` with the class as `result`. The WARN line is
+rate-limited per node, request kind and class, carries `site`, `node`,
+`probe` and `class`, and never a credential or a reply body:
+
+| Class | Cause | Logged with it |
+| --- | --- | --- |
+| `timeout` | `probes.semp.timeout` passed | the step reached (resolve, connect, TLS, reply, page number) and the time spent |
+| `connect` | refused, unreachable, no address | the address tried and the error text |
+| `tls` | handshake or verification failed | the verified name, the CA file path (never its content) and the verification error; certificate names in it are broker text (step 6) |
+| `auth` | HTTP 401 or 403 | the status; the first per node is an ERROR that names both credential file paths (R6) |
+| `redirect` | HTTP 3xx (never followed) | the status and the `Location` value, quoted, cut to 256 bytes |
+| `http` | any other non-200 status | the status |
+| `execute` | HTTP 200, `execute-result` code other than `ok` | the code and its `reason` attribute when present, quoted, cut to 256 bytes |
+| `parse` | malformed XML, a reply over 4 MiB, a needed field missing, a cookie check failed, the page cap, a repeated cookie | what failed and the element path, as broker text (step 6); never the body |
+
+`pending` (R3) and `backoff` (R6: no attempt this round) are not failure
+classes: they give `U` without a WARN and are counted in the same metric.
+
+Rejected credentials (R6): on the first `auth` failure of a node, on
+either request kind, the prober logs one ERROR naming `username_file` and
+`password_file` (paths only, never content), re-reads both files at once
+through `internal/secret`, and starts the backoff for both request kinds
+of that node (the account is per node). The backoff starts at that first
+rejection: the next attempt is at the next tick (the first step,
+`interval`); each further rejection doubles the wait, up to a cap of 60 s
+(3, 6, 12, 24, 48, 60 s at defaults; the cap is reached 93 s after the
+first rejection, SC23). An attempt starts at the first tick at or after
+the backoff deadline. A round without an attempt gives the node `U` with
+result `backoff`. The backoff ends on the first success, when the SHA-256
+of either credential file changes (the prober hashes both once per tick
+while it backs off, E22; each file is at most 4 KiB, WO-03), or on any
+reload (SIGHUP or a changed config file), whether or not a file changed
+(R27). Why 60 s: while SEMP is rejected the routes are already refused
+(after 21 to 24 s), so a longer cap would keep the outage going after the
+operator has fixed the account on the broker; with 60 s it lasts at most
+60 s plus the confirmation, and a reload ends it at once. One failed login
+a minute does not lock an account or flood a log. `/status` shows the
+backoff deadline, and `solace_proxy_probe_auth_backoff` is 1 meanwhile.
+
+Node role guard: 4.3 (R11).
+
+DNS: `host` and `probe_host` are resolved every `dns_refresh` by a
+resolver task outside the round's critical path; each lookup runs under
+`probes.semp.timeout` as its deadline (no key of its own). A request
+uses the node's last good addresses, tried in order within its deadline. A
+failed lookup keeps the last good addresses and logs a WARN (SC30). A node
+whose name never resolved has no cached address: its request resolves the
+name inside its own deadline and fails with `connect` (no address) when
+that fails, an ERROR at start (SC30). The data plane dials the cached
+addresses and never resolves on the connection path (E6).
+
+### 4.2 Probe rounds
+
+The round runner (`internal/probe`) is one goroutine on the injected clock.
+Per node and request kind it owns at most one request in flight (R3) and
+the result of the latest request that ended and was not counted yet.
+
+- Tick: every `interval` (R2); the first tick fires at start, t = 0
+  (E32). The tick time is the scheduled tick, start + n x `interval` on
+  the monotonic clock (after a restart of the ticker on reload, commit +
+  n x `interval`); every round carries a round number that only grows,
+  across reloads too, and a skipped tick uses up its number. A runner
+  that is late by more than one interval skips the missed ticks and does
+  not replay them; the watchdog covers the gap (E36). At a tick, for
+  every node and kind with no request in flight and no backoff in force
+  (R6), it starts a request in a goroutine of its own; a request that
+  ended exactly at the tick has ended (R3).
+- Close (R2): the round closes when every request started at the tick, or
+  found in flight at it, has ended, or at tick + (`interval` - 1 s), 2 s at
+  defaults, whichever comes first. The bound is derived and has no key. A
+  request that ends at or before the close counts in the round.
+- Result per node and kind (R3): the uncounted result (an answer or a
+  failure class) of the latest request of that node and kind that ended at
+  or before the close; else `pending` while a request is still in flight;
+  else `backoff`. A request that ends after the close keeps its result for
+  the next round. With the bound on `semp.timeout` no node has two
+  `pending` rounds in a row, except across a ticker restart on reload
+  (E38), where a request in flight can stay `pending` until its timeout
+  (R3; O5 item 25).
+- Hand-over: one `model.RoundResult` per round to the state store, holding
+  the round number, the tick time and, per node, the P1 outcome and in
+  `dr` mode the P2a outcome (4.10). The store applies it and publishes a
+  snapshot at once (4.9). Publication lags the tick by at most
+  `interval` - 1 s (TM8).
+- In `ha` mode no P2a is sent. In `dr` mode the two kinds of one node run
+  in parallel and are judged apart: a failing P2a never changes the node's
+  sample (SC61), a failing P1 never makes a current VPN reading usable
+  (R19, the mirror of SC61).
+- Reload (R27, 7): the new probe set takes over at the next tick. When
+  `interval`, `rise`, `fall` or `semp.timeout` changed, the ticker
+  restarts at the commit, its first tick at the commit as at start (E38).
+  A request in flight for a node whose identity changed is cancelled and
+  its result dropped; for an unchanged node it runs on and counts. A
+  changed `semp.timeout` applies to the next request (SC3).
+
+Watchdog (R28): an independent ticker. When no round result was published
+for `(fall + 1) * interval` (12 s at defaults), measured from the last
+publication of a round (a reload's re-evaluation, 7, does not count), it
+marks the overdue round: the store applies a synthetic round result in
+which every node's sample is a failed `U` (O5 item 28), and the watchdog
+repeats that every `interval` until real rounds resume. A synthetic round
+carries the round number and the scheduled tick time of the round it
+marks, and each repeat the next ones; its deadlines, claims and the close
+of a conflict episode are judged at that tick (E46). A synthetic `U`
+counts like a failure in the debounce (it resets a rise run and extends a
+fall run, R10). VPN readings are not touched: they stay kept and R29
+applies to them. A stalled runner therefore degrades through the normal
+rules instead of freezing the routes.
+
+One writer (E37): the state store is the only writer of routing state.
+Results of the runner and marks of the watchdog reach it through one
+serialised path (a channel), each carrying its round number; a real result
+for a round the watchdog has already marked is dropped, and so is any
+result for a round older than the last one applied.
+
+Every routing decision is reproducible from the sequence of round results
+and the clock; nothing else changes routing state.
+
+### 4.3 Node sample (R8, R11, R12)
+
+The state store maps a node's P1 outcome to its sample by R8 (first match:
+`X`, `A`, `N`, `U`); the P2a outcome never changes the sample. For a `U`
+the detail is the failure class, `pending` or `backoff`.
+
+- Role guard (R11): an `X` marks the node `EXCLUDED` until a P1 answer
+  shows `Primary` or `Backup`. The first `X` logs an ERROR "not a
+  messaging node; remove it from the config" with the role string quoted
+  (SC14). Which role string a monitor node reports is a confirmation (U9,
+  F-H7); every value other than `Primary` and `Backup` is excluded.
+- One-node site (R12): read like any node, without a special case. A
+  standalone broker reports `Primary` with the primary virtual router
+  `Local Active` (F-M4, F-M9) and samples `A`. Its P1 reply after
+  `release-activity` is a confirmation (U3).
+- removed 2026-12-17: the primary and secondary signal table, the source
+  of a sample and the `spool-down` reason (H12, A1 and A9 are superseded
+  by H30 to H32).
+
+### 4.4 Debounce (R10)
+
+Per node the state store keeps the verdict (`UNKNOWN` at start, `ACTIVE`,
+`NOT_ACTIVE`, `EXCLUDED`), the rise count, the fall run (its length and
+whether it holds an `N`), the latest sample that is not `pending` (it
+decides "latest `A`", `scenarios.md` 3.1 and R13), the tick of the last
+`A`, and the tick of the round whose verdict left `ACTIVE` (the hold start,
+R14). R10 defines every transition, including how `pending` counts (it
+extends a fall run and does not break a rise run) and that the answer that
+ends an exclusion is the first sample. Defaults: `rise` 2, `fall` 3. An
+`ACTIVE` node without a latest `A` is a suspect (`ACTIVE*`).
+
+### 4.5 Site HA resolution (R13 to R15, R17, R26)
+
+Per site and round, after the debounce, the store computes the site result
+by R13 (first match over its five rules): `Resolved(n)`, `Held(n, until)` or
+`Unresolved(reason)`. It keeps the previous target for rules 4 and 5 (E33):
+the node of the site's last `Resolved` or `Held` result. It is kept through
+`Unresolved` results of any reason except `ha-conflict`, which clears it
+until the next `Resolved` (R30 point 5; conservative and intended: a refused
+conflict never hands its old node out again), and replaced only by the next
+`Resolved`; it is cleared when that node is removed or its identity changes
+on reload (7).
+
+- Hold (R14): started when the target's verdict goes from `ACTIVE` to
+  `UNKNOWN`; the store keeps the start tick, so a changed `hold` applies as
+  start plus the new value (R27), and `until` = start tick +
+  `resolution.hold`. It ends early on the events R14 lists. "The hold runs"
+  (R13 rule 5) and every deadline are judged against the tick time of the
+  round being applied, not the time it is published: a `Held` whose `until`
+  is at or before that tick is published as `Unresolved` with the reason of
+  its cause, `signal-lost` for R14 and `ha-conflict` for R30 (E35). From
+  `until` the route refuses with that reason, also between rounds (R24,
+  4.7). `hold: 0s` means no hold: rule 5 of R13 finds no running hold, so a
+  target that went silent gives `Unresolved(signal-lost)` in the round of
+  its verdict, `fall * interval` after its last `A`, and its kept VPN
+  readings end with it (R29); a conflict is refused in the round that
+  declares it (R30).
+- Conflict hold (R30, H34): R13 rule 1 gives `Held(n, until)` with the cause
+  `ha-conflict` while the site's conflict episode has a held target and its
+  deadline is after the round's tick, else `Unresolved(ha-conflict)`;
+  `until` is the deadline, never bounded by the hold of R14 (R13 rule 1,
+  R14: during a run of conflict rounds another node's being `ACTIVE` does
+  not end that hold, and it bounds nothing; E35). The store keeps per site
+  the episode of 4.10 (E41): its opening tick and deadline; the held node,
+  taken from the site result published last before the conflict when that
+  was `Resolved` or `Held`, replaced by the result published last before a
+  conflict that returns within the episode, and cleared when a reload's
+  re-evaluation computes the site again and refuses the conflict, but not
+  when it publishes a kept hold past its lowered deadline as `Unresolved`
+  (7); and the tick of the last conflict round with the count of rounds
+  since, which close the episode (R30 point 1). A conflict starts and
+  returns only by the standard test of rule 1 (two nodes `ACTIVE`, each
+  with a latest `A`, on fresh answers: both samples of the round `A`, or
+  the out-of-step case of `scenarios.md` 3.1; H38, E48). Two such nodes
+  outside a run without fresh answers (an answer still `pending`) give an
+  inconclusive round: the site result published last stands, deadlines
+  included, the round is not a conflict round and counts as one without
+  the conflict, but never closes an episode (the close waits for the next
+  round); for the out-of-step case the store keeps per site whether the
+  last published round was inconclusive and the node or nodes whose answer
+  was then running (4.10, E48). In an unbroken run of conflict rounds (the
+  site's last published round was one; a reload's re-evaluation is not a
+  round) rule 1 also matches two nodes that claim activity: per node the
+  store keeps its latest answer (`A`, `N` or `X`), that answer's tick,
+  which failures, `pending` and rounds without an attempt do not change,
+  and the claim end of its last `A` (4.10, E45), and a node claims while
+  that answer is `A` and its claim end is after the round's tick (R30
+  point 5). An HA conflict round, held or refused, has no standby node
+  (R15, R30 point 7).
+- Standby node (R15): the other node of the site while it is `NOT_ACTIVE`
+  and the site has a `Resolved` or `Held` node; `UNKNOWN` and `EXCLUDED`
+  nodes are not standby. A one-node site has none, nor has a site in an HA
+  conflict round (R30 point 7).
+- The mate's view (R17): per node the store keeps what its P1 says about
+  its mate: `mate_active` (true when the own-role virtual router reads
+  `Mate Active`, false when it reads `Local Active`, empty otherwise) and
+  `mate-router-name` as read. `/status` shows both and a change is logged
+  at INFO. Neither is used for routing in v0.1.0.
+- An `ha-conflict`, during its hold and after it, refuses new connections
+  only; established connections are not closed (R25, H6, H34).
+
+Warm-up (R26): for the first `max(rise, fall)` rounds (three at defaults)
+a route whose outcome is not a dial resets with `starting`; a route whose
+slot resolves is served at once. `/readyz` turns ready when warm-up ends
+(8). At defaults `starting` lasts 3 to 8 s after start (TM7). Warm-up
+counts published rounds, whatever they hold: watchdog rounds and rounds
+in which every node is `U` count (E32). A reload never re-enters it (7).
+Before the first round is published every route is `Refuse(starting)`
+and `valid_until` is not checked; the validity backstop (R28) applies from
+the first publication on (4.9).
+
+### 4.6 VPN value and slots (dr mode)
+
+Readings (R19, R20, R29): every P2a answer gives the node one reading per
+configured VPN: the `local-status` text (or absent, or malformed),
+`down-reason`, and the value `Up`, `Standby` or `not-up` (R20). The store
+keeps per node the readings of its last answer and the tick of the round in
+which they were current. In a round in which the node's P2a did not answer
+they stay, marked kept. A site's value for a VPN is the reading of the
+site's resolved node, current or kept; it is `none` when the site has no
+resolved node, when that node never answered P2a, or when its kept readings
+ended: at their end, stored in each round in which they are current as its
+tick + `fall * interval + hold` with the values in force then (24 s, TM11;
+a reload lowers it, never raises it, 7), or when the node stops being the
+resolved node (R29). The end of a kept reading is a deadline in the
+snapshot, like the hold (R24). The readings of the other nodes are kept for
+`/status`, the cross-checks of 4.11 and one routing use: while a site is in
+an HA conflict, a reading of either node of its conflict, current or kept
+until its end, can count the site `Up` in R21 rule 1 (R29, R30 point 9).
+
+VPN result (R21): first match over the two site values. `Up` at both,
+current or kept, is a conflict (R21 rule 1, R30); a site in an HA conflict
+(`Unresolved(ha-conflict)` or `Held` by R30, its episode open) counts as
+`Up` there when a node of its conflict reads the VPN `Up`, current or kept,
+so an HA conflict never hides a DR conflict (R30 point 9). While the VPN's
+episode has a held picture (the active and standby site of the VPN result
+published last before the conflict, when it named an active site, E41) and
+its deadline is after the round's tick, the result is that picture, marked
+conflict-held, with the deadline; else `dr-conflict`. The detail is the
+fixed one of R21 rule 1, naming any kept value and, while held, the held
+site and the deadline. The store keeps the VPN's episode as it keeps a
+site's (4.5, 4.10). `Up` at exactly one site makes it the active site, and
+the other the standby site while its value is `Standby`; else the reason of
+R21 rules 3 and 4, at once, without a hold. When the kept `Standby` of the
+standby site ends (R29), the active site stays served and the standby-site
+slots give `standby-unavailable` (R23 row 4, SC57).
+
+Pinned VPN (R22, `vpns[].pinned_site`, 3): the pinned site is the active
+site; there is no standby site and no conflict. Its value at the pinned
+site must be `Up`, else `vpn-not-up` (`none` -> R21 rule 3). The other
+site's readings of it are still read (P2a lists every VPN) and shown in
+`/status`, but they are not used for routing, and the cross-checks of
+4.11 apply to the pinned site only. A standby slot that the pinned site
+can never provide is a load error (E30, WO-16, 5): `standby/*` always,
+and `active/standby` when the pinned site has one node; otherwise a
+missing standby node gives `standby-unavailable` at run time (R23 row 6).
+A selector that names the site carries no `vpn` (3), so it is not a slot
+of the pinned VPN and no VPN reason applies to it.
+
+Slots (`scenarios.md` 3.1):
+
+| Slot | Node dialled | Its own VPN reading |
+| --- | --- | --- |
+| `active/active` (default) | the resolved node of the active site | must read `Up` (R19); true by construction, since the active site is the site whose value is `Up`, also during a DR conflict hold; when the held active site counts `Up` only through the other node of its HA conflict, the route resets with `ha-conflict` (R23) |
+| `active/standby` | the standby node (R15) of the active site; none in an HA conflict round (R30 point 7) | not checked (R23) |
+| `standby/active` | the resolved node of the standby site | not checked beyond the site value `Standby` (R21 rule 2, R23); during a DR conflict hold the held standby site reads `Up` (R30) |
+| `standby/standby` | the standby node (R15) of the standby site; none in an HA conflict round (R30 point 7) | not checked (R23) |
+| `<site>/active`, `<site>/standby` | the named site's resolved or standby node | no VPN is involved |
+
+Route outcome (R23): the store evaluates rows 1 to 8 of R23, first match,
+for every route and publishes `Dial(node, deadline, cause)` or
+`Refuse(reason)`. The deadline is the earliest of the site hold's `until`
+(row 8, R14 or R30), the deadline of a conflict-held VPN result (R30) and
+the end of any kept reading the outcome rests on (rows 7 and 8); the cause
+is the reason a connection past it gets (R24, E42); the data plane checks it
+per connection. During a conflict-held VPN result rows 2 and 3 do not apply
+and every slot follows the held picture; a held site that is
+`Unresolved(ha-conflict)` gives row 5, `ha-conflict` (R23, R30 point 9). In
+`ha` mode and for a route that names a site, rows 1 and 5 to 8 apply. In
+`ha` mode there is one site and no VPN; the slots are `active` and `standby`
+of that site. The routes of a VPN added by a reload reset with `starting`
+until the first round after the reload is published (R27, 7).
+
+Refusal reasons (`scenarios.md` 3.1): `starting`, `signal-lost`,
+`none-active`, `ha-conflict`, `dr-conflict`, `vpn-not-up`,
+`standby-unavailable`. Removed 2026-12-17: `vpn-absent` (now
+`vpn-not-up`) and `vpn-not-replicated` (it needed the `replication`
+form, H31). A failed dial is `dial-failed`, not a refusal (6.4, 9).
+
+### 4.7 Hold and refusal (H7, A2)
+
+- A `Dial` outcome accepts the connection and dials the node. The data
+  plane compares the outcome's deadline and the snapshot's `valid_until`
+  with the clock for every connection; past the deadline the route is
+  treated as `Refuse` with the deadline's cause (R24, E42: `signal-lost`,
+  or `ha-conflict` / `dr-conflict` for a conflict hold), past
+  `valid_until` as `Refuse(signal-lost)` (R28; from the first published
+  round on, 4.5), before the next snapshot arrives.
+- A `Refuse` outcome accepts the connection and resets it at once (H23,
+  R25), counted per reason. The listening socket is never closed for that
+  reason; closing it was considered and not chosen (`OPT-6`).
+- Of the readings that take a target away, only silence is held (R14); a
+  conflict is held by R30. A definite reading refuses at once: a target that
+  reads `N` stays the target as a suspect for up to `fall` - 1 rounds and
+  then gives `none-active` if every node of the site is `NOT_ACTIVE` or
+  `EXCLUDED`, else `signal-lost` (R13 rules 3 and 5); a VPN result without
+  an active site refuses at once (R21). A conflict is held first: the
+  originally active target keeps new connections for `hold`, then they are
+  refused (R30, H34); after the deadline a conflict that ends on an answer
+  is served at once (no hysteresis, O5 item 36).
+- Established connections are never closed by a routing change or a
+  conflict (R25, H6, H22, H34).
+- Nothing is persisted. After a restart see warm-up (4.5).
+
+Stated deviations from H7 (also in README section 3):
+
+- The time from a silent target's last `A` to refusal is
+  `fall * interval + hold`: 24 s at defaults, so new connections are
+  refused from 21 to 24 s after the event (TM3), because the debounce runs
+  before the hold. Kept VPN readings end with the same 24 s (R29, TM11).
+- An HA conflict is declared on fresh answers of two `ACTIVE` nodes (R13
+  rule 1): at the second node's confirmation, or at its first `A` if it is
+  still `ACTIVE`; one round later when the other's answer is still running,
+  and not at all while that answer ends in a failure (`scenarios.md` 5.2);
+  a DR conflict from one round (TM6). It is refused `hold` later (TM12: 18
+  to 21 s and 15 to 18 s after the event with fast SEMP), or at once with
+  nothing to hold (H34, R30).
+- One key for both holds (H31, H34). The cost of the hold of a silent target
+  (`scenarios.md` 5.2): SEMP unreadable on healthy brokers refuses new
+  connections from 21 to 24 s after the fault until SEMP is readable and the
+  node is confirmed again; in a crash failover the hold changes only how a
+  new connection fails, not for how long (TM10).
+- removed 2026-12-17: the case for a second grace for VPN roles and its
+  default (D11 is closed by H31).
+
+### 4.8 Worked timelines
+
+removed 2026-12-17: the timelines are the scenarios of `scenarios.md`
+section 4, with the figures of its 3.7; the tests replay them (15). Where
+the earlier timelines went:
+
+| Earlier timeline | Now |
+| --- | --- |
+| Startup with healthy brokers | SC2; TM7 |
+| HA, active node crashes | SC6; TM2, TM3, TM10 |
+| HA, active node releases activity | SC4, SC5 |
+| HA, `N`, `N`, then silent | R10: a fall run with an `N` ends in `NOT_ACTIVE`; no hold (R14) |
+| Probe path lost to every node | SC29 |
+| DR, controlled failover of one VPN | SC32, SC33 |
+| DR, VPN shut down at A, then B promoted | SC37 |
+| DR, site A lost, B promoted, A returns active | SC34, SC35 |
+| DR, SEMP credentials rejected on all nodes | SC23 with SC16 and SC43 |
+| Mixed roles | SC31 |
+
+### 4.9 Snapshot
+
+After each round result the state store builds one immutable
+`model.Snapshot` and publishes it through an `atomic.Pointer`. It applies
+a round in this order (E35): the samples, the debounce of every node, the
+site results, the VPN values, the VPN results, the routes; every deadline
+is judged against the round's tick time (4.5). The snapshot holds the
+records of 4.10: per node the cached addresses, verdict, sample and the
+latest outcomes; per site the result and the standby node; per VPN the site
+values (current or kept, with the end of a kept reading), the VPN result
+and the four slots; per route the outcome with its deadline; the round's
+number and tick time; and `valid_until` = publish time +
+`(fall + 2) * interval` (15 s at defaults, R28).
+
+Before the first round the store publishes an initial snapshot in which
+every route is `Refuse(starting)` and `valid_until` is not set, so it is
+not checked; the backstop applies from the first published round on (4.5,
+R26). A reload publishes a re-evaluated snapshot at its commit (7); that
+snapshot keeps the round number, tick time and `valid_until` of the round
+it rests on, since it carries no new reading.
+
+The connection path takes no lock: it loads the pointer once per connection,
+at decision time, after the SNI peek and just before the dial (6.1, E39),
+looks its route's outcome up by an index that the route table carries (built
+at load and reload, 7), and compares the outcome's deadline and
+`valid_until` with the clock at that moment (R24, R28). A published snapshot
+is never changed; the next one replaces it whole. The deadlines are absolute
+times computed from tick times (the hold, R14; the conflict hold, R30; the
+kept readings, R29), so a late publication does not stretch them (TM8). The
+admin endpoint renders the same snapshot. A target change is logged once
+with old node, new node and reason.
+
+Past `valid_until` the data plane treats every route as
+`Refuse(signal-lost)`. This is the backstop for a state store that stopped
+publishing; the watchdog of 4.2 keeps snapshots fresh in every other case.
+
+### 4.10 Data model
+
+Types in `internal/model` (the seam of section 11), kept and built by
+`internal/state`. All are values: the store builds new ones each round and
+never changes a published one.
+
+| Record | Content |
+| --- | --- |
+| Round | round number, tick time, synthetic (watchdog) or real, publish time, `valid_until` (4.2, 4.9) |
+| Addresses | per node: the cached addresses of `host` and of `probe_host` when set, the time of the last good lookup, the last lookup error (4.1, E6) |
+| P1 outcome | result (`ok`, `pending`, `backoff` or a class of R5), duration, end time; with `ok`: role string, primary and backup activity strings, `mate-router-name` |
+| P2a outcome | result, duration and end time as P1; with `ok`: per configured VPN the reading (`local-status` text or absent or malformed, `down-reason`, `enabled`, `operational`, `locally-configured`); the count of malformed items |
+| Node sample | `A`, `N`, `U` or `X`, with the detail of a `U` (R8) |
+| Node state | verdict, rise count, fall run, latest sample that is not `pending`, tick of the last `A`, latest answer (`A`, `N` or `X`) and its tick for the claim, and the claim end (set at each `A` to its tick + `fall * interval + hold` with the values in force at that tick; a reload that changes `fall`, `interval` or `hold` lowers it to the new formula when that is earlier, never raises it; R30, E45), tick of the verdict that left `ACTIVE`, backoff deadline, mate's view (R17), last P1 and P2a outcomes |
+| Readings | per node and configured VPN: the reading and its value (R20); the tick of the round in which they were last current, and the end of a kept reading (set in each current round to its tick + `fall * interval + hold` with the values in force at that tick; a reload that changes `fall`, `interval` or `hold` lowers it to the new formula when that is earlier, never raises it; R29, E38) |
+| Site result | `Resolved(n)`, `Held(n, until, cause)` (cause `signal-lost` for R14, `ha-conflict` for R30) or `Unresolved(reason)`; previous target (E33); standby node (R15); hold start tick; whether the last published round was inconclusive and the node or nodes whose answer was then running (R13 rule 1, E48) |
+| VPN value | per VPN and site: `Up`, `Standby`, `not-up` or `none`; the node it comes from; current or kept; the end of a kept reading (R29) |
+| VPN result | the active site and the standby site, or a refusal reason; while conflict-held, the held picture with the flag and the deadline (R30); the detail (R21, R22) |
+| Slots | per VPN the four slots of 4.6: the node each dials with its deadline, or its refusal reason (R23) |
+| Route outcome | `Dial(node, deadline, cause)` or `Refuse(reason)`; the detail (R23, R24, E42) |
+| Cross-check state | per site and `check` of 4.11, and per VPN for the checks on a VPN: in force or not, the count of rounds in a row, whether its ERROR was logged |
+| Absent-VPN condition | per VPN: in force or not, kept from the previous round when a round does not judge it (E23) |
+| SEMP outage | in force or not; the failure class per node at its start (4.11) |
+| Conflict episode, site | open or not; opening tick; deadline (opening tick + `hold`, shortened by a reload, never lengthened); held node or none, replaced when the conflict returns within the episode, cleared when a reload's re-evaluation computes the site again and refuses the conflict, not when it publishes a kept hold past its lowered deadline as `Unresolved` (7); tick of the last conflict round and the count of rounds since (R30, E41) |
+| Conflict episode, VPN | as for a site, with the held picture (active site and standby site) in place of the held node (R30, E41) |
+
+### 4.11 Consistency checks (R4, R18)
+
+Logs and metrics only; none of them changes a route.
+
+- SEMP outage (R18): when the latest P1 result that is not `pending` is a
+  failure or `backoff` on every node, one ERROR `semp-outage` with the
+  class per node, and the gauge `solace_proxy_semp_outage` is 1; an INFO
+  ends it when a node answers again (SC16, SC43, SC55).
+- Two nodes of a site report the same `active-standby-role` (`same-role`):
+  ERROR "two configured nodes answer as one broker" (R18, SC27), counted
+  in `solace_proxy_crosscheck_total`.
+- The cross-checks of `scenarios.md` 2.4, `dr` mode, counted in
+  `solace_proxy_crosscheck_total` (O5 item 15); for a pinned VPN they
+  apply to the pinned site only (4.6):
+  - `active-vpn-not-up`: the site's resolved node reads `Local Active` and
+    the VPN reads `not-up` (`Standby` does not count, E25): one WARN when
+    the state begins and one INFO when it ends, a metric, and never an
+    ERROR, because the route's reason `vpn-not-up` already reports the
+    condition (a VPN deliberately disabled or absent at one site, SC37,
+    SC38, is not a lasting ERROR);
+  - the real contradictions, `inactive-vpn-up` (a node that does not read
+    `Local Active` reads the VPN `Up` or `Standby`) and
+    `site-two-nodes-up` (two nodes of one site read the VPN `Up`): a WARN,
+    rate-limited, and an ERROR after `fall` rounds in a row.
+  `Up` at both sites is not a cross-check but a conflict (R21, R30). The
+  four `check` values are `same-role`, `active-vpn-not-up`,
+  `inactive-vpn-up` and `site-two-nodes-up`.
+- A configured VPN absent from every reply (R4, SC60): in a round in which
+  the resolved node of every site the VPN is read at (both sites, or the
+  pinned site) gave a complete P2a reply, and none of those replies lists
+  the VPN (E23); in any other round the condition keeps its previous state.
+  Only resolved nodes enter it: an excluded node, a node that is not its
+  site's resolved node and a node that never answered are not counted, and a
+  malformed entry of the VPN is not an absence (4.1 step 4). While it holds:
+  an ERROR, rate-limited, "VPN <name> is not in the reply of any node; check
+  the SEMP user's access (U4, U8) and the VPN name", with the name quoted,
+  from the first such round, at start as later, and
+  `solace_proxy_vpn_absent` is 1. The proxy keeps running.
+
+### 4.12 Rule map
+
+| Rule | Design | Package |
+| --- | --- | --- |
+| R1 Requests | 4.1, 4.2 | `probe` |
+| R2 Round timing | 4.2; the `interval` range in 3 | `probe`; `config` |
+| R3 SEMP in flight | 4.2; the `semp.timeout` bound in 3 | `probe`; `config` |
+| R4 VPN replies | 4.1 (paging, absence); 4.11 (absent from every reply) | `probe`; `state` |
+| R5 Answered or failed | 4.1 | `probe` |
+| R6 Rejected credentials | 4.1 | `probe`, `secret` |
+| R7 | removed (readiness) | - |
+| R8 Sample | 4.3 | `state` |
+| R9 | removed (readiness) | - |
+| R10 Debounce | 4.4 | `state` |
+| R11 Role guard | 4.3 | `state` |
+| R12 One-node site | 4.3, 2 | `state` |
+| R13 Site result | 4.5 | `state` |
+| R14 The hold | 4.5, 4.7 | `state`; `proxy` (deadline) |
+| R15 Standby node | 4.5 | `state` |
+| R16 | removed (role grace) | - |
+| R17 The mate's view | 4.1 (read), 4.5 (kept), 9 (shown) | `probe`; `state`; `admin` |
+| R18 Consistency checks | 4.11 | `state`; `metrics` |
+| R19 Where values come from | 4.6 | `state` |
+| R20 Value of one reading | 4.1 (parse), 4.6 (value) | `probe`; `state` |
+| R21 VPN result | 4.6 | `state` |
+| R22 Pinned VPN | 4.6; `pinned_site` in 3 | `state`; `config` |
+| R23 Route outcome | 4.6 | `state` |
+| R24 Deadlines | 4.7, 4.9 | `proxy` |
+| R25 Refusal, established connections | 4.7, 6 | `proxy` |
+| R26 Warm-up | 4.5, 8 | `state`; `app` (`/readyz`) |
+| R27 Reload | 7, 4.2 | `app`; `probe`; `state` |
+| R28 Backstops | 4.2 (watchdog), 4.9 (`valid_until`) | `probe`; `state`; `proxy` |
+| R29 Kept readings | 4.6 | `state` |
+| R30 The conflict hold | 4.5 (site), 4.6 (VPN, route), 4.7, 4.9, 7, 9 | `state`; `proxy` (deadline); `admin`, `metrics` |
+
+The text of R10, R13, R21 and R23 lives in `scenarios.md` only; this file
+cites them and does not restate them. The timing figures TM1 to TM12 (TM4
+removed) follow from these rules and the defaults; `check-config` prints
+the derived ones (3). The config keys of `scenarios.md` 3.9 are the probe
+and resolution blocks of section 3.
+
+## 5. Role-targeted listeners (H4)
+
+Design now, enablement in WO-16.
+
+- Selector: `target: { site: active | standby | <site name>, node: active |
+  standby }` on a listener, an SNI route or the SNI default. The default is
+  `{site: active, node: active}`.
+- The resolver always computes all four slots per VPN (they are also the
+  four-way classification shown in `/status` and metrics) and the HA result
+  of every site, so a selector is only an index into existing state: a role
+  selector picks a slot of its VPN, a named site picks that site's HA
+  result. No second code path.
+- Use cases and what the broker does there:
+
+| Slot | Use | Broker behaviour |
+| --- | --- | --- |
+| `standby/active` | Clients whose client profile allows connecting while standby; monitoring and SEMP pass-through to the DR site | Such clients have limited rights: Direct publish and subscribe, no Guaranteed publish, no endpoint create or modify, consume only from endpoints with ack propagation disabled (F-D5). Other clients are rejected at login |
+| `active/standby`, `standby/standby` | Management pass-through (SEMP, monitoring) to an HA-standby node | Messaging connections are rejected (F-H10) |
+| `<site>/active` | Fixed-site consumers; management; a pinned VPN when no VPN gate is wanted (the selector carries no `vpn`) | Normal |
+
+- Rules added in WO-16: a `standby` node selector is a load error where it
+  can never find a second node: on a named one-node site (a one-node site
+  exists only in `dr` mode, H24), and as a role selector (`site: active` or
+  `site: standby`) in a `dr` group whose sites both have one node. In the
+  asymmetric shape (section 2) a role selector with `node: standby` loads
+  with a notice and refuses with `standby-unavailable` while the site it
+  selects is the one-node site (R23 row 6). A `standby` site selector
+  needs a replicated VPN; on a pinned VPN, `active/standby` is a load
+  error when the pinned site has one node (R22, E30, 4.6). A `vpn`
+  together with a named site is a load error on a listener, an SNI route and
+  the SNI default (section 3); a selector that names a site carries no
+  `vpn`. A selector other than the default logs a notice at load that states
+  the broker behaviour above.
+- Hold: the same rules as 4.7, applied to the slot's own site and node (R23
+  rows 7 and 8). During a DR conflict hold the slots follow the held
+  picture; an HA conflict round has no standby node, so during its hold a
+  `node: standby` slot there gives `standby-unavailable` (R30).
+- The standby slots dial the node that P1 picks (R15, R23) and do not
+  check its own VPN reading; `dr-conflict` and "no active site" still
+  apply to them (R23 rows 2 and 3; O5 item 16). removed 2026-12-17: the U1
+  remedy, a group-wide signal order (no other signal exists, H30).
+
+## 6. Data plane
+
+### 6.1 Connection path
+
+```
+accept
+  -> source allow-list on the peer address       (denied: reset, no dial)
+  -> transparent listener: peer routable?        (loopback, link-local:
+                                                  reset, no dial)
+  -> caps: global, listener, per source          (over: reset)
+  -> start handshake deadline (handshake_timeout, absolute)
+  -> SNI listener: peek slot, peek ClientHello   (no slot, timeout,
+                                                  malformed, no route: reset)
+  -> route -> slot from the current snapshot     (Refuse, or a deadline
+                                                  passed: reset; 4.7)
+  -> dial slot of the node, dial address:port    (no slot, failure: reset)
+     from the proxy's address (standard) or from
+     the client IP, port 0 (transparent, 6.7)
+  -> replay peeked bytes to upstream             (write deadline)
+  -> clear all deadlines, release slots
+  -> relay both directions
+  -> close, count, log
+```
+
+One goroutine per accepted connection runs the path and then one copy
+direction; a second goroutine runs the other direction.
+
+### 6.2 Listeners and accept
+
+- `net.ListenConfig` with the client keepalive config and
+  `SetMultipathTCP(false)` (F-G9).
+- The accept loop ends only on `net.ErrClosed`. Every other error
+  (`EMFILE`, `ENFILE`, `ENOMEM`, `ENOBUFS`, anything else) backs off from
+  5 ms doubling to 1 s, resets on success and is logged rate-limited
+  (F-G10). The listener deadline that drives the liveness heartbeat
+  (section 8) is not an error.
+- The listen backlog is the namespace's `somaxconn` (F-L5); no sysctl is
+  set.
+- Source allow-list (`allow_sources`), the first step after accept (E19):
+  the TCP peer address, unmapped (an IPv4-mapped IPv6 address becomes
+  IPv4) and without an IPv6 zone, is matched against the listener's
+  prefixes; an absent or empty list allows every source. A denied source
+  is reset at once, before the connection caps and before the SNI peek, so
+  it takes no cap, peek or dial slot and nothing is dialled. It increments
+  only `connection_rejects_total{reason="source-denied"}`, not
+  `connections_total`, and logs through the rate limiter. The same holds
+  for the `source-not-routable` reset of a transparent listener (6.7),
+  which follows as the second step. The list is per listener, not per SNI
+  route (`OPT-7`); there is no deny list (`OPT-8`). Behind a NAT or a load
+  balancer the list sees the forwarder's address. It complements broker
+  ACLs by client address, and in standard mode, where the broker sees only
+  the proxy address, it can stand in for them. A reload that changes the
+  list applies to new connections; established ones are left alone.
+
+### 6.3 SNI peek
+
+- `tls.Server` over a recording connection with `GetConfigForClient`
+  returning a sentinel error (F-G6). The recorder's `Write` fails and its
+  `Close` does nothing, so no alert reaches the client. No certificate and
+  no key exist in the proxy.
+- Limits: `peek_timeout` as one absolute read deadline for the whole peek;
+  at most 66 KiB recorded; one peek slot of the listener held.
+- Outcomes: SNI present -> route lookup; TLS without SNI -> `no_sni` policy;
+  not TLS (`tls.RecordHeaderError`) or a malformed hello -> reset; unknown
+  name -> `unknown_sni` policy.
+- Lookup: exact match on the lower-cased name, then the wildcard table
+  (`*.example.com` matches exactly one extra label).
+- After the peek the read deadline is cleared on every path. All recorded
+  bytes are written to the upstream under a write deadline, which is then
+  cleared (F-G5). The recorder is dropped; the relay runs on the raw
+  connections.
+- The SNI value is client input: it is logged as a quoted attribute, cut to
+  255 bytes, and never used as a metric label.
+
+### 6.4 Dial and relay
+
+- `net.Dialer` with `dial_timeout` and the upstream keepalive config. On a
+  standard listener no local address is set, so the kernel picks the source
+  port at connect time; a transparent listener dials from the client IP
+  (6.7). Addresses come from the snapshot; a node with several addresses
+  is tried in order, last good first, all inside `handshake_timeout`. The
+  port is the listener's `backend_port`, or the node's entry in
+  `backend_port_overrides`.
+- Dial slots are per node (`max_dials_per_node`), so a blackholed node
+  cannot take handshake capacity from other nodes (principle 8). A full
+  pool resets the connection.
+- Dial error reasons: `refused`, `timeout`, `port-exhausted`
+  (`EADDRNOTAVAIL`; a Windows helper compares the Winsock value), `other`.
+  On a transparent listener also `transparent-denied` (`EPERM` from the
+  socket option) and `no-address-family`; how the errnos of a transparent
+  bind or connect map to reasons is `[LAB]` (6.7, U16).
+- Relay: `io.Copy` on two raw `*net.TCPConn`, each direction in its own
+  goroutine. On Linux that is splice (F-G1); in the normal case no data is
+  buffered in user space. If the kernel refuses a pipe, Go falls back to a
+  32 KiB buffer per direction without an error (F-G2); see section 8 and
+  14.
+- Close semantics: a copy that returns nil (clean end) half-closes the
+  other leg (`CloseWrite`) and starts `half_close_timeout`; any copy error
+  closes both legs abortively; both sockets close when both directions
+  ended, or abortively when the timeout fires. Reset classification for
+  logs goes through a portable helper (the errno differs on Windows).
+- Keepalive on both legs (defaults 15 s / 5 s / 3) and `TCP_USER_TIMEOUT`
+  on both legs (Linux, value 18, set through `SyscallConn().Control` in a
+  `_linux.go` file). The default of `user_timeout` is `10s` (D12); `auto`
+  means `idle + interval * count` of that leg (30 s at the defaults); `0`
+  sets no user timeout. Per F-L14 the user timeout bounds how long
+  transmitted data may stay unacknowledged and how long buffered data may
+  stay untransmitted because of a zero window; with keepalive on it
+  overrides keepalive in deciding when to close after a keepalive failure,
+  and it does not change when probes are sent. At 10 s a peer that does
+  not acknowledge data for 10 s, or keeps its receive window closed for
+  10 s while data waits, is cut. The second is a cost: a live consumer that
+  stops reading for 10 s with data pending is cut. For an idle dead peer
+  the keepalive probes still start at the idle time (15 s), and the user
+  timeout (10 s) is below the keepalive's own limit of `idle + interval *
+  count` (30 s); F-L14 gives only the bounds, so the detection time is
+  between the first probe at 15 s and 30 s, exact figure `[LAB]` (U21). A
+  longer `user_timeout` spares a stalling peer and delays the cut of a
+  peer that stops acknowledging by the same amount; `0` leaves a dead peer
+  with unacknowledged data to the kernel retransmission limit (13 to 30
+  minutes). The broker depends on the proxy here: its own TCP keepalive now
+  ends at the proxy.
+- No idle timeout. No PROXY header: the broker rejects it (F-T3, measured).
+- Byte counts come from the `io.Copy` return values when a connection
+  closes.
+
+### 6.5 Registry and limits
+
+- Counters are atomic. The connection table is sharded (64 shards, one mutex
+  each) and holds id, listener, route, node, client address, upstream local
+  address, start time and a close function.
+- Caps: `limits.max_connections` (global), `max_connections` per listener,
+  `max_per_source` per client address (off by default; clients behind one
+  NAT address share it; keyed by the same unmapped, zone-free peer address
+  as the allow-list, 6.2). At a cap the connection is reset and counted.
+- Rejection log lines are rate-limited per listener and reason; counters
+  carry the totals.
+- The registry is the handle for shutdown and for a later "close on target
+  change" option. Routing changes never close through it in v1.
+
+### 6.6 What the operator must know
+
+- The port or SNI name a client uses is a promise about the VPN it logs
+  into. The proxy cannot check it. If a client breaks the promise the broker
+  still rejects a login to a standby VPN.
+- On a standard listener the broker sees the proxy as the client address
+  (F-T3); on a transparent listener it sees the client IP with a port the
+  proxy's kernel picked (6.7). The connection log
+  carries client address and upstream local address for correlation.
+- Plain `ws` and `http` for several VPNs need one port per VPN (H5).
+- A load balancer in front of the proxy must not add a PROXY header.
+- The source allow-list, and transparent mode too, see the address of the
+  last hop: behind a NAT or a load balancer that is the forwarder (6.2).
+- A transparent listener works only while the brokers route their replies
+  to the client networks through the proxy host (6.7).
+
+### 6.7 Transparent mode (H15)
+
+Opt-in per listener with `upstream_source: client`. The default, `proxy`,
+is the standard mode of 6.4: two connections, and the broker sees the
+proxy address. Linux only. Reloadable; a change applies to new
+connections. `upstream_source` applies to the dial after any route
+resolution (VPN, SNI route, SNI default, role or named-site target) and
+never changes routing; it works the same in `ha` and `dr` mode.
+
+On a transparent listener the proxy opens the broker-side connection with
+the client's IP address as source address, so the broker shows the client
+address and applies its client-connect ACLs to it `[LAB]` (U18). Everything
+after the dial is unchanged: relay (`io.Copy`, splice, F-G18), keepalive,
+user timeout, close semantics, limits and drain. Probes are never
+transparent.
+
+Dial (`internal/proxy`, `transparent_linux.go`; a stub elsewhere):
+
+- `LocalAddr` is the client IP with port 0. The dialer's `Control` hook,
+  which runs before connect (F-G17), sets `IP_TRANSPARENT` (IPv4) or
+  `IPV6_TRANSPARENT` (IPv6), plus `IP_BIND_ADDRESS_NO_PORT`, so the kernel
+  picks the port at connect time (F-L18). The constants come from
+  `golang.org/x/sys/unix` (F-G16), pinned like every dependency; package
+  `syscall` lacks the last two. `IP_FREEBIND` or `ip_nonlocal_bind` would
+  allow the bind but not the connect (F-L17). That the transparent option
+  and `IP_BIND_ADDRESS_NO_PORT` work together is not stated by any source
+  `[LAB]` (U16).
+- The client's port is not kept: the kernel picks a spare port (what
+  HAProxy calls `usesrc clientip`, F-L20; E18). A port-keeping variant is
+  `OPT-9`, not built: HAProxy warns that it can upset connection tracking.
+- Address family: an IPv4-mapped IPv6 client address is unmapped first.
+  The node addresses of the snapshot are filtered to the client's family
+  before the dial (Go otherwise fails with "no suitable address found",
+  F-G17). No address of that family, or a family the self-check of
+  section 8 found unusable: reset, dial error `no-address-family`.
+- Loopback (`127.0.0.0/8`, `::1`) and link-local (`169.254.0.0/16`,
+  `fe80::/10`) client addresses cannot be used off-host, and under host
+  networking every local process arrives as a loopback client, which would
+  bypass broker ACLs that rely on the client address. Such a connection is
+  reset before any dial (the second step of 6.1) with reject reason
+  `source-not-routable`; the rate-limited log line says that a standard
+  listener serves local clients. An IPv6 zone is ignored for matching. A
+  client address that the host itself owns (not loopback) takes the normal
+  transparent path; there is no special case for it.
+- No silent fallback (E16). A transparent dial that cannot be made resets
+  the connection (fail closed), because broker ACLs may rely on the client
+  address. `EPERM` from setting the option (capability missing at dial
+  time, F-L16): dial error `transparent-denied`, error log, rate-limited.
+  How the errnos of the transparent bind and connect map to reasons is
+  `[LAB]` (U16): the working mapping is `EADDRNOTAVAIL` or `EADDRINUSE` ->
+  `port-exhausted`, and an errno outside the mapping becomes the generic
+  dial error `other` with the errno in the log. Which errno comes back
+  without the option or without the capability is `[LAB]` (U16) too.
+- A dial timeout on a transparent listener logs a rate-limited hint: the
+  return route from the broker to the client network must pass through
+  this host (prerequisites below).
+
+Capability: setting the option needs `CAP_NET_RAW` or `CAP_NET_ADMIN` in
+the user namespace that owns the socket's network namespace (F-L16,
+F-L21). The design uses `CAP_NET_RAW` only (E17), the narrower of the two
+capabilities the kernel accepts (F-L16): interface configuration, routing
+tables and firewall administration belong to `CAP_NET_ADMIN` (F-L21).
+`CAP_NET_RAW` does allow raw and packet sockets, and whether it also
+allows setting a socket mark (`SO_MARK`) on the lab kernel is `[LAB]`
+(U17); the proxy opens no raw or packet socket, sets no socket mark, and
+never changes host routing or firewall state. The capability self-check of
+section 8 runs at start and on every reload while at least one listener is
+transparent; `EPERM` refuses the start or rejects the reload, and there is
+no warn mode. On a non-Linux build `run` fails with a clear error;
+`check-config` still parses such a file on any OS.
+
+Host prerequisites (operator-owned; shipped as static example files in
+`deploy/quadlet-transparent/` and `deploy/compose-transparent/`, section
+13; never applied by the proxy):
+
+- In the proxy's network namespace (the host namespace), the recipe of the
+  kernel TPROXY document that delivers replies addressed to a non-local
+  address to a local transparent socket (F-L19), in an nft table of its
+  own so that firewalld does not flush it, plus a policy rule and a local
+  route per family:
+
+  ```
+  table inet solace_proxy_tproxy {
+    chain prerouting {
+      type filter hook prerouting priority -150; policy accept;
+      meta l4proto tcp socket transparent 1 meta mark set 1 accept
+    }
+  }
+  ip rule add fwmark 1 lookup 100
+  ip route add local 0.0.0.0/0 dev lo table 100
+  ip -6 rule add fwmark 1 lookup 100
+  ip -6 route add local ::/0 dev lo table 100
+  ```
+
+  Mark 1 and table 100 are example values; the operator may change them,
+  together. F-L19 covers the IPv4 form only: the `ip -6` lines, the `inet`
+  table with `socket transparent` for IPv6 traffic, and the chain priority
+  -150 are `[LAB]` (U15). The TPROXY target is not needed, because the
+  proxy only originates connections (inferred, F-L19, F-L20) `[LAB]`
+  (U15). nftables socket matching needs Linux 4.18 or later. Whether a
+  strict `rp_filter` or `ip_forward` matter here is not established
+  `[LAB]` (U15). The shipped oneshot unit applies and removes all of it
+  (section 13); F-L27 names the host-native alternatives on RHEL-like
+  hosts.
+- On the brokers: the route back to every client network must pass
+  through the proxy host, for every node a transparent route can select
+  (in `dr` mode, both sites). A client on the same subnet as a broker is
+  answered directly, and its connection breaks. This is a hard
+  prerequisite, checked in the lab `[LAB]` (U19).
+
+Topology (A10, H37): for a given client network only one proxy instance
+can be on a broker's return path. The broker replies to the client address
+and its IP routing picks the next hop by destination address only, so this
+is a property of the network, not of the proxy: the proxy does not code it
+and cannot remove it, and the proxy code is the same in both forms. H37
+delivers both, selected by the instance-wide key `transparent.topology`
+(E47):
+
+- `active-passive` (the default, and the form of the shipped example sets):
+  one active instance plus a standby that takes over the gateway address
+  (VRRP or similar, outside the proxy; no VRRP file is shipped), serving
+  every broker of the group; in `dr` mode the brokers of both sites, which
+  needs an L3 path from the remote site's brokers back to that gateway. A
+  takeover drops every connection through the instance. The active and the
+  standby read the same config file.
+- `multi-active`: several active instances, each with its own disjoint
+  client networks. Each instance has its own config file, because
+  `allow_sources` differs per instance (the exception to "replicas read one
+  config", H25, which stays for standard mode). Every transparent listener
+  must then list that instance's client networks in `allow_sources` (E47),
+  so a client that reaches the wrong instance is refused cleanly by the
+  allow-list (E19), not left to hang or be reset when the broker's reply
+  goes to another instance. There is no takeover: when an instance fails,
+  its client networks are down until the operator changes the brokers'
+  routes and the clients' direction. Operator prerequisites are in
+  `docs/deployment.md` (WO-23).
+
+Nothing else differs between the two values: dialling, routing, hold,
+refusal and metrics are identical. Capacity: section 14.
+
+The load rule checks that `allow_sources` is present, not that the
+instances' networks are disjoint: a catch-all prefix passes it and gives no
+protection.
+
+The choices TC1 to TC7 (E47) and the other option of each, which the human
+can ask for instead:
+
+- TC1, TC2: no key and no rule; multi-active purely by deployment.
+- TC3: a load error instead of the WARN.
+- TC4, TC5: no other option listed.
+- TC6: ship a VRRP example file.
+- TC7: no multi-active drill.
+
+Observability: `/status` shows the source mode per listener and the
+topology next to it; one INFO line at start, and at a reload that changes
+it, names the topology (no new metric); the gauge
+`solace_proxy_transparent_listeners` counts transparent listeners; the
+connection log already carries client address and upstream local address
+(here the client IP with a port the proxy's kernel chose).
+
+## 7. Hot reload (H11)
+
+Triggers: SIGHUP; when `reload.watch_interval` is set, a change of the
+SHA-256 over the config file and every file it references, seen in two
+consecutive polls (the Kubernetes example sets 10s, H28). Reloads are
+serialized and coalesced. After shutdown has started, every trigger is a
+logged no-op.
+
+1. Parse and validate the file; read referenced secrets and the CA; re-run
+   the fd and port-range self-checks against the new limits, and the
+   transparent capability self-check when at least one listener is
+   transparent (6.7, 8). Any error rejects the reload.
+2. Prepare: bind every bind address that is not open yet; build all new
+   route tables and the new probe set. Any error closes what was bound and
+   rejects the reload.
+3. Commit (cannot fail), in this order: publish config and route tables as
+   one atomic pointer; start accept loops on new sockets; close sockets
+   whose bind address is gone; hand the probe set to the round runner; new
+   limits, keepalive, log level and timers apply to new connections and to
+   the next round.
+
+Socket identity is the bind address alone:
+
+| Change | Effect |
+| --- | --- |
+| Same bind; name, protocol, SNI table, routes, VPN, target, backend ports, caps, `allow_sources` or `upstream_source` change | Same socket; route table swapped; connections stay (a new allow-list or source mode applies to new connections) |
+| Bind address added | New socket |
+| Bind address removed | Listening socket closes; established connections continue until they end |
+| Two listeners swap bind addresses in one reload | Treated as table changes on the two existing sockets |
+| `transparent.topology` changed | Validation only (E47); `/status` and the INFO line follow; no socket or connection changes |
+| `mode`, `group`, `admin.bind` or `admin.pprof` changed | Rejected: restart required |
+
+State store on reload (R27): never rebuilt. Node state (verdict, counters,
+the tick it left `ACTIVE`), its VPN readings, site results and hold start
+times are keyed by site and node; VPN values and results by VPN name. They
+are kept while the key survives and the node identity (site, name, host,
+probe host, SEMP scheme and port; E29) is unchanged. A changed node starts
+`UNKNOWN` with no previous target and no readings: a route that pointed at
+it resets with `signal-lost` at once and is never held (`ha-conflict`
+instead while its site is in a run of conflict rounds and both nodes claim,
+below). A removed node or VPN drops its state.
+Deadlines are stored as start times, so a changed `hold` applies as start
+plus the new value, except that a conflict episode's deadline can only
+shorten (below). A changed credential file is re-read; any reload ends every
+SEMP backoff, a file changed or not; a changed `semp.timeout` applies to the
+next request; a request in flight for a changed node is dropped (4.2).
+
+On commit the store re-evaluates every route of the new table against the
+kept node states and readings and publishes at once, without waiting for
+the next round (4.9). Site and VPN results are part of the kept state: a
+site or VPN whose inputs the reload did not change (for a site its nodes
+and their identity; for a VPN the resolved node of each site, as the
+sites' results after the commit give it, and its identity, the nodes of an
+HA conflict at either site, R30 point 9, and its `pinned_site`) keeps the
+result of the round the snapshot rests on, a `Held` or a conflict-held
+picture with its deadline included (a changed `hold` applies to its
+deadlines as stated above and below; a kept `Held` or conflict-held
+picture whose deadline is then at or before the commit is published as
+`Unresolved` with the reason of its cause, or for a VPN refused with it,
+as E35 does for a round, and its episode keeps the held target, E41); the
+others are computed again at that round's tick, with the run and episode
+state as that round left them; the routes are then evaluated against these
+results (R23). The re-evaluation
+has no samples of its own and judges no fresh answers (E48): a site
+computed again has a node that is new, changed (`UNKNOWN`) or gone, so
+outside a run it never has two nodes `ACTIVE` with a latest `A`; the
+inconclusive mark of the last round is kept for the next round. A VPN
+added by the reload has the value `none`; its routes reset with `starting`
+until the first round after the reload has been published, then follow the
+rules (`signal-lost` while it still has no reading). A route added over an
+existing VPN follows R23 at once. A reload never re-enters warm-up (R26).
+
+A changed `interval`, `rise`, `fall` or `semp.timeout` (E38): the ticker
+restarts at the commit (4.2); requests in flight are cancelled for changed
+nodes only; rise and fall runs are kept and judged against the new values
+at the next sample; a running hold keeps its start and takes the new
+`hold` (R27). The end of a kept reading is the one stored when the reading
+was last current (4.10); a changed `fall`, `interval` or `hold` lowers it
+to the tick of that round plus the new `fall * interval + hold` when that
+is earlier, and never raises it, as for a claim end (below, E45): a reload
+never keeps a kept `Up` longer, so it never stretches a DR conflict or the
+time a kept `Up` blocks a promotion (SC70).
+
+Conflict episodes on reload (R27, R30 point 6, E44): kept per site and per
+VPN while the site or VPN exists. A changed `hold` can shorten an
+episode's deadline, never lengthen it: the new deadline is the earlier of
+the current one and the opening tick plus the new value, and a deadline
+that has passed stays passed. A changed `fall`, `interval` or `hold`
+lowers each node's claim end to its `A`'s tick plus the new `fall *
+interval + hold` when that is earlier, and never raises it (E45). The
+re-evaluation is not a round: it never starts, continues or breaks a run
+of conflict rounds (the run test reads the last published round), never
+opens or closes an episode, and counts neither as a round with the
+conflict nor as one without it. A site or VPN that keeps its result
+(above) keeps a running conflict hold with its deadline: an unrelated
+reload never cuts it short or makes it flap. A site
+or VPN computed again whose result is a conflict is refused at once
+(`Unresolved(ha-conflict)` or `dr-conflict`), whether or not an episode is
+open, and an open episode keeps no held target until a return sets one
+(E41): for example a node of the site whose identity changed while both
+nodes claim (the changed node keeps the claim it had until its first
+answer, E45, so the routes reset with `ha-conflict`, not `signal-lost`; a
+held node whose identity changed is no longer a held target in any case),
+or `pinned_site` set and removed again within an open episode while both
+sites read the VPN `Up`.
+With no episode open (`pinned_site` removed while both sites read the VPN
+`Up`, for example), the next conflict round opens one with nothing held,
+since the result published last before it was a refusal (E41). A reload
+never opens an episode, lengthens an episode's deadline, a claim or a kept
+reading, or holds through the operator's own change; only the hold of R14
+takes a longer `hold` (R27).
+
+A rejected reload keeps the running config, logs the full error list,
+increments `reload_total{result="rejected"}` and shows in `/status`. The
+file watcher does not retry a rejected hash until it changes; a SIGHUP
+always makes a full attempt.
+
+## 8. Lifecycle
+
+Startup: parse flags -> load config -> self-checks -> bind admin and
+listeners -> start rounds -> warm-up ends -> ready.
+
+Self-checks (`internal/sysinfo`, Linux; stubs elsewhere), logged in the
+startup summary and re-run on reload:
+
+- Hard `RLIMIT_NOFILE` against `6 * limits.max_connections + 1024` (F-G2).
+  Below it, `fd_check: enforce` stops startup (or rejects the reload) with
+  the numbers and the three places to raise the limit (Compose `ulimits`,
+  quadlet `Ulimit=`, node runtime for Kubernetes); `warn` logs it.
+- Ephemeral port range from `/proc/sys/net/ipv4/ip_local_port_range`: warn
+  when the connections that can reach standard listeners exceed 75
+  percent of the range (F-L1, and the TIME_WAIT budget of section 14).
+  With only standard listeners that is `max_connections`. In a mixed
+  config it is the sum of the `max_connections` of the standard
+  listeners, or the global cap when any standard listener has no cap of
+  its own. With only transparent listeners there is no warning:
+  transparent connections use the client's address, so the range does not
+  bind the instance for them (14).
+- Transparent capability (6.7), only while at least one listener has
+  `upstream_source: client`, independent of DNS and of the node
+  addresses: open one TCP stream socket of each family, `AF_INET` and
+  `AF_INET6`, set `IP_TRANSPARENT` (`IPV6_TRANSPARENT` on `AF_INET6`) and
+  `IP_BIND_ADDRESS_NO_PORT` on each, then close both. `EPERM` on either
+  family stops startup (or rejects the reload); there is no warn mode. The
+  error names the missing capability (`CAP_NET_RAW`), says that a rootless
+  container cannot hold it over the host network namespace (F-L24), and
+  names the keys that grant it in each transparent set (quadlet:
+  `AddCapability=NET_RAW` and `Network=host`; Compose: `cap_add:
+  [NET_RAW]`, `network_mode: host` and `user: "0:0"`; section 13).
+  `EAFNOSUPPORT`,
+  `EPROTONOSUPPORT` or `ENOPROTOOPT` on `AF_INET6` is a logged warning and
+  makes that family unusable (its clients get `no-address-family`, 6.7);
+  any other errno on `AF_INET` stops startup and names the errno. Whether
+  `IP_BIND_ADDRESS_NO_PORT` can be set on an `AF_INET6` socket is `[LAB]`
+  (U16). A non-Linux build refuses a transparent listener at `run`.
+- Pipe probe: create one pipe and read `fs.pipe-user-pages-soft` and
+  `-hard`; a failure or a non-zero hard limit is logged as "splice may fall
+  back to buffered copy" with the memory consequence.
+- `somaxconn`, `GOMEMLIMIT` and `GOMAXPROCS` are logged.
+
+Readiness (`/readyz`): listeners bound, warm-up complete, not draining. It
+does not depend on any route being resolved: all instances see the same
+brokers, so a broker failover must not empty a Kubernetes Service.
+
+Liveness (`/healthz`): the round runner, the watchdog and each accept loop
+tick a heartbeat from their own loop, not from traffic (an accept loop sets
+a listener deadline so that `Accept` returns at least once per `interval`);
+stale beyond `10 * interval` fails it. It never depends on a broker.
+
+Shutdown on SIGTERM or SIGINT:
+
+1. Report not ready. Disable reload triggers and wait for a reload in
+   flight.
+2. Wait `pre_stop_delay` while still accepting (covers endpoint removal on
+   Kubernetes, F-L12).
+3. Close listening sockets.
+4. Wait up to `drain_timeout` for connections to end.
+5. Close the rest gracefully (FIN on both legs), spread evenly over
+   `close_spread`, so reconnects do not hit the remaining instances in one
+   burst.
+
+The sum of the three settings must stay below the orchestrator's kill
+timeout; the examples set that timeout explicitly and a test checks the
+sum.
+
+## 9. Admin endpoint, metrics, logs
+
+Plain HTTP, read-only, on its own listener. The `http.Server` sets
+`ReadHeaderTimeout`, `ReadTimeout`, `WriteTimeout`, `IdleTimeout` and
+`MaxHeaderBytes`; only GET and HEAD are served (others get 405). The
+standard examples never publish the admin port and the Kubernetes Service
+never lists it; the transparent examples (host network, nothing published)
+bind it to a loopback or management address (13).
+
+- `/healthz`, `/readyz`: 200 or 503 with a one-line JSON body.
+- `/status`: JSON, `schema: 1`: version, instance (3), mode, group,
+  readiness and warm-up, config hash and last reload result; the last
+  round (tick time, publish time, `valid_until`) and the `semp-outage`
+  flag (4.11).
+  - Per node: the configured identity (site, name, host, probe host, SEMP
+    scheme and port) and the cached addresses; the role string and both
+    activity strings as read; `mate_active` and `mate-router-name` as
+    read, for display only (R17); the latest sample with its detail, the
+    verdict and the suspect flag; per request kind (`redundancy`,
+    `message-vpn`) the result class of the last request, its duration and
+    its age; the auth backoff deadline; in `dr` mode the reading of every
+    configured VPN (`local-status` text, `down-reason`, value, current or
+    kept, age).
+  - Per site: the result and its reason, the resolved node, the standby
+    node, and while held the hold's cause (`signal-lost` for R14,
+    `ha-conflict` for R30), deadline and seconds left; an open conflict
+    episode with its opening tick, deadline and held node.
+  - Per VPN: per site the value, the node it comes from, current or kept
+    and the end of a kept reading; the VPN result and its reason with the
+    detail; while conflict-held the held active and standby site, the
+    deadline and the seconds left; an open conflict episode; the four
+    slots.
+  - Per listener: the source mode (`proxy` or `client`, 6.7), with the
+    transparent topology next to it (E47), and the
+    routes, each with outcome, target node, reason, deadline with its
+    cause (E42) and counters.
+  No secret and no credential file content or path. Broker text (role,
+  activity, status, `down-reason`, router name) is cut to 256 bytes with
+  its invalid UTF-8 replaced before it is stored (4.1 step 6); it and the
+  VPN names are JSON strings, escaped by the encoder.
+- `/metrics`: Prometheus text format, from `client_golang` (D7, H27).
+- `/debug/pprof` only when `admin.pprof` is true (loopback bind only).
+- `solace-proxy healthcheck` calls `/readyz` on the admin address from the
+  config and exits 0 or 1. Compose and quadlet health checks use it; the
+  image has no shell.
+
+Metrics. Label values come from validated config (site, node, listener,
+route and VPN names) or are fixed words; never from client input, and never
+from a broker reply: broker text is mapped to a fixed word first (a value,
+a sample, a result class). `client_golang` writes label values escaped as
+the exposition format requires (backslash, double quote, line feed); a VPN
+name may contain inner spaces (F-M1), which need no escaping, and the
+config grammar admits printable ASCII only (3).
+
+```
+solace_proxy_build_info{version,commit}
+solace_proxy_probe_total{site,node,probe,result}           per round and request kind
+solace_proxy_probe_duration_seconds{site,node,probe}       histogram, whole request, pages included
+solace_proxy_probe_malformed_items_total{site,node}
+solace_proxy_probe_auth_backoff{site,node}                 0/1
+solace_proxy_semp_outage                                   0/1 (4.11)
+solace_proxy_node_ha_verdict{site,node,verdict}            0/1
+solace_proxy_crosscheck_total{site,check}
+solace_proxy_site_ha_state{site,state}                     0/1
+solace_proxy_site_hold_until_timestamp_seconds{site}       0 when no hold (R14 or R30)
+solace_proxy_vpn_site_value{vpn,site,value}                0/1
+solace_proxy_vpn_site_value_kept{vpn,site}                 0/1
+solace_proxy_vpn_state{vpn,state}                          0/1
+solace_proxy_vpn_conflict_hold_until_timestamp_seconds{vpn} 0 when no hold (R30)
+solace_proxy_vpn_absent{vpn}                               0/1 (4.11)
+solace_proxy_route_state{listener,route,state}             0/1
+solace_proxy_route_target_changes_total{listener,route}
+solace_proxy_connections_open{listener}
+solace_proxy_connections_total{listener,result}
+solace_proxy_connection_rejects_total{listener,reason}
+solace_proxy_dial_errors_total{listener,reason}
+solace_proxy_closed_connection_bytes_total{listener,direction}
+solace_proxy_sni_peek_total{listener,result}
+solace_proxy_reload_total{result}
+solace_proxy_config_last_reload_success_timestamp_seconds
+solace_proxy_tls_verify_disabled, solace_proxy_semp_plaintext
+solace_proxy_transparent_listeners                         count (6.7)
+```
+
+The registry also carries the standard Go runtime and process collectors
+(`go_goroutines`, `go_memstats_*`, `process_resident_memory_bytes`,
+`process_open_fds`, `process_max_fds`); the load gates read them.
+
+Label values of the signal metrics: `probe` is `redundancy` or
+`message-vpn`; `result` is `ok`, `pending`, `backoff` or a failure class of
+4.1 (`timeout`, `connect`, `tls`, `auth`, `redirect`, `http`, `execute`,
+`parse`); `verdict` is `active`, `not-active`, `unknown` or `excluded`;
+`check` is `same-role`, `active-vpn-not-up` (WARN and INFO only, never
+ERROR), `inactive-vpn-up` or `site-two-nodes-up` (4.11); site `state` is
+`resolved`, `held`, `conflict-held`, `ha-conflict`, `signal-lost` or
+`none-active`; `value` is `up`, `standby`, `not-up` or `none`; VPN `state`
+is `resolved`, `conflict-held`, `ha-conflict`, `dr-conflict`,
+`signal-lost`, `none-active` or `vpn-not-up` (the VPN result of R21;
+`starting` and `standby-unavailable` belong to routes and slots); route
+`state` is `dial`, `held` or a refusal reason. These are the state names
+of `scenarios.md` 3.1 in lower case with hyphens: verdict `NOT_ACTIVE` is
+`not-active`, value `Up` is `up`, site result `Resolved` is `resolved`,
+`Held` is `held` with the cause `signal-lost` (R14) and `conflict-held`
+with the cause `ha-conflict` (R30), a conflict-held VPN result is
+`conflict-held`, `Unresolved(r)` and a VPN or route refusal are the reason
+`r` itself, and a route with `Dial` is `dial`, or `held` while it rests on
+a hold of either kind. A hold is active while `site_ha_state` is 1 for
+`held` or `conflict-held`, or `vpn_state` for `conflict-held`; the time
+left is the hold timestamp minus `time()`, and `/status` shows it in
+seconds. A conflict hold adds no reset reason: it serves, and its refusal
+keeps `ha-conflict` or `dr-conflict` (E43). Removed 2026-12-17:
+`solace_proxy_node_spool_down`,
+`solace_proxy_ha_signal_disagreement_total` (now the cross-checks) and
+`solace_proxy_vpn_site_role` (now the VPN value).
+
+`connection_rejects_total` reasons: the refusal reasons of 4.6, plus
+`source-denied` (6.2), `source-not-routable` (6.7), `cap-global`,
+`cap-listener`, `cap-source`, `peek-slots`, `dial-slots`,
+`peek-timeout`, `not-tls`, `no-sni`, `unknown-sni`, `handshake-timeout`,
+`dial-failed`. `source-denied` and `source-not-routable` increment only
+`connection_rejects_total`, never `connections_total` (6.2).
+`dial_errors_total` reasons: those of 6.4, the transparent ones of 6.7
+included.
+
+`closed_connection_bytes_total` is added when a connection closes; it is not
+a throughput gauge. `process_open_fds` against `6 * connections_open` shows
+whether splice is in use.
+
+Logs: `log/slog` text handler to stderr, UTC, one `component` attribute per
+line, facts as attributes, fixed message texts. Levels: ERROR needs
+attention (a conflict, at the opening of its episode and at each return
+within it, naming the site or VPN, the held target or "none: refused at
+once" and the deadline, R30, E43; rejected
+reload, rejected credentials with the file paths, excluded node,
+`semp-outage`, two nodes answering as one broker, a configured VPN absent
+from every reply, a contradicting cross-check that lasts `fall` rounds; 4.1,
+4.11); WARN is recoverable (probe failures by class, rate-limited; an
+activity text outside F-H8; a cross-check, and the start of
+`active-vpn-not-up`; a duplicate VPN entry with another `local-status`; a
+failed DNS lookup; resets by cap; the first conflict round at or after a
+conflict deadline in which the episode has a held target, once per
+episode, E43); INFO is lifecycle and every state change
+(verdict, site result, VPN value and result, route target, hold start and
+end, kept readings start and end, the close of a conflict episode, the end
+of `active-vpn-not-up`, the mate's view, reload summary, shutdown steps);
+DEBUG is per connection. Broker text and VPN names are quoted attributes,
+broker text cut to 256 bytes with its invalid UTF-8 replaced (4.1 step 6).
+`log.connections` raises connection lines to INFO: `errors` logs failed and
+rejected ones (rate-limited), `all` logs every close with client address,
+listener, route, node, upstream local address, duration, bytes each way and
+close reason. The startup summary carries `instance` (3).
+
+## 10. Security
+
+| Concern | Control |
+| --- | --- |
+| Operator input | One validation gate (`internal/validate`); every config field has a registered rule (reflection test); values reach sinks only as typed, validated fields |
+| Injection into URLs and XML | The path `/SEMP` and the two request bodies (P1, P2a) are constants (4.1); the proxy never sends a VPN name to a broker (P2a asks for `*`). The one body a broker supplies is the `more-cookie` of a paged reply: decoded, checked against an allow-list (root `rpc`, one `show`, one `message-vpn`, below it only `vpn-name`, `following`, `following-vpn-name`, `count` and `num-elements` as plain text of at most 64 bytes each; at most 64 KiB in all; anything else is `parse`), re-encoded with `encoding/xml`, and sent back only to the node that sent it (4.1, E21). `tools/labcapture` asks the same two requests (WO-04); for capture C9 only it can add `count` and `num-elements` to the VPN-list request, which the proxy never does |
+| Credential leak | `secret` type masks itself in `String`, `GoString` and `LogValue`; files only, never argv or env; redirects refused; no environment proxy; a next-page request goes to the same node, scheme, port and path; plain-HTTP SEMP only by named opt-in; errors name paths, not contents; during an auth backoff the files are hashed, never logged (4.1) |
+| Probe TLS | Verified by default against a CA file or system roots, TLS 1.2 or later; skipping is a named opt-in with a warning and a gauge |
+| Spoofed probe answers | SEMP over plain HTTP (named opt-in `allow_plaintext`), or over HTTPS with verification skipped, is spoofable on the path. Example configs use HTTPS with verification. A spoofed `show redundancy` can make a standby node the target, which rejects clients (F-H10), or refuse routes; a spoofed VPN list can make a site serve or refuse a VPN. The broker still enforces logins: a wrong route ends in a rejection, never in data reaching the wrong place (principle 1) |
+| Account lockout | SEMP probes back off after a rejected login (4.1, R6) |
+| Broker reply content | Parsed into typed fields with `encoding/xml`, strict, no DTD, compression off, header and body bounded (4.1); strings are compared, never interpolated or evaluated; every broker string, the certificate names of a `tls` error and the element path of a `parse` failure included, is cut to 256 bytes and its invalid UTF-8 replaced before it reaches a log line (a quoted attribute), an error, `/status` (a JSON string) or a metric help text (4.1 step 6); never a metric label (mapped to fixed words first, 9). A malformed item is skipped and counted (4.1) |
+| Client input | Only the ClientHello is read, by `crypto/tls`, under a time and size limit and a per-listener cap. No client value becomes a metric label |
+| Resource exhaustion | Global, per-listener and per-source connection caps; per-listener peek slots; per-node dial slots; one handshake deadline; half-close timeout; accept backoff; probe replies bounded (4 MiB per page, 100 pages, one request per kind and node in flight, 4.1, 4.2); rate-limited reject logs |
+| Admin surface | Read-only, GET and HEAD, server timeouts, separate listener, no secrets in output, pprof only on loopback, never published in the standard examples, bound to a loopback or named management address in the transparent set, a wildcard refused (3, 13), NetworkPolicy in the Kubernetes example |
+| Source allow-list | Per listener, checked first after accept (6.2, E19): a denied source takes no slot and causes no dial. It sees the last hop's address (NAT, load balancer); it is per listener, not per SNI route, and has no deny form (`OPT-7`, `OPT-8`). It complements broker ACLs by client address and, in standard mode, can stand in for them |
+| Transparent mode: spoofed source addresses | In this mode the process can, by design, originate packets with arbitrary source addresses, and `CAP_NET_RAW` also lets it open raw and packet sockets; whether it also lets it set a socket mark is `[LAB]` (U17). What still contains it: opt-in per listener; the source is always the peer address of the accepted connection, never a value from client data, and the destination always a node address of the snapshot; loopback and link-local peers are reset (`source-not-routable`, 6.7); `CAP_NET_RAW` only, the narrower of the two capabilities the kernel accepts, never `CAP_NET_ADMIN`, which owns interface configuration, routing tables and firewall administration (E17, F-L21); user 65532 in the quadlet set and user 0 in the Compose set, no new privileges, read-only root, engine-default seccomp, no other capability (13), provided U17 holds for the quadlet set and U22 for the Compose set; otherwise that set stops and the question returns to the human; fail closed, no fallback (E16); the allow-list limits who reaches the dial; the standard examples keep forbidding the capability |
+| Transparent mode: host network namespace | The process shares the host network namespace: it can reach services on the host's loopback and bind any host port of 1024 or above. What still contains it: bind addresses only from validated config; a wildcard `admin.bind` is refused by the config rule of section 3 and by the posture test (13), so the admin endpoint sits on a loopback or a named management address, and a named management address is exposure the operator owns; the host recipe is applied by the operator, never by the proxy; only a rootful Podman quadlet and a rootful Docker Compose set are shipped (H29) |
+| Transparent mode: uid 0 (Compose set, H29) | The Compose set runs the process as uid 0 inside the container with `NET_RAW` as its only capability; the quadlet set runs it as 65532. What uid 0 adds: it owns root-owned files, so the owner permission bits apply to them: a root-owned file that is mounted in and whose owner bits allow reading is readable, and on a writable mount a root-owned file whose owner bits allow writing is writable. Under a rootful engine uid 0 inside is the host's uid 0 unless the operator configures user-namespace remapping, which the example does not `[LAB]` (U22). That uid 0 without capabilities does not bypass the permission bits of files owned by others and cannot change file ownership is `[LAB]` (U22). What still contains it: every other capability dropped, no new privileges, read-only root filesystem, no writable mount in the example (the config is a read-only bind mount and the secrets are file secrets), engine-default seccomp, and the standard sets forbidding uid 0 |
+| Supply chain | Toolchain pin, `GOTOOLCHAIN=local` in the image build, exact dependency versions, base images by digest, Actions by commit SHA (from the init-devops templates), `govulncheck` and image scan in `scan`, licence texts in the image |
+| Container posture | Section 13, every artifact set; each line pinned by a test |
+| Secrets at rest | Stated per runtime in section 13 and `docs/security.md` |
+| Core dumps | The examples set the core limit to 0: process memory holds the SEMP password |
+
+Direct dependencies (exact pins, reason stated in `go.mod` comments):
+`gopkg.in/yaml.v3` v3.0.1 (strict config decode);
+`github.com/prometheus/client_golang` v1.25.0 (exposition, D7 and H27);
+`golang.org/x/sys` at the exact version the human records when WO-04 adds
+it (the socket option constants of 6.7, F-G16). Everything
+else is the standard library.
+
+## 11. Module boundaries and style
+
+Allowed imports (a test parses every package's imports with `go/parser` and
+fails on anything else):
+
+| Package | May import (internal) |
+| --- | --- |
+| `model`, `validate`, `secret` | nothing |
+| `config` | `model`, `validate`, `secret` |
+| `probe` | `model`, `secret` |
+| `state`, `proxy`, `admin`, `metrics`, `sysinfo` | `model` |
+| `fakebroker` | `model` |
+| `testkit` | `model`; imported by test files only |
+| `app` | all of the above except `fakebroker` and `testkit` |
+| `archtest`, `integration`, `tools/*`, `deploy` (tests) | anything; nothing imports them |
+| `cmd/solace-proxy` | `app`, `config`, `model` |
+
+Version and commit are the link-time variables `main.version` and
+`main.commit` (the symbol the dev-script contract stamps). `main` passes
+them down as a `model.BuildInfo` value; no package reads them directly.
+
+Seams in `model`, so that no package needs another's types:
+
+- Settings as plain structs: `NodeSpec`, `ProbeSpec`, `ResolutionSpec`,
+  `ListenerSpec`, `RouteSpec`, `SNIPolicy`, `KeepaliveSpec`, `LimitsSpec`.
+  `app` maps `config` to them.
+- `RoundResult` with the P1 and P2a outcomes (probe to state, 4.10);
+  `Snapshot` and route lookup (state to proxy and admin).
+- `Recorder`: typed counter, gauge and histogram ids as constants with fixed
+  label sets (metrics are bounded by construction); `metrics` implements
+  it; tests inject a recording fake.
+- `Heartbeat`, `ListenerStatusSource`, `Clock`, `Dialer`, DNS resolver.
+- `Dialer` takes a dial spec: address, timeout, keepalive and, on a
+  transparent listener, the local IP and a control hook (a function
+  value), so the transparent dial of 6.7 needs no new seam and tests
+  inject a recording hook. The Linux hook lives in `internal/proxy`; the
+  capability probe of the self-check is a function of `internal/sysinfo`
+  that `app` injects. `ListenerSpec` carries the allow-list prefixes and
+  the source mode.
+- `PeerAddr`: a peer-address hook on the connection handler options
+  (default: the connection's remote address), so in-process tests, whose
+  clients all connect from loopback, can present documentation-range and
+  IPv4-mapped peers (WO-08b).
+- The enumerations of reject reasons (6.2, 6.7, 9), dial error reasons
+  (6.4, 6.7), metric ids and listener status fields (the source mode
+  included) live in `model` (WO-03).
+- `LogLimiter` (`Allow(key) bool`) with one clock-driven implementation,
+  for every rate-limited log line; the logging setup only configures it.
+
+Factories: each package exports `New...(deps) ...` returning a small
+interface or a struct of functions. No package-level mutable variables, no
+`init` wiring. Errors are wrapped with `%w` and state what failed, the
+offending value (secrets masked) and the next action. Files that need an OS
+are `_linux.go` plus a stub with the opposite build tag, each with its own
+test.
+
+## 12. Portability
+
+CI runs the gate on Linux and on Windows, so the module must build and its
+tests must pass on both. The product itself ships only as a Linux image.
+
+| Topic | Linux | Windows |
+| --- | --- | --- |
+| Copy path | splice | 32 KiB buffer per direction (tests only) |
+| `TCP_USER_TIMEOUT`, fd, pipe and `/proc` self-checks | `_linux.go` | stub that reports "not supported" |
+| Transparent dial and its capability self-check (6.7) | `_linux.go` | stub: `run` refuses a transparent listener; `check-config` parses it |
+| SIGHUP | delivered | never delivered; tests call the reload function |
+| Signals for shutdown | SIGTERM, SIGINT | SIGINT only; tests call the stop function |
+| Abortive close | `SetLinger(0)` | same call |
+| Errno classification (reset, port exhaustion) | `syscall` values | Winsock values through a helper |
+| Line endings | `.gitattributes`: `* text=auto eol=lf` | goldens compare byte for byte |
+
+## 13. Image and deploy examples
+
+Image: builder `golang:1.27.5-alpine` pinned by digest (the human records
+the digest; `../msg-utility/docker/Dockerfile` shows the pattern),
+`ENV GOTOOLCHAIN=local`, cross-compiled with `--platform=$BUILDPLATFORM`,
+`CGO_ENABLED=0`, `-trimpath`, `-ldflags "-s -w -X main.version=$VERSION -X
+main.commit=$COMMIT"`; final stage `FROM scratch` with the CA bundle, the
+binary and `/licenses` (the project licence, the solace-proxy Non-Production License 1.0
+(`LicenseRef-solace-proxy-NonProduction-1.0`, H36, `licence.md`), and the
+licence and notice files of every linked module); `USER 65532:65532`; `ENTRYPOINT
+["/solace-proxy"]`, `CMD ["run", "--config",
+"/etc/solace-proxy/config.yaml"]`. `ARG VERSION` and `ARG COMMIT` are
+declared (the tag workflow and the dev scripts pass them). No shell, no
+package manager, no writable path is needed. The same Dockerfile has one
+more stage, `fakebroker`, used only by the dev stack (`--target
+fakebroker`). It sits before the runtime stage: the runtime stage is last,
+so a build without `--target` always yields the product image; a test
+asserts that order.
+
+Examples under `deploy/` are static files (H8). The posture test covers a
+named artifact set: `deploy/compose/compose.yaml`, `deploy/quadlet/*.container`
+and `*.network`, `deploy/kubernetes/*.yaml`, and the transparent sets
+`deploy/quadlet-transparent/` and `deploy/compose-transparent/` with their
+host set-up files (below). It does not scan `*_test.go` or `README.md`.
+Compose and Kubernetes files are parsed as YAML and quadlet files with a small INI reader; required items
+are asserted as exact values on parsed keys (a comment cannot satisfy
+them); forbidden items are matched on parsed keys and, after comments are
+stripped, on the raw text.
+
+The posture test also loads the `config.yaml` of every set and checks the
+instance-agnostic rule of section 3: the standard examples bind the
+wildcard address for listeners and admin, the transparent examples bind
+admin to loopback, and no value is host-specific (H25). Every example
+config, `mode: ha` included, carries the `probes.semp` block with both
+credential files (3, H30), and its secrets list holds both files.
+
+Network reach, every set: the proxy connects to the SEMP port of every
+broker node (`probes.semp.port`, at `probe_host` when it is set, else at
+`host`; 1943 with `https`, 8080 with `http`, F-H7), to the client service
+ports its listeners name (`backend_port` and the overrides), and to the
+name servers for name resolution; nothing else. No broker health-check
+port is used (H31, H32). `docs/deployment.md` lists these as
+prerequisites, with the read-only SEMP account of 4.1 (U4).
+
+Required in every standard example (each transparent set has its own table
+below):
+
+| Item | Compose | Quadlet | Kubernetes |
+| --- | --- | --- | --- |
+| Not privileged | `privileged: false` | (no such key; see forbidden list) | `privileged: false` |
+| Capabilities | `cap_drop: [ALL]` | `DropCapability=all` | `capabilities.drop: [ALL]`, no `add` |
+| No new privileges | `security_opt: [no-new-privileges=true]` | `NoNewPrivileges=true` in `[Container]` | `allowPrivilegeEscalation: false` |
+| Identity | `user: "65532:65532"` | `User=65532`, `Group=65532` | `runAsNonRoot: true`, `runAsUser`, `runAsGroup`, `fsGroup` 65532 |
+| Root filesystem | `read_only: true` | `ReadOnly=true` | `readOnlyRootFilesystem: true` |
+| Seccomp | engine default (known gap below) | engine default (known gap below) | `seccompProfile.type: RuntimeDefault` |
+| Network | a named bridge network | a `.network` unit (bridge) | `hostNetwork: false`; no `hostPort` |
+| Secrets | `secrets:` from files, absolute `target` under `/run/secrets` | `Secret=...,type=mount,target=/run/secrets/...,uid=65532,gid=65532,mode=0400` | Secret volume, `defaultMode: 0400`, absolute `mountPath` |
+| Config | read-only bind mount | read-only `Volume=` | ConfigMap volume, built by the kustomize generator from the plain file `config.yaml` with `disableNameSuffixHash: true` (a changed config is reloaded in place, not rolled); directory mount, not `subPath` |
+| fd limit | `ulimits: nofile` | `Ulimit=nofile=` | node runtime (documented; no pod field, F-L4) |
+| Core dumps | `ulimits: core: 0` | `Ulimit=core=0:0` | documented as a node setting |
+| Memory | `mem_limit`, `GOMEMLIMIT` | `MemoryMax=` in `[Service]`, `GOMEMLIMIT` | requests and limits, `GOMEMLIMIT` |
+| Health | `healthcheck` with the `healthcheck` subcommand | `HealthCmd=` | `readinessProbe`, `livenessProbe`, `startupProbe` on the admin port |
+| Stop | `stop_grace_period` | `StopTimeout=`, `TimeoutStopSec=` above it | `terminationGracePeriodSeconds` |
+| Restart | `restart: unless-stopped` | `Restart=always` | Deployment |
+| Reload | documented `kill -s HUP` | `ExecReload=` with `podman kill --signal HUP` | `reload.watch_interval: 10s` |
+| Image | one rule for all three: `ghcr.io/hafio/solace-proxy:<tag>@sha256:<digest>`; Compose takes it from a required variable, the other two carry the placeholder `REPLACE_TAG@sha256:REPLACE_DIGEST`; `:latest` and a missing digest fail the test |
+| Ports | only the listener ports of the example config; the admin port is never published | same | Service `type: ClusterIP` with the listener ports only |
+| Other | `TZ=UTC` | `TZ=UTC`; `[Install] WantedBy=` | `automountServiceAccountToken: false`, PodDisruptionBudget, required anti-affinity across nodes, NetworkPolicy (admin port only from the monitoring namespace) |
+| Floors | a comment at the top of each file states the version floor; the test asserts it is present |
+
+Forbidden, per runtime (matched as described above):
+
+- Compose: `privileged: true`, `cap_add`, `devices`, `sysctls`,
+  `network_mode: host`, `pid: host`, `ipc: host`, `read_only: false`,
+  `no-new-privileges=false`, `seccomp=unconfined`, `apparmor=unconfined`,
+  `user` of `root` or uid 0, `:latest`.
+- Quadlet: `AddCapability=`, `AddDevice=`, `Sysctl=`,
+  `SecurityLabelDisable=`, `SeccompProfile=`, `Unmask=`, `Network=host`,
+  `Pid=host`, `Ipc=host`, `PodmanArgs=`, `ReadOnly=false`,
+  `NoNewPrivileges=false`, `User=0`, `:latest`.
+- Kubernetes: `privileged: true`, `capabilities.add` non-empty,
+  `allowPrivilegeEscalation: true`, `runAsNonRoot: false`, `runAsUser: 0`,
+  `readOnlyRootFilesystem: false`, `hostNetwork: true`, `hostPID`,
+  `hostIPC`, `hostUsers`, `hostPort`, `sysctls`, `seccompProfile.type:
+  Unconfined`, `:latest`.
+
+Known gap, stated in the deployment doc: Compose and quadlet inherit the
+engine's default seccomp profile (naming a profile needs a host file); the
+test forbids switching it off.
+
+Where secrets rest: Compose reads the host files directly (Compose ignores
+`uid`, `gid` and `mode` for file secrets, so the host files must be owned
+by 65532 with mode 0400, F-L11; in the transparent Compose set by uid 0,
+because the process is uid 0, U22); quadlet uses the Podman secret store of
+the runtime user (file driver, not encrypted on disk); Kubernetes keeps
+them in etcd (enable encryption at rest) and in a tmpfs on the node.
+Secrets never use `environment:`.
+
+`deploy/dev/` (the `up` and `down` stack: four fake brokers from the
+`fakebroker` stage and the proxy, both built locally) is a development aid,
+not a shipped example. It meets the same rows except secrets, fd limit and
+image reference, and it publishes the admin port on `127.0.0.1` only; the
+test checks it with that reduced set.
+
+Version floors: Podman 5.0 or later (F-L10); Docker Compose v2 with the long
+`secrets` syntax; Kubernetes 1.25 or later. Rootless Podman is supported
+for host ports of 1024 and above and is a smaller-scale tier until measured
+(F-L8, F-L9); that holds for the standard mode only, transparent mode needs
+rootful Podman or rootful Docker (below).
+
+The seven posture audit greps of the house container checklist must pass on
+`deploy/`; they are part of the WO-17b human-run list. In
+`deploy/quadlet-transparent/` exactly two hits are expected and accepted,
+grep 4 (`AddCapability=NET_RAW`) and grep 5 (`Network=host`);
+In `deploy/compose-transparent/` the same two hits are expected, grep 4
+(`cap_add`) and grep 5 (`network_mode: host`), and grep 7, which lists
+every `user:` line, shows `user: "0:0"`, the third exception.
+`docs/deployment.md` names all of them and WO-23 runs the greps again.
+
+Transparent quadlet set (`deploy/quadlet-transparent/`, H15, H29): a
+rootful Podman quadlet, next to the unchanged standard examples and the
+Compose set below. Exactly two
+posture lines differ from the standard quadlet: one capability is added
+(`NET_RAW`, nothing else) and host networking is used (asked for by H15).
+Everything else stays: not privileged, no new privileges, non-root user,
+read-only root filesystem, secrets as files, image pinned by tag and
+digest. Podman puts an explicitly added capability into the ambient set of
+a non-root user (F-L23), so the process keeps user 65532 and holds
+`NET_RAW`; that ambient capabilities survive no-new-privileges is expected
+but unverified `[LAB]` (U17, F-L22). A failed U17 stops the quadlet set
+(WO-23), and the question returns to the human; the Compose set is not
+affected.
+
+| Item | Quadlet, transparent set |
+| --- | --- |
+| Capabilities | `DropCapability=all`; `AddCapability=` present exactly once, with the value `NET_RAW` (posture exception 1) |
+| Network | `Network=host` (posture exception 2); no `.network` unit |
+| Ports | no `PublishPort=`: the listeners bind host ports directly, 1024 and above; a low client port (443) needs a host nft redirect to the listener port, an operator-owned host rule described in `docs/deployment.md` and not part of the pinned set |
+| Admin | a wildcard `admin.bind` is refused by the config rule of section 3; the example config binds a loopback address, and the test asserts it is not a wildcard address |
+| Identity, privileges, root filesystem | `User=65532`, `Group=65532`, `NoNewPrivileges=true` in `[Container]`, `ReadOnly=true`, as exact values (keys: F-L25) |
+| Every other row | as the quadlet column of the standard table (secrets, config, fd limit, core dumps, memory, health, stop, restart, reload, image, other) |
+| Floors | the floor comment states Linux 4.18 or later (F-L19) and the Podman version proven in the U17 drill (provisional in WO-23, confirmed in LAB-03), not below 5.0, which the shared `StopTimeout=` and repeatable `Ulimit=` keys need (F-L10) |
+| Ordering | the `.container` unit has `Requires=` and `After=` on `solace-proxy-tproxy.service` |
+| Host set-up files | `solace-proxy-tproxy.nft` (the table of 6.7) and `solace-proxy-tproxy.service`, one systemd oneshot unit that loads the nft file (`ExecStart=/usr/sbin/nft -f <path>`) and adds the policy rule and the local route for IPv4 and IPv6, and in `ExecStop` deletes the table, the rules and the routes; both pinned by byte-exact goldens |
+
+Forbidden in the transparent set: everything the standard quadlet list
+forbids except `AddCapability=` and `Network=host`; an `AddCapability=`
+value other than `NET_RAW`; a second `AddCapability=` line; any
+`PublishPort=`. The standard sets keep forbidding host networking and every
+added capability; a test plants each token in a copy of a standard file
+and expects a failure.
+
+Transparent Compose set (`deploy/compose-transparent/`, H29): a rootful
+Docker Compose set, next to the quadlet set above, which stays unchanged.
+Rootful Docker only; rootless Docker cannot work, by the same
+user-namespace rule that stops rootless Podman (F-L24). Exactly three
+posture lines differ from the standard Compose example, each a named
+exception: one capability is added (`NET_RAW`, nothing else), host
+networking is used (asked for by H15), and the user is 0. User 0 is needed
+because Docker does not make an added capability effective for a non-root
+process (no ambient capabilities, F-L23) and no-new-privileges disables
+file capabilities (F-L22); the process therefore runs as root inside the
+container with every capability dropped except `NET_RAW`. Everything else
+stays: not privileged, no new privileges, read-only root filesystem,
+secrets as files, image pinned by tag and digest. That the process then
+holds `NET_RAW` as its only effective capability, that the transparent
+dial works with the same host recipe, and that Docker's own packet-filter
+rules do not interfere with the mark rule is `[LAB]` (U22). A failed U22
+stops only this set, as a failed U17 stops only the quadlet set. The
+threat statements for both sets are in section 10.
+
+| Item | Compose, transparent set |
+| --- | --- |
+| Identity | `user: "0:0"` as an exact value (posture exception 3) |
+| Capabilities | `cap_drop: [ALL]`; `cap_add` present exactly once, with the list `[NET_RAW]` (posture exception 1) |
+| Network | `network_mode: host` (posture exception 2); no named network |
+| Ports | no `ports:`: the listeners bind host ports directly, 1024 and above; a low client port (443) needs a host nft redirect, as in the quadlet set |
+| Privileges, root filesystem | `privileged: false`, `security_opt: [no-new-privileges:true]` (the test reads `:` and `=` as one option), `read_only: true`, as exact values |
+| Secrets | as the standard Compose column (`secrets:` from files, absolute `target` under `/run/secrets`); the host files must be readable by the container user (F-L11), here uid 0: owned by uid 0, mode 0400; a file owned by 65532 with mode 0400 may be unreadable for uid 0 with every capability dropped `[LAB]` (U22) |
+| Admin | a wildcard `admin.bind` is refused by the config rule of section 3; the example config binds a loopback address, and the test asserts it is not a wildcard address |
+| Every other row | as the Compose column of the standard table (config, fd limit, core dumps, memory, health, stop, restart, reload, image, other) |
+| Floors | the floor comment states Linux 4.18 or later (F-L19), Docker Compose v2 with the long `secrets` syntax, and the Docker Engine version proven in the U22 drill (provisional in WO-23, confirmed in LAB-03) |
+| Ordering | Compose cannot order the container after a systemd unit: the `README.md` of the set and `docs/deployment.md` tell the operator to enable and start `solace-proxy-tproxy.service` before the container |
+| Host set-up files | `solace-proxy-tproxy.nft` and `solace-proxy-tproxy.service`, the same two files as in the quadlet set (copies, held byte-identical to the same goldens) |
+
+Forbidden in the Compose transparent set: everything the standard Compose
+list forbids except `cap_add`, `network_mode: host` and a `user` of uid 0;
+the only accepted `user` value is the exact string `"0:0"` (`root`, `0` and
+every other spelling fail, so that the value stays one pinned string); a
+`cap_add` value other than `NET_RAW`; a second `cap_add`; any `ports:`;
+`privileged: true`. The standard sets keep forbidding all three exceptions;
+a test plants each of the three tokens in a copy of a standard file and
+expects a failure.
+
+Not shipped for transparent mode: rootless Podman cannot work, because the
+capabilities of a rootless container do not apply to the host network
+namespace (F-L24); the quadlet unit is a system unit. Rootless Docker
+cannot work either, by the same user-namespace rule. Kubernetes has no
+ambient capabilities (F-L23), and the Pod Security Standards baseline and
+restricted forbid `hostNetwork` and adding `NET_RAW` (F-L26); it is
+documented as not supported for transparent mode (H29).
+
+## 14. Capacity
+
+All memory figures and the default-instance sizes below are provisional
+until LAB-02 replaces them (the transparent instance: LAB-03); the examples
+carry a comment that says so.
+
+Per proxied connection:
+
+| Resource | Cost | 20,000 | 50,000 |
+| --- | --- | --- | --- |
+| File descriptors (splice both ways) | 6 | 120,000 | 300,000 |
+| Goroutines | 2 | 40,000 | 100,000 |
+| Go memory (stacks, table), estimate | 8 to 20 KiB | 160 to 400 MiB | 0.4 to 1.0 GiB |
+| Go memory if splice falls back to buffers | 64 KiB more | 1.25 GiB more | 3 GiB more |
+| Kernel sockets and pipes, idle, estimate | 7 to 10 KiB | 140 to 200 MiB | 350 to 500 MiB |
+| Kernel socket buffers under throughput | grows per busy socket | measured in L7 | measured in L7 |
+| Source ports toward one broker `ip:port` (standard mode; transparent mode: per client address) | 1 live, plus 60 s in TIME_WAIT after each close the client started | see below | over the range |
+| Conntrack entries on a NAT host | about 2 | 40,000 | 100,000 |
+
+Source ports (standard mode): when a client closes cleanly the proxy sends
+the first FIN upstream and keeps that port in TIME_WAIT for 60 s. Budget:
+`live + 60 s * clean-close rate` must stay under the range (28,232 by
+default, F-L1). A cap of 20,000 leaves room for about 135 clean closes per
+second, or one burst of 8,000. A larger clean-close burst followed by
+reconnects to the same node gives `port-exhausted` dial errors until
+entries expire; clients retry. Named opt-ins that the shipped examples
+never contain (D1 chose scale-out, H25): `net.ipv4.ip_local_port_range`
+(wider range) and `net.ipv4.tcp_tw_reuse=1` (the kernel default 2 reuses
+TIME_WAIT ports for loopback only).
+
+Source ports (transparent mode, 6.7): each upstream connection uses its
+client's IP, so the budget above applies per client address toward one
+broker `ip:port`, not per instance (F-L18), and the range no longer binds
+the instance. Clients behind one NAT address still share one range per
+broker `ip:port`. In a mixed config the budget above applies to the
+connections that can reach standard listeners: the sum of their
+`max_connections`, or the global cap when any of them has no cap of its
+own (the port-range warning of section 8). The per-instance cap can
+therefore be raised; file descriptors and memory become the limits.
+50,000 connections need a hard nofile above `6 * 50,000 + 1,024`
+(301,024). The transparent examples
+(quadlet and Compose) carry cap 50,000, hard nofile 524,288, and the
+memory limit and `GOMEMLIMIT` of the default instance scaled by the ratio
+of the caps (2.5); provisional until L9.
+
+Default instance (standard mode, D1 and H25): cap 20,000; hard nofile
+262,144; memory limit 1.5 GiB with `GOMEMLIMIT=900MiB`; 2 CPUs. It is
+sized for working splice. Where the pipe probe warns of the buffer
+fallback, lower the cap to about 8,000 or raise the memory limit to 3 GiB
+with `GOMEMLIMIT` to match.
+
+Sizing rule for several instances (standard mode): with N instances and
+peak P, one instance down must still fit: `P / (N - 1) <= cap`. For
+50,000 at cap 20,000 that is N = 4 (12,500 each; 16,667 each with one
+down). Each instance needs its own source address toward the brokers:
+separate hosts or nodes (required anti-affinity), or routed pod
+addresses; several instances behind one host's masquerade address share
+one port range (F-L3). The PodDisruptionBudget allows one instance down.
+
+Replicas (standard mode, H25). N replicas are N copies of one container
+and one config file: every replica reads the same file unchanged, on every
+host (the config is instance-agnostic, 3), so the Kubernetes example (a
+Deployment with several replicas, one ConfigMap) and the quadlet and
+Compose examples on several hosts run one config. Replicas are stateless
+and all active: no shared state, no leader, no coordination. Each polls
+the brokers itself and decides alone. That implies:
+
+- Two replicas can disagree for a short time during a failover. Their probe
+  rounds are not synchronised, so each confirms the new node 3 to 6 s after
+  it takes over when SEMP answers fast (TM1; load gate L3), and the two
+  differ by at most one probe interval, 3 s at the defaults (SC54; derived
+  from R10 and TM1, not measured). A replica whose SEMP is unreadable keeps
+  its `Held` target until 21 to 24 s after the fault (`hold`, 15 s, after
+  the 9 s of the fall window; TM3) and then refuses on its own (SC55), so it
+  disagrees longer. A client in that window is sent to the old node, which
+  rejects it as a standby or does not answer (SC4, SC6), or to the new node;
+  it retries (F-T8), and the retry can land on the other replica. No
+  connection is split, and established connections are untouched (H6).
+  During a conflict each replica holds from its own declaration, so the
+  refusals start up to one interval apart; a replica that starts during
+  the conflict has nothing to hold and refuses at once while the others
+  hold, for up to `hold` (R30, SC54, SC65).
+- How clients are spread over the replicas is outside the proxy: a VIP, a
+  DNS name with several addresses, an external load balancer or a
+  Kubernetes Service. The proxy does not balance, does not know its peers
+  and cannot move a client to another replica; readiness does not depend
+  on the brokers (E11), so a broker failover does not empty that front.
+- Several hosts: replicas on different hosts have their own source address
+  toward the brokers by nature, and so their own port budget. Replicas on
+  one host behind the container bridge share the host's masquerade address
+  and therefore one port budget (F-L3, derived, not measured): on one host
+  their caps add up against the one range, and they count as one instance
+  for the sizing rule above. The Kubernetes example requires
+  anti-affinity across nodes for that reason.
+- Not in transparent mode: its instances do not share one config or one client network (A10, H37).
+
+Transparent mode has no such rule (A10, H37). In active-passive one active
+instance carries the whole peak of its client networks, and a standby takes
+over the gateway address. In multi-active each instance carries the peak of
+its own client networks; capacities do not pool, because a client network
+is served by one instance only. There is no room for one instance down in
+either form: in active-passive a takeover drops every connection through
+the instance and the clients reconnect through the standby; in multi-active
+the client networks of a failed instance are down until the operator
+changes routes and client direction.
+
+Host prerequisites the proxy cannot set (documented, checked where it can
+be read): conntrack table size on NAT hosts; the fd limit the runtime
+grants; for rootless Podman the user's hard nofile and the pasta flow
+ceiling; in transparent mode the host recipe and the brokers' return
+route (6.7).
+
+Pipes: past the per-user soft limit new splice pipes are two pages, which
+costs system calls, not correctness (F-G3). The copy path sits behind one
+function so WO-19 can swap it if LAB-02 shows a need.
+
+Load gates (LAB-02, human-run, results recorded in `docs/capacity.md`). The
+load generator, the proxies and the fake brokers run on separate addresses
+or hosts; every run records peak fds, goroutines and memory.
+
+| Gate | Scenario | Pass |
+| --- | --- | --- |
+| L1 | One default instance, 20,000 connections for 30 minutes, one 256-byte message per connection every 10 s | No unexpected close; no `EMFILE`, no dial error; memory under the limit; fds at most `6 * connections + 1024` |
+| L2a | Reconnect storm, abortive: all 20,000 are reset and reconnect within 60 s | All reconnected within 120 s; no crash; peak fds under the limit |
+| L2b | Reconnect storm, clean close: all 20,000 close with FIN and reconnect | All reconnected within 180 s; `port-exhausted` errors are expected and counted; no crash |
+| L3 | Failover under load: the fake broker moves activity | New connections reach the new node within `rise * interval` of the move (6 s at defaults, TM1) plus the round's publication lag (TM8); established connections untouched |
+| L4 | Reload under load: change a route and add a listener | No established connection closes |
+| L5 | Standard mode: 50,000 across four instances on four source addresses, all started from one config file (H25); then one instance stopped | As L1; the config hash in `/status` is equal on all four; after the stop the other three take the load without reaching the cap |
+| L6 | Soak: 20,000 with 1 percent churn per minute for 24 h | No growth trend in fds or memory |
+| L7 | Throughput: 2,000 connections at a sustained high message rate, and a consumer that stops reading on some | Memory under the limit; a stalled consumer is cut at `user_timeout` (10 s at the default), not earlier; nothing else closes; an idle peer that vanishes is found within 30 s, the time recorded (U21) |
+| L8 | Blackholed node: one VPN's target drops packets while another VPN's clients connect | The healthy VPN connects without resets |
+| L9 | Transparent mode (run in LAB-03): one instance of the transparent quadlet example with the host recipe; 50,000 connections from at least four client source addresses (loadgen `-source-addr`) on a load-generator host other than the proxy host (a local client would be reset with `source-not-routable`), on networks the fake brokers route back through the proxy host, for 30 minutes; then the standby takes over the gateway address (the active-passive form; the multi-active drill is separate, LAB-03) | Before the takeover as L1, with no `port-exhausted`, `transparent-denied` or `no-address-family`, and every upstream local address carries its client's IP; after the takeover all clients are reconnected through the standby within 120 s; no crash; the Compose set repeats the run up to the takeover (LAB-03) |
+
+## 15. Testing
+
+- Unit tests with every work order, for the lines it touches. Security and
+  error boundaries always: bad input rejected and the downstream call not
+  made; every refusal reason; every fallback.
+- Resolver: tests named by rule: every row and branch of R8, R10, R11, R13
+  to R15 and R19 to R30 (`scenarios.md` section 3); the figures TM1 to TM12
+  (TM4 removed) on a fake clock; and one scripted test per scenario SC1 to
+  SC70 that the proxy decides (SC25 and SC26 are removed; a scenario that
+  only the broker or the network decides, such as SC8 or SC58, asserts that
+  nothing changes), plus a seeded randomized test of the invariants:
+  - one target per route;
+  - the default slot dials only a node that P1 resolves as its site's
+    active node and whose own reading of the VPN, current or kept, is `Up`
+    (R19);
+  - an `*/active` slot targets a node with verdict `ACTIVE`, or a `Held`
+    node with verdict `UNKNOWN` and an unexpired deadline;
+  - a `*/standby` slot targets a node with verdict `NOT_ACTIVE` whose site
+    has a `Resolved` or `Held` node (R15);
+  - the four role slots of one replicated VPN never share a node;
+  - a `dr-conflict` refuses every slot of that VPN, the standby slots
+    included (R23 rows 2 and 3); an `Unresolved(ha-conflict)` refuses
+    every slot of that site; a conflict hold is not a refusal: its slots
+    follow the held target or picture until the deadline (R30); an
+    excluded node is never a target;
+  - no node has two `pending` rounds in a row (R3), except across a
+    ticker restart on reload (E38);
+  - while a conflict episode is open and past its deadline, no slot
+    dials either node of the site (HA) or either site (DR) unless the
+    conflict has ended: on an answer (R30 point 3), or when a node's
+    claim or a site's kept reading ended (R30 points 4 and 5);
+  - past `valid_until`, a hold deadline of either kind or the end of a
+    kept reading the route refuses (R24, R28).
+- Probes: golden tests against the fake broker, and against the lab
+  fixtures when present (the bodies of F-M1, F-M4 and F-M7 to F-M9 are
+  the reference); every failure class of R5 and what it logs; paging
+  (cookie followed; every element, attribute and size outside the
+  allow-list of E21 refused as `parse`; de-duplication, E27; a reply that
+  stops early; the page cap); the reply shapes of E34; broker text cut and
+  cleaned (4.1 step 6); a compressed body and an oversized header refused
+  (E40); the round close and `pending` on a fake clock (R2, R3); the auth
+  backoff schedule (3, 6, 12, 24, 48, 60 s), both request kinds backed off
+  after a rejection on either, and its end on a changed file and on reload
+  (R6); no request carries a configured VPN name.
+- State store: the round order of E35; a late result for a round the
+  watchdog marked is dropped (E37); warm-up counts watchdog rounds (E32);
+  the initial `starting` snapshot without `valid_until` (4.9); reload
+  re-evaluation, a VPN added by reload and changed timing keys (7, E38),
+  with a kept reading's end lowered by a changed `fall`, `interval` or
+  `hold` when the new formula is earlier and never raised, also over two
+  reloads (`hold` 15s -> 60s -> 30s keeps the first end; SC70).
+- Conflict hold (R30): one scripted test per scenario changed or added by
+  H34 and its review (SC3, SC12, SC21, SC27, SC34, SC35, SC36, SC39, SC47,
+  SC51, SC53, SC54, SC55, SC56, SC57, SC59, SC63 to SC70), and one test each
+  for: the kept claim in its three sequences (both nodes unread, the claimer
+  unread, the held node unread; E45); `N` then a failure, which does not
+  bring the conflict back; no conflict from a kept claim after a round
+  without the conflict, a normal failover in the tail of an episode (SC64);
+  the fresh-answer rule (R13 rule 1, H38, E48): a dead-host crash with a
+  takeover inside one interval, whose `pending` round is no fresh answer,
+  so no conflict is declared and the new node is resolved (R30 point 5);
+  from SC64 the takeover at 13 in the tail of an episode (inconclusive at
+  15, `Resolved(a1)` stands and dials to the dead a1 fail; `Resolved(a2)`
+  at 18; the episode closes at 21) and the quick failback X -> Y -> X
+  (inconclusive at 9, `Resolved(a2)` stands; `Resolved(a1)` at 12; no
+  episode); an inconclusive round keeping the result published last with
+  its deadline (from round sequences always a `Resolved`; a `Held` keeping
+  its `until`, judged at the round's tick by E35, on a constructed state)
+  and counting as a round without the conflict but never closing an
+  episode (last conflict round 6; a2 `N` at 9, 12 and 15, `A` at 18 and
+  confirmed at 21 while a1, with answers of 3 to 5 s, is `pending` at 21:
+  no close at 21; at 24 both answer `A`, a return inside the episode past
+  its deadline, refused at once); a `pending` round inside a run, still a
+  conflict round; a real conflict with one slow node declared one round
+  later (SC12: inconclusive at 6, declared at 9 with `Held(a1, until
+  24)`), and with two slow nodes out of step in the round after the
+  inconclusive one (SC12: declared at 15); the cost of H38 (`scenarios.md`
+  5.2, SC68): a1's SEMP cut after its `A` at 3 (inconclusive at 6;
+  timeout at 9, `Resolved(a2)` by rule 2 with no ERROR; a1 `UNKNOWN` at
+  12), the same with a1's SEMP back at 12 (declared at 12, `Held(a2,
+  until 27)`), and the mirror (a1 with answers of 3 to 5 s `pending` at 6,
+  a2 confirmed at 6 and failing at once from 9: `Resolved(a1)`, never
+  declared while a2 fails); a return whose running answer ends in a
+  failure is the takeover at 13 above (the same samples whether a1 died or
+  is alive behind a cut path); the known case of `scenarios.md` 5.2
+  (alternating `Resolved(a2)` and inconclusive rounds, never declared);
+  two `pending` rounds in a row across a ticker restart on reload (E38:
+  a1 `A` at 6, its request of 9 running until its timeout at 14, a2
+  confirmed at 9; inconclusive at 9; a reload that restarts the ticker
+  commits at 11.5 with `interval` kept at 3 s; a1 still `pending` at 11.5,
+  inconclusive again, `Resolved(a1)` stands; the failure counted at 14.5
+  -> `Resolved(a2)`); a return inside an episode only on fresh answers
+  from both nodes; the inconclusive mark kept across a reload's
+  re-evaluation; a reload that changes `fall`,
+  `interval` or `hold` lowering a node's claim end when the new formula is
+  earlier and never raising it, also over two reloads (`hold` 15s -> 60s
+  -> 30s keeps the first end; E45); the close
+  after `hold` and `fall` rounds without the conflict and its residual, a
+  new hold after a gap of `hold`; the return rule, by the standard test
+  only (fresh answers), holding the side of the result published last
+  before it; an HA and a DR conflict at once (R30 point 9), with a reading
+  of a node of the conflict that is not the resolved node kept for R21 rule
+  1 for up to 24 s after its last current round and ending then (R29, R21
+  rule 1), and the default slot resetting with `ha-conflict` while the held
+  active site counts `Up` only through the other node of its HA conflict
+  (R23); the reload cases of SC70 (point 6, E44): the re-evaluation is not
+  a round (it neither continues nor breaks a run nor counts toward closing
+  an episode), an unrelated reload leaves a running conflict hold and its
+  deadline as they are (a changed standby node b2 at the other site of a
+  DR conflict included: the VPN's inputs are unchanged), a kept hold whose
+  deadline a shorter `hold` moved to or before the commit is published as
+  `Unresolved(ha-conflict)` at the commit, not kept until the next round,
+  and a reload that changes a site's nodes or a VPN's pin and meets a
+  conflict refuses it at once, also within an open episode (`pinned_site`
+  set and removed again), with no held target for the rest of the run; a
+  watchdog round judged at its scheduled tick (E46);
+  the held target and every case without one (no round published, a
+  refusal before, a VPN added by reload, a changed node identity, a refusal
+  by a reload's re-evaluation that computes the site again, but not a kept
+  hold it publishes as `Unresolved` past its lowered deadline; point 2);
+  the deadline at the round's tick
+  and per connection by the clock, with the reason of the deadline that
+  passed and the tie of E42 (point 3); the lower deadlines ending a VPN's
+  hold first, and the hold of R14 never bounding an HA conflict hold nor
+  ended by the other node's being `ACTIVE` during a run (point 4, R14);
+  a node reading `N` ending the conflict at once also after the deadline,
+  and the previous target cleared by `ha-conflict` until the next
+  `Resolved`, so rules 2, 4 and 5 never dial a node of the conflict while
+  both claim (points 3 and 5); `hold: 0s` (point 6); the standby slots
+  (point 7); and the log, metric and `/status` lines of E43: an ERROR at
+  the opening and at each return, the WARN once per episode in the first
+  conflict round at or after the deadline with a held target (also when
+  the conflict is absent at the deadline and returns later, and when only
+  a return set the held target), none when nothing was held.
+- Config: the VPN-name grammar of 3 (non-ASCII, a control character, `*`,
+  `?`, an outer space and 33 characters each refused, with the key and the
+  quoted value), an empty optional key read as not set, the SEMP port
+  default per scheme, `check-config` with and without `--files`, a `rise`
+  of 1 refused with the error of 3, and the standby-slot load error of E30.
+- SNI peek: ClientHellos made in the test (Go client: SNI, no SNI, ALPN,
+  one byte at a time, split records), plain text, SSLv2, oversized, slow
+  sender; real ClientHellos from LAB-01 when present; a fuzz test that
+  asserts no panic and bounded reads.
+- Relay: half close each way, reset each way, half-close timeout, peeked
+  bytes replayed exactly, deadlines cleared (a connection idle longer than
+  `peek_timeout` still relays), byte counts.
+- Peers: in-process clients connect from loopback, so allow-list and
+  transparent tests present their peers through the `PeerAddr` hook
+  (section 11): documentation-range addresses (`192.0.2.10`,
+  `2001:db8::10`) and IPv4-mapped forms.
+- Source allow-list: a denied source is reset and no dial happens (the
+  injected dialer records no call), counted only as `source-denied`; it
+  takes no cap or peek slot; an IPv4-mapped peer is unmapped and a zone
+  dropped before the match; an empty list allows every source; a reloaded
+  list applies to new connections only.
+- Transparent mode (in CI, without privileges): dial option construction
+  through the dialer seam with an injected control hook; family filtering;
+  loopback and link-local peers reset with `source-not-routable`, no dial
+  and no cap or peek slot taken (one case with a real loopback client);
+  error mapping (`EPERM`,
+  `EADDRNOTAVAIL`, `EADDRINUSE`, an unmapped errno, no address of the
+  family); no fallback on any error; the self-check through an injected
+  capability probe, per family and errno, and a reload rejected when the
+  probe fails. No test in CI needs a capability; the real dial is proven
+  by LAB-01 (U15 to U19) and LAB-03.
+- Posture: section 13, every artifact set (the standard sets and both
+  transparent sets) and the goldens of the host set-up files.
+- Integration (in process, with `-race`): four fake brokers and backends,
+  one scenario per class of `scenarios.md` 5.1 (at least SC4, SC6, SC15,
+  SC16, SC32, SC34, SC35, SC39, SC44, SC61, SC63), reload under traffic,
+  shutdown.
+- Shared fixtures live in `internal/fakebroker` and `testdata`; tests refer
+  to each other by file and test name.
+
+## 16. Engineering defaults chosen by the agent
+
+Not asked of the human; each is a default the human can overrule.
+
+| # | Default | Reason |
+| --- | --- | --- |
+| E1 | One probe interval for both requests, rounds on one tick (4.2) | Deterministic resolver input; at most 8 SEMP requests per round (four nodes in `dr` mode, `scenarios.md` 3.8) |
+| E2 | VPN status from one `show message-vpn *` request per node, not one request per VPN | No operator value in a request; one request per node (R4) |
+| E3 | A site's VPN value is read only from the site's resolved node; the other nodes' readings are cross-checks (R19, 4.11) | The simplest rule that is always right; the cross-checks show where another rule would differ |
+| E4 | SNI through `crypto/tls`, not a hand-written parser | Security-sensitive parsing stays in the standard library |
+| E5 | Splice path by default, behind one function | No user-space buffers in the normal case; measured in LAB-02 |
+| E6 | DNS in the control plane; the data plane dials addresses | No resolver load in a reconnect storm |
+| E7 | Keepalive 15 s / 5 s / 3 on both legs; `TCP_USER_TIMEOUT` `10s`, configurable (`auto` = 30 s, `0` = off; D12) | A peer that stops acknowledging, or keeps a zero window, is cut after 10 s; an idle dead peer is found between 15 s and 30 s, exact figure `[LAB]` (U21). Cost: a peer that stalls for 10 s with data pending is cut too (6.4). A longer value trades one for the other; L7 measures it, and the human may revisit the default after L7 |
+| E8 | No idle timeout; a 60 s half-close timeout | Solace sessions are long-lived; a half-closed leg must not hold fds for ever |
+| E9 | Bind ports 1024 and above only | Binding never needs a capability or sysctl (transparent mode needs `CAP_NET_RAW`, for the dial only, E17) |
+| E10 | Admin on port 9900, plain HTTP, read-only | Works with Kubernetes probes; not published in the standard examples; bound to a loopback or management address in the transparent sets (13) |
+| E11 | Readiness independent of broker state | A broker failover must not remove every instance from a Service |
+| E12 | Spread, graceful closes at shutdown | Avoids a reconnect burst on the remaining instances |
+| E13 | `mode` and `group` need a restart | Keeps reload a pure diff of listeners, routes and probes |
+| E14 | removed 2026-12-17: the default health-check path (A9 superseded by H32) | |
+| E15 | Peek slots per listener, dial slots per node | One slow listener or one dead node cannot starve the rest |
+| E16 | A transparent listener never falls back to the proxy address: a dial that cannot be made is reset, and loopback and link-local peers are reset before any dial (`source-not-routable`, 6.7) | Broker ACLs may rely on the client address; a fallback would let a client, or under host networking any local process, in under the proxy's address |
+| E17 | `CAP_NET_RAW`, not `CAP_NET_ADMIN`, for transparent mode | Either passes the kernel check (F-L16); `CAP_NET_RAW` is the narrower one: interface configuration, routing tables and firewall administration belong to `CAP_NET_ADMIN` (F-L21). It does allow raw and packet sockets, and possibly a socket mark `[LAB]` (U17); the proxy uses neither |
+| E18 | Transparent mode does not keep the client's source port; the kernel picks one (`IP_BIND_ADDRESS_NO_PORT`) | Keeping the port can upset connection tracking (F-L20); `OPT-9` if it is ever needed |
+| E19 | The source allow-list is the first step after accept | A denied source takes no cap, peek or dial slot |
+| E20 | A fresh connection per SEMP request: keep-alive off, one transport per node (4.1) | Matches the measured durations (F-M6, F-M11); no stale connection after a broker restart or an address change; the cost is one TLS handshake per request, at most 8 per round |
+| E21 | Paging of P2a: at most 100 pages; a cookie of at most 64 KiB, decoded, checked against an allow-list (root `rpc` with only `semp-version`, one `show`, one `message-vpn`; below it only `vpn-name`, `following`, `following-vpn-name`, `count`, `num-elements`, without attributes or children, text of at most 64 bytes each) and re-encoded before it is sent; anything else is `parse` (4.1) | Bounds a reply and keeps a next-page request inside the one command the design asks. The list is derived from the schema (F-X1, F-X2, F-X5, the request schema) because paging was never observed (F-M1, U8); capture C9 confirms the real cookie, and widening the list is a one-line change |
+| E22 | During an auth backoff the prober hashes both credential files once per tick (4.1) | A fixed credential file ends the backoff without a reload (SC23) |
+| E23 | "Absent from every reply" (R4, SC60) is judged only in a round in which the resolved node of every site the VPN is read at gave a complete reply; otherwise the condition keeps its previous state (4.11) | A site whose list fails does not raise a false absence ERROR |
+| E24 | A malformed entry of the VPN list is skipped and counted; a configured VPN whose entry is malformed reads `not-up` (4.1) | One bad entry does not fail the node's whole list (principle 6), and it never serves |
+| E25 | The 2.4 cross-check "active node, VPN not `Up`" counts only a `not-up` reading, not `Standby`; it is one WARN at its start, one INFO at its end and a metric, never an ERROR (4.11, O5 item 15) | The resolved node of a standby site reads `Standby` in steady state; counting it would warn every round. The route's own reason `vpn-not-up` already reports the condition, so an ERROR would stay for as long as a VPN is deliberately disabled or absent at one site |
+| E26 | Role, activity, `local-status` and VPN-name text of a reply is trimmed of surrounding whitespace, then compared exactly and case-sensitively (4.1 step 5) | Tolerates formatting whitespace in a reply without guessing at case or spelling; a free string (F-X2, F-X6) is never interpreted |
+| E27 | A second entry of one VPN name in a reply, in one page or across pages, is skipped and counted as malformed; the first wins (4.1) | One deterministic reading per node; the count shows a broker that repeats itself |
+| E28 | `check-config`, `run` and reload warn when `fall * interval + hold` exceeds 120 s (3) | Above it a silent target stays dialled, a kept `Up` blocks a promotion, and an unread node of a conflict keeps it refused, for minutes (R29, R30 point 5, SC34); the conflict hold itself lasts `hold` |
+| E29 | The node identity of R27 is site, name, host, probe host, SEMP scheme and port (7) | A renamed or moved node is a new node: no verdict, hold or reading carries over to it |
+| E30 | A role-targeted standby slot of a pinned VPN that the pinned site can never provide (`standby/*`; `active/standby` on a one-node pinned site) is a load error; otherwise a missing standby node is `standby-unavailable` at run time (4.6, 5, R22) | A route that can never dial is a config mistake and fails loudly at load (principle 6) |
+| E31 | VPN name: 1 to 32 characters, printable ASCII only (0x20 to 0x7E), not `*` or `?`, no leading or trailing space; anything else is a load error naming the key and the quoted value (3) | Reply text is trimmed before comparison (E26), so a name with outer spaces could never match; invisible and non-ASCII characters are refused at the boundary rather than failing silently at run time |
+| E32 | The first tick fires at start (t = 0); warm-up counts published rounds, watchdog rounds and all-`U` rounds included; a reload never re-enters warm-up (4.2, 4.5) | Warm-up ends at a known time whatever the brokers do (TM7); a reload does not refuse routes that are being served |
+| E33 | The previous target of a site (R13 rules 4 and 5) is the node of its last `Resolved` or `Held` result, kept through `Unresolved` results of any reason except `ha-conflict`, which clears it until the next `Resolved` (R30 point 5; conservative, intended), replaced only by the next `Resolved`, cleared when that node is removed or its identity changes (4.5) | A short refusal does not forget which node to hold; a node that is gone is never held; a refused conflict never hands the old node out again through rules 4 and 5 |
+| E34 | Reply shapes: `ok` without the `message-vpn` element is `parse`; the element without entries is a complete reply in which every configured VPN is absent; a malformed entry reads `not-up` and is not an absence; an empty `local-status` reads `not-up`; `ok` without the `redundancy` element is `parse` (4.1) | A reply that lacks its container cannot be told from a truncated one; an empty list is a real broker state |
+| E35 | A round is applied in the order samples, debounce, site results, VPN values, VPN results, routes; "the hold runs" and every deadline are judged against the round's tick time; a `Held` whose deadline is at or before the tick is published as `Unresolved` with the reason of its cause, `signal-lost` for R14 and `ha-conflict` for R30, and a reload's re-evaluation does the same at the commit for a kept result (7); the `until` of an HA conflict hold is always the episode's deadline, never bounded by the hold of R14 (R13 rule 1, R14), while a VPN's conflict hold is still bounded by the held site's own deadlines (R30 point 4) (4.5, 4.9) | Results are reproducible from the round sequence and do not depend on publication lag (TM8) |
+| E36 | The tick time is the scheduled tick on the monotonic clock; a runner late by more than one interval skips the missed ticks and does not replay them (4.2) | No burst of catch-up requests after a stall; the watchdog covers the gap (R28) |
+| E37 | The state store is the only writer; runner results and watchdog marks reach it through one serialised path with their round number; a real result for a round the watchdog marked is dropped; the watchdog's 12 s count from the last publication of a round (4.2) | No race between a late round and the watchdog, and no state applied twice |
+| E38 | A reload that changes `interval`, `rise`, `fall` or `semp.timeout` restarts the ticker at the commit (first tick at the commit); requests in flight are cancelled for changed nodes only; rise and fall runs are kept and judged against the new values at the next sample; a running hold keeps its start and takes the new `hold`; the end of a kept reading, stored when the reading was last current with the values in force then, is lowered by a changed `fall`, `interval` or `hold` to that round's tick + the new `fall * interval + hold` when that is earlier and never raised, so `hold` 15s -> 60s -> 30s keeps the first end (4.2, 4.10, 7) | The new values apply at once without discarding what the store has learnt; a reload never stretches a kept reading, the DR mirror of a claim end (E45) |
+| E39 | The connection path loads the snapshot at decision time, after the SNI peek and just before the dial, and checks the deadlines (R24) and `valid_until` at that moment (4.9, 6.1) | A slow peek never dials on state older than the decision |
+| E40 | The SEMP transport has compression off and a response header bound of 64 KiB, besides refusing redirects (4.1) | The 4 MiB cap applies to the body as parsed; a broker or a spoofer on the path cannot exhaust memory through headers or a compressed body |
+| E41 | Conflict episode state (R30) is kept per site and per VPN: opening tick, deadline, held target, the tick of the last conflict round and the count of published rounds since. The held target comes from the result published last before the conflict, a reload's re-evaluation included, is replaced by the result published last before a conflict that returns within the episode, and is cleared when a reload's re-evaluation computes the site or VPN again and refuses the conflict, but not when it publishes a kept hold past its lowered deadline as `Unresolved` (7); for a VPN "a dial" means a result with an active site (R21 rule 2), and the picture held is that result's active and standby site. The episode closes in the first published round without the conflict whose tick is at least `hold` after the last conflict round, once at least `fall` rounds without it were published; an inconclusive round counts among them but never closes the episode itself, the close waiting for the next round (E48); watchdog rounds count, at their scheduled tick (E46) (4.5, 4.6) | The episode is reproducible from the round sequence; a published refusal never becomes a held target; a conflict that comes and goes within `hold` is held once |
+| E42 | A route's deadline is the earliest of the hold of R14, the deadline of R30 and the end of a kept reading it rests on; a connection past it resets with that deadline's cause, and on a tie with the conflict reason (`ha-conflict` or `dr-conflict`) (4.6, 4.7, R24) | One deadline and one reason per outcome; on a tie the conflict reason is the one the operator was warned about at the declaration |
+| E43 | Conflict visibility: an ERROR at the opening of an episode and one at each return of the conflict within it, naming the site or VPN, the held target (or "none: refused at once") and the deadline; one WARN per episode, logged by the round evaluation in the first conflict round whose tick is at or after the deadline in which the episode has a held target (also when the conflict is absent at the deadline and returns later, and when only a return set the held target; with nothing held at any time the ERRORs already say so and no WARN follows); one INFO when the episode closes; the label value `conflict-held` on `site_ha_state` and `vpn_state`; `solace_proxy_vpn_conflict_hold_until_timestamp_seconds{vpn}`; the hold's cause, deadline and episode in `/status`, and per route the deadline with its cause (9) | The operator learns at once that a conflict exists and when refusal starts; no new reset reason, since the hold serves and the refusal keeps `ha-conflict` / `dr-conflict` |
+| E44 | On reload an episode is kept while its site or VPN exists; a changed `hold` gives the earlier of the current deadline and the opening tick plus the new value, and a deadline that has passed stays passed; the re-evaluation is not a round: it never starts, continues or breaks a run, never opens or closes an episode, and counts neither as a round with the conflict nor as one without it; a site or VPN whose inputs the reload did not change (for a site its nodes and their identity; for a VPN the resolved node of each site and its identity, the nodes of an HA conflict at either site (R30 point 9), and its `pinned_site`) keeps the result of the last round, a running conflict hold with its deadline included, and a kept `Held` or conflict-held picture whose deadline is then at or before the commit is published as `Unresolved` with the reason of its cause, or for a VPN refused with it, as E35 does for a round; one whose inputs changed and that meets a conflict is refused at once, whether or not an episode is open, and an open episode keeps no held target until a return sets one (a held node whose identity changed is never a held target again; a changed node keeps its claim until its first answer, E45, so the site resets with `ha-conflict`); with no episode open the next conflict round opens one with nothing held; a reload never opens an episode or lengthens an episode's deadline, a claim end or the end of a kept reading (7) | A reload cannot stretch a conflict hold (H34 issue 4), an unrelated reload (a change at the standby node of a site that is not in an HA conflict included) cannot cut one short or make it flap, `/status` never shows a hold that has expired, and the operator's own change is never held |
+| E45 | The kept claim (R30 point 5) is computed from per-node state: the latest answer (`A`, `N` or `X`) and its tick, which failures, `pending` and rounds without an attempt leave as they are, and the claim end, set at each `A` to its tick + `fall * interval + hold` with the values in force at that tick; a node claims while that answer is `A` and its claim end is after the round's tick. It counts only in an unbroken run of conflict rounds (the site's last published round was one; a reload's re-evaluation is not a round); a conflict starts and returns only by the standard test of R13 rule 1, on fresh answers (E48). A node whose identity changed on reload keeps that answer and its claim end for the claim only, until its first answer. A reload that changes `fall`, `interval` or `hold` lowers each claim end to the `A`'s tick + the new `fall * interval + hold` when that is earlier and never raises it, so `hold` 15s -> 60s -> 30s keeps the first end (4.5, 4.10, 7) | The HA mirror of a kept `Up` (R29): a failing SEMP does not end a conflict and renews no hold while the episode is open (until `hold` after the last conflict round; later, the residual of R30 point 1); a normal failover onto a node that is not `ACTIVE` in the tail of an episode is no conflict (SC64); a takeover by a node still `ACTIVE` (the tail of an episode, a quick failback X -> Y -> X with Y dying) is no conflict either, as a failed node gives no fresh answer after its last `A` (E48, SC64); a reload never stretches a claim |
+| E46 | A synthetic (watchdog) round carries the round number and the scheduled tick time of the round it marks, each repeat the next ones; deadlines, claims and the close of a conflict episode are judged at that tick (4.2) | Every time-based judgement uses one clock, the tick, whether the round is real or synthetic |
+| E47 | Transparent topology (H37, TC1 to TC7): one instance-wide key `transparent.topology` (TC1), `active-passive` (default) or `multi-active`; reloadable, it only validates. With `multi-active`, every listener with `upstream_source: client` needs a non-empty `allow_sources` (this instance's client networks; one address is allowed), otherwise the load fails naming the listener and saying to list the instance's client networks or to use `active-passive`; a reload that breaks it is rejected and the running config stays (TC2). Nothing else differs: dialling, routing, hold, refusal and metrics are identical. One WARN at each successful load (start or reload) when the value is `multi-active` and no listener has `upstream_source: client`; an explicit `active-passive`, or the key absent, never warns (TC3). `/status` shows the topology next to the per-listener source mode; one INFO line at start and at a reload that changes it; no new metric (TC4). In multi-active each instance has its own config file (an exception to H25, which stays for standard mode); in active-passive the active and the standby read one file (TC5). The takeover in active-passive stays outside the proxy, documented, no VRRP file shipped; multi-active has no takeover (TC6). L9 runs in the active-passive form; the multi-active drill is U28 in LAB-03 and blocks nothing (TC7) H37 asked for both topologies and "configurable" without saying how. A client that reaches the wrong instance would otherwise hang or be reset, because the broker's reply goes to another instance; the allow-list refuses it cleanly through the path of E19. The alternatives to each choice are listed in 6.7; the human can overrule any of TC1 to TC7 |
+| E48 | Fresh answers (H38, `scenarios.md` 3.1, R13 rule 1; the human decided that only fresh answers start a conflict, the detail is the agent's, `scenarios.md` O5 item 38): an HA conflict starts, or returns within an episode, only in a round in which both nodes answered `A` (both samples of the round `A`), or in the round after an inconclusive round when the node whose answer was then running answered `A` and the other, which answered `A` then, is now `pending` (slow answers out of step; the first node answered `A` before and after the other's `A`); a `pending` sample, a failure or no attempt never starts or brings back a conflict. An inconclusive round -- two nodes `ACTIVE`, each with a latest `A`, outside a run, without fresh answers -- keeps the site result published last, deadlines included (from round sequences it is always `Resolved` of the node whose answer is running), is not a conflict round, counts as a round without the conflict but never closes an episode (the close waits for the next round), and is marked, with the node or nodes whose answer was then running, so that the next round can apply the out-of-step case; the next round decides, except across a ticker restart on reload (E38), where a request in flight can leave a node `pending` until its timeout and the round stays inconclusive. Inside a run the claims decide as before (E45). A reload's re-evaluation has no samples: it keeps the mark, and a site it computes again never has two nodes `ACTIVE` with a latest `A` outside a run (4.5, 4.10, 7) | A failed node, whose request is `pending` and then fails, never starts a conflict at any `rise`, so a failover, also onto a node still `ACTIVE`, is served from the round in which the failed node's request fails or the new node is confirmed, as before H34; a real conflict is declared one round later when the running answer is `A`; when it ends in a failure no conflict is declared and R13 rule 2 serves the other node (`scenarios.md` 5.2, TM6); the node served before keeps new connections until the picture is definite (H34) |
