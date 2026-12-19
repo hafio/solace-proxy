@@ -217,14 +217,14 @@ fails when a field has none.
 
 | Field | Rule |
 | --- | --- |
-| `group`, site, node, listener names | `[a-z0-9]([a-z0-9-]*[a-z0-9])?`, at most 48 characters, unique in scope |
+| `group`, site, node, listener names | `[a-z0-9]([a-z0-9-]*[a-z0-9])?`, at most 48 characters, unique in scope; a site is not named `active` or `standby`, the role words of `target.site` (E49) |
 | `host`, `probe_host`, `probes.tls.server_name` | RFC 1123 host name or IP literal (`server_name`: name only, no wildcard); no scheme, port, path, user info, whitespace |
 | VPN name | 1 to 32 characters, printable ASCII only (0x20 to 0x7E), not `*` and not `?`, no leading or trailing space; inner spaces allowed (F-X1, F-M1, U13, E31); unique among `vpns`. Anything else is a load error naming the key and the quoted value. It is never put into a request (P2a asks for `*`, 4.1). It is compared with reply text after that text is trimmed (4.1 step 5, E26), so a name with outer spaces could never match; invisible and non-ASCII characters are refused here, at the boundary. It is written to logs, metrics and `/status` encoded for each (9) |
 | SNI host | DNS name, lower-cased at load, optional single leading `*.`; duplicates on one listener refused |
 | Ports | 1..65535; bind ports 1024..65535 (A7), with the hint to publish the low port from the runtime (on host networking, the transparent set: a host nft redirect, 13) |
 | `bind`, `admin.bind` | IP literal and port; unique across listeners and admin |
 | `allow_sources` entries | IPv4 or IPv6 CIDR prefix or single address (taken as /32 or /128); canonical prefix (host bits set is a load error that prints the canonical form); an IPv4-mapped IPv6 entry is refused with its IPv4 form as the hint; no duplicates on one listener after canonicalization; at most 256 entries per listener |
-| File paths | absolute, clean, no `..` |
+| File paths | absolute, clean, no `..`; only letters, digits, `. _ - + @ , = :`, space and the separators, at most 4096 bytes (E49) |
 | Enums | `mode`, `protocol`, `probes.semp.scheme`, policies, `upstream_source`, `transparent.topology`, `fd_check`, `log.*`: fixed word lists |
 | References | listener and route `vpn`, `sni.default.vpn` name a declared VPN; `target.site` is `active`, `standby` or a declared site; `pinned_site` is a declared site; `backend_port_overrides` keys are declared nodes |
 | Durations | `interval` 2s..60s (R2); `semp.timeout` 1s..30s and at most `2 * interval - 1s` (R3; cross-field rule below); `dns_refresh` 5s..1h; `hold` 0..10m; `peek_timeout` 1s..30s; `handshake_timeout` 1s..60s; `dial_timeout` 1s..30s and at most `handshake_timeout`; `half_close_timeout` 1s..10m; keepalive `idle` 1s..2h and `interval` 1s..5m; `user_timeout` `auto`, 0 or 1s..1h; `watch_interval` 0 or 1s..10m; `pre_stop_delay` 0..5m; `drain_timeout` 0..1h; `close_spread` 0..5m |
@@ -248,9 +248,10 @@ always a load error. In `ha` mode `vpns`, `vpn` and `sni` are errors.
 The `probes.semp` block with `username_file` and `password_file` is
 required in every mode, `ha` included (H30); a config without it, or
 without either file key, is refused by load and by `check-config`, for
-example `config: probes.semp.password_file "": required in every mode,
-SEMP v1 is the only signal; mount the password of the read-only SEMP user
-as a file and name its path here`. `check-config` always checks that the
+example `config: probes.semp.password_file (value not shown): required in
+every mode, SEMP v1 is the only signal; mount the password of the read-only
+SEMP user as a file and name its path here` (the two credential file keys
+never echo their value, E49). `check-config` always checks that the
 block and both file keys are present; it checks that the files exist and
 are readable only with `--files`, since it may run where the secrets are
 not mounted.
@@ -338,7 +339,13 @@ example `config: listeners[1].bind "0.0.0.0:443": port is below 1024; bind
 `config: listeners[0].allow_sources[2] "10.20.1.0/16": host bits set; write
 10.20.0.0/16`. The value is quoted with Go's `%q`, so a space or a control
 character in it (a VPN name, for example) prints visible and escaped.
-Secrets are never echoed; a secret file error names the path only.
+A value is echoed only when it is safe to print: at most 64 bytes, and
+either a VPN name (escaped to ASCII) or text of letters, digits and
+`. _ - : / * [ ]` only; any other value prints as `(value not shown)`, and
+the path is reduced to the same characters (E49). Whole numbers are written
+in canonical decimal form (no `+`, no leading zero, no `-0`).
+Secrets are never echoed; a secret file error names the path only, never
+the content, its length or a position in it (E50).
 
 Loading is two steps. `config.Parse(bytes)` does the strict decode, defaults
 and every rule above without touching the file system. `config.ResolveFiles`
@@ -1124,7 +1131,9 @@ direction; a second goroutine runs the other direction.
   at most 66 KiB recorded; one peek slot of the listener held.
 - Outcomes: SNI present -> route lookup; TLS without SNI -> `no_sni` policy;
   not TLS (`tls.RecordHeaderError`) or a malformed hello -> reset; unknown
-  name -> `unknown_sni` policy.
+  name -> `unknown_sni` policy. A client that closes during the peek, or
+  sends more than 66 KiB without a complete hello, counts as not TLS
+  (reject reason `not-tls`, E51).
 - Lookup: exact match on the lower-cased name, then the wildcard table
   (`*.example.com` matches exactly one extra label).
 - After the peek the read deadline is cleared on every path. All recorded
@@ -1685,6 +1694,16 @@ keeps `ha-conflict` or `dr-conflict` (E43). Removed 2026-12-17:
 `dial_errors_total` reasons: those of 6.4, the transparent ones of 6.7
 included.
 
+Label values of the connection metrics (E51): `connections_total` `result`
+is `relayed` (the connection reached the relay) or `rejected` (it was reset
+before the relay, with its reason in `connection_rejects_total`);
+`sni_peek_total` `result` is `matched`, `no-sni`, `unknown-sni`, `not-tls`
+(a malformed hello, a client that closes during the peek and more than
+66 KiB without a hello included) or `timeout`; `closed_connection_bytes_total`
+`direction` is `to-upstream` or `to-client`; `reload_total` `result` is `ok`
+or `rejected`. `probe_duration_seconds` has the buckets 0.005, 0.01, 0.025,
+0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10 and 30 seconds.
+
 `closed_connection_bytes_total` is added when a connection closes; it is not
 a throughput gauge. `process_open_fds` against `6 * connections_open` shows
 whether splice is in use.
@@ -1775,6 +1794,16 @@ Seams in `model`, so that no package needs another's types:
   label sets (metrics are bounded by construction); `metrics` implements
   it; tests inject a recording fake.
 - `Heartbeat`, `ListenerStatusSource`, `Clock`, `Dialer`, DNS resolver.
+- Source interfaces that `app` implements or wires (E53): `SnapshotSource`
+  (the current snapshot, for `proxy`, `admin` and the probe watchdog),
+  `HeartbeatSource` (the heartbeats to watch, which change at a reload),
+  `ReadinessSource` (listeners bound, warming up, draining) and
+  `StatusSource` (the `/status` header: build, instance, mode, group,
+  readiness, config hash, last reload result and time).
+- `RouteIDs(listeners)` is the one definition of the route-table order
+  (listeners in config order; a listener's routes in order, then its SNI
+  default), which `app` hands to `state` and `proxy` alike; the route lookup
+  of a snapshot takes the index and the route id (E52).
 - `Dialer` takes a dial spec: address, timeout, keepalive and, on a
   transparent listener, the local IP and a control hook (a function
   value), so the transparent dial of 6.7 needs no new seam and tests
@@ -2378,3 +2407,8 @@ Not asked of the human; each is a default the human can overrule.
 | E46 | A synthetic (watchdog) round carries the round number and the scheduled tick time of the round it marks, each repeat the next ones; deadlines, claims and the close of a conflict episode are judged at that tick (4.2) | Every time-based judgement uses one clock, the tick, whether the round is real or synthetic |
 | E47 | Transparent topology (H37, TC1 to TC7): one instance-wide key `transparent.topology` (TC1), `active-passive` (default) or `multi-active`; reloadable, it only validates. With `multi-active`, every listener with `upstream_source: client` needs a non-empty `allow_sources` (this instance's client networks; one address is allowed), otherwise the load fails naming the listener and saying to list the instance's client networks or to use `active-passive`; a reload that breaks it is rejected and the running config stays (TC2). Nothing else differs: dialling, routing, hold, refusal and metrics are identical. One WARN at each successful load (start or reload) when the value is `multi-active` and no listener has `upstream_source: client`; an explicit `active-passive`, or the key absent, never warns (TC3). `/status` shows the topology next to the per-listener source mode; one INFO line at start and at a reload that changes it; no new metric (TC4). In multi-active each instance has its own config file (an exception to H25, which stays for standard mode); in active-passive the active and the standby read one file (TC5). The takeover in active-passive stays outside the proxy, documented, no VRRP file shipped; multi-active has no takeover (TC6). L9 runs in the active-passive form; the multi-active drill is U28 in LAB-03 and blocks nothing (TC7) H37 asked for both topologies and "configurable" without saying how. A client that reaches the wrong instance would otherwise hang or be reset, because the broker's reply goes to another instance; the allow-list refuses it cleanly through the path of E19. The alternatives to each choice are listed in 6.7; the human can overrule any of TC1 to TC7 |
 | E48 | Fresh answers (H38, `scenarios.md` 3.1, R13 rule 1; the human decided that only fresh answers start a conflict, the detail is the agent's, `scenarios.md` O5 item 38): an HA conflict starts, or returns within an episode, only in a round in which both nodes answered `A` (both samples of the round `A`), or in the round after an inconclusive round when the node whose answer was then running answered `A` and the other, which answered `A` then, is now `pending` (slow answers out of step; the first node answered `A` before and after the other's `A`); a `pending` sample, a failure or no attempt never starts or brings back a conflict. An inconclusive round -- two nodes `ACTIVE`, each with a latest `A`, outside a run, without fresh answers -- keeps the site result published last, deadlines included (from round sequences it is always `Resolved` of the node whose answer is running), is not a conflict round, counts as a round without the conflict but never closes an episode (the close waits for the next round), and is marked, with the node or nodes whose answer was then running, so that the next round can apply the out-of-step case; the next round decides, except across a ticker restart on reload (E38), where a request in flight can leave a node `pending` until its timeout and the round stays inconclusive. Inside a run the claims decide as before (E45). A reload's re-evaluation has no samples: it keeps the mark, and a site it computes again never has two nodes `ACTIVE` with a latest `A` outside a run (4.5, 4.10, 7) | A failed node, whose request is `pending` and then fails, never starts a conflict at any `rise`, so a failover, also onto a node still `ACTIVE`, is served from the round in which the failed node's request fails or the new node is confirmed, as before H34; a real conflict is declared one round later when the running answer is `A`; when it ends in a failure no conflict is declared and R13 rule 2 serves the other node (`scenarios.md` 5.2, TM6); the node served before keeps new connections until the picture is definite (H34) |
+| E49 | Validation details of WO-03 (3): a site is not named `active` or `standby`; a file path holds only letters, digits, `. _ - + @ , = :`, space and separators and is at most 4096 bytes; an error echoes a value only when it is at most 64 bytes of safe characters (a VPN name: escaped to ASCII), else `(value not shown)`, and the two credential file keys never echo; whole numbers are canonical decimal (no `+`, leading zero or `-0`; the same for the port of a bind address); a host name whose last label is all digits or a hex number (`0x...`) is refused; `server_name` is a name only | One reading of `target.site`; nothing a shell, a log line or a terminal could misread reaches an error or a path; an operator who pastes the password where the path goes does not see it logged; a YAML decoder would read `010` as octal; a malformed IPv4 literal is never taken as a name |
+| E50 | Secret files (WO-03): the path must be absolute on the running OS and name a regular file (checked before the open, so a FIFO cannot block a load or a reload; the opened file must be the same file); at most 4 KiB; exactly one trailing `\n` or `\r\n` is trimmed; empty content, control characters, invalid byte sequences and invisible characters (categories Cf, Zl, Zp: a byte-order mark, zero-width and bidi characters) are refused; an error names the path and the reason, never the content, its length or a position. The `Secret` value keeps its content in a closure, so no format verb, logger, encoder or reflection shows it, also through an unexported struct field | A credential with an editor's byte-order mark would be rejected by the broker every round (R6); the type cannot leak by accident |
+| E51 | Label values the design left open (9): `connections_total` `result` `relayed`, `rejected`; `sni_peek_total` `result` `matched`, `no-sni`, `unknown-sni`, `not-tls`, `timeout`; `closed_connection_bytes_total` `direction` `to-upstream`, `to-client`; `reload_total` `result` `ok`, `rejected`; `probe_duration_seconds` buckets up to 30 s | Every label is bounded by construction (11); `probes.semp.timeout` reaches 30 s and the library's default buckets stop at 10 s |
+| E52 | Route identity (4.9, 7, 11): the route-table order is defined once, by `model.RouteIDs`; a connection asks the snapshot with its route index and its route id; when the route at the index does not carry the id the route is found by id, and a route the snapshot does not know yet is `Refuse(starting)`. `backend_port_overrides` are keyed by node identity (site and name) inside the proxy | Between the swap of the route tables and the re-evaluation of a reload commit, a new index can meet the old snapshot; without the id check a connection could get another route's, or another VPN's, target. A node name alone is ambiguous when two sites use the same name |
+| E53 | Seams added by the WO-03 check against the later work orders (11): the four source interfaces, `Snapshot.NodeAddresses` (the dial path copies only the addresses), the `log.connections` and `local-status` word lists, the 255-byte SNI log helper; a state label built from a reason outside its list is `signal-lost`; `Round.Published` of a snapshot published by a reload re-evaluation stays the publish time of the round it rests on (4.9); the reload status in `/status` is the result and its time, without the error list (it can name file paths, 9) | No later package needs a new type in `model` or an import outside its row; labels stay bounded by construction |

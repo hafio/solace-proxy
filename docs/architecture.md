@@ -1,7 +1,7 @@
 # Architecture
 
-Stub. The target design is `docs/plan/design.md`; this file records what
-exists in the tree and grows with each work order.
+The target design is `docs/plan/design.md`; this file records what exists
+in the tree and grows with each work order.
 
 ## Package map
 
@@ -11,15 +11,162 @@ yet.
 
 | Package | May import (internal) |
 | --- | --- |
-| `internal/model` (exists), `validate`, `secret` (planned) | nothing |
+| `internal/model`, `validate`, `secret` (exist) | nothing |
 | `config` (planned) | `model`, `validate`, `secret` |
 | `probe` (planned) | `model`, `secret` |
 | `state`, `proxy`, `admin`, `metrics`, `sysinfo` (planned) | `model` |
 | `fakebroker` (planned) | `model` |
-| `testkit` (planned) | `model`; imported by test files only |
+| `testkit` (exists) | `model`; imported by test files only |
 | `app` (planned) | all of the above except `fakebroker` and `testkit` |
-| `archtest`, `integration`, `tools/*`, `deploy` tests (planned) | anything; nothing imports them |
+| `archtest` (exists), `integration`, `tools/*`, `deploy` tests (planned) | anything; nothing imports them |
 | `cmd/solace-proxy` (exists) | `app`, `config`, `model` |
 
 Version and commit are the link-time variables `main.version` and
 `main.commit`; `main` passes them down as a `model.BuildInfo` value.
+
+## Boundaries
+
+What exists after WO-03, and what each package must not do:
+
+- `internal/model`: plain types and the seams the other packages share
+  (ids, enumerations, records, settings structs, `Snapshot`, `Recorder`,
+  `Clock`, `Dialer`, `LogLimiter`, `BuildInfo`, and the source interfaces
+  for the snapshot, heartbeats, readiness and the `/status` header) and the
+  text helper that cuts broker
+  text to 256 bytes. It does no I/O beyond the log limiter and the text
+  helper, and imports nothing from this module.
+- `internal/validate`: the central validation gate and the only place a
+  grammar lives. Anything user-supplied that reaches a shell, a CLI call
+  or an interpreter goes through it; no other package parses or checks such
+  input itself. It imports nothing from this module.
+- `internal/secret`: the masked `Secret` type and the file loader. A
+  secret never reaches a log, an error or a format verb in clear text. It
+  imports nothing from this module.
+- `internal/testkit`: fakes for tests only (fake clock, recording
+  `Recorder`, loopback socket helpers). Only `_test.go` files import it;
+  production code never does.
+- `internal/archtest`: the import test. It holds the rule table
+  (`rules.go`) and the tree walk (`archtest_test.go`); nothing imports it.
+- `cmd/solace-proxy`: flags and subcommands, and the stamped version. It
+  reaches the rest only through `app`, `config` and `model`.
+
+Rules of design section 11, in short:
+
+- No cross-module imports: packages talk through the types and seams in
+  `model`. A type two packages need moves to `model`.
+- No global mutable state and no `init` wiring. Each package exports
+  `New...(deps)` returning a small interface or a struct of functions, and
+  the caller passes what it needs (clock, recorder, dialer).
+- Errors are wrapped with `%w` and say what failed, the offending value
+  (secrets masked) and what to do next.
+- Code that needs an OS lives in a `_linux.go` file plus a stub with the
+  opposite build tag, each with its own test.
+- Plain ASCII in every file.
+
+## The import test
+
+`internal/archtest` parses every Go file under the module root with
+`go/parser` (imports only) and checks each import of this module against
+the table above. The walk skips `.git` and other hidden directories, `dist`,
+`graphify-out`, `scripts`, `docs` and `testdata`.
+
+- A package may import what its row allows and nothing else.
+- The `_test.go` files of a package follow its row plus `internal/testkit`.
+  An external test package (`package x_test`) may import `x`.
+- `internal/testkit` is imported by test files only.
+- Nothing imports `internal/archtest`, `internal/integration`, `tools/*` or
+  `deploy`.
+- The table names top-level packages. A directory with Go files that has no
+  row, a sub-package such as `internal/proxy/wire` included, fails the test
+  and the message names the directory.
+- Every failure names the file, the forbidden import and the row that
+  forbids it. Fix it by moving the shared type to `model`, or by changing
+  the table (next section) in the same change.
+
+### How to add a package
+
+1. Add its row to the table in `docs/plan/design.md` section 11.
+2. Add the same row to `lookup` in `internal/archtest/rules.go`, and the
+   cases for it to `checkCases` in `internal/archtest/archtest_test.go`.
+3. Update the package map above.
+
+The two tables are changed together, in the same change as the package; the
+test only reads `rules.go`, so a row that exists in one place only is drift
+the reviewer has to catch.
+
+## How to add a validated field
+
+1. Take the field's config path as design section 3 writes it, for example
+   `limits.max_peeks` or `listeners[0].sni.routes[2].host`.
+2. Work out the registry key: `validate.Key` empties every bracket pair, so
+   the key is `listeners[].sni.routes[].host`. A map entry is
+   `listeners[].backend_port_overrides[]`; an entry of a list field uses the
+   list's key.
+3. Reuse a grammar that exists in `internal/validate` (`Name`, `Host`, `Int`,
+   `Duration`, `Enum`, `FilePath`, `BindAddr`, `AllowSource`, ...). If none
+   fits, add one function `Foo(field, value string) error` next to the related
+   ones.
+   - It reports every failure with `NewError(field, value, rule, hint)`, never
+     `fmt.Errorf`.
+   - It never copies the value into the rule or the hint; `NewError` decides
+     whether the value is safe to echo.
+   - It rejects and never repairs.
+4. Register the rule in `buildRules()` in `internal/validate/registry.go`:
+   `add("<key>", "<one-line grammar>", <Check>)`. Wrap it in `Optional(...)`
+   only where the design says an empty string means "not set". A list field
+   sets `CheckList` as well (see `listeners[].allow_sources`). A range is an
+   `IntRange` or `DurationRange` value from the design table.
+5. Add one row to `samples()` in `registry_test.go` (key, a good value, a bad
+   value). `TestEveryRuleHasASample` fails when a key has no row or a row has
+   no key.
+6. For a new grammar, add a table test in the matching `*_test.go` and one
+   entry in `grammars()` in `helpers_test.go`, so the shared hostile-input
+   test (newline, NUL, shell characters, `%`, angle brackets, invisible
+   Unicode, invalid UTF-8) covers it.
+7. In `internal/config` (WO-06), put the field in the struct with its yaml tag
+   and call `reg.Check(path, text)`, or `reg.CheckList(path, texts)` for a
+   list, with the text exactly as the file has it. Collect the errors with
+   `errors.Join`; never hand-roll a check. The grammar functions also return
+   the parsed value (`Int`, `Duration`, `Port`, `BindAddr`, `AllowSources`,
+   `SNIHost`), which `config` uses instead of parsing again.
+8. Rules that need more than one field (references, exclusivity,
+   `semp.timeout` against `interval`, uniqueness across entries) stay in
+   `internal/config`. They build their errors with `validate.NewError`, so the
+   format and the echo policy stay the same.
+
+## How to add a metric id
+
+1. Put the series in design section 9 first: full name, label set, and any
+   fixed label-value list.
+2. In `internal/model/metrics_ids.go`, add one constant to the `CounterID`,
+   `GaugeID` or `HistogramID` block, before the unexported `...Count`
+   sentinel. The iota value is the index into the table.
+3. In the same file, add the entry at that index in `CounterDefs`, `GaugeDefs`
+   or `HistogramDefs`: `Name` (`solace_proxy_` prefix; counters end in
+   `_total`, histograms in `_seconds`), `Help` (one line of plain ASCII),
+   `Kind` and `Labels`.
+4. Use `openLabel(name)` only for a label whose values are validated config
+   names (site, node, vpn, listener, route) or the build's version and
+   commit, and `fixedLabel(name, labelValues(AllX()))` for every other one.
+   A fixed word list is an enumeration with an `AllX()` function in `enums.go`,
+   `reasons.go` or `states.go`; new words go there, and callers never write
+   the strings.
+5. Add the metric to the golden table in `TestMetricTablesMatchDesign`
+   (`metrics_ids_test.go`), and a new fixed list to
+   `TestFixedLabelValueLists`. `TestMetricTablesAreConsistent` fails on a
+   table gap, a duplicate or badly formed name or help text, or a wrong kind;
+   `TestOpenLabels` fails on an open label that is not a config name,
+   `version` or `commit`.
+6. `internal/metrics` (WO-12) registers by looping over `CounterIDs()`,
+   `GaugeIDs()` and `HistogramIDs()` and reading `Def()`; it implements
+   `model.Recorder` by looking the id up in that table, resolved once at
+   construction (`Def()` rebuilds the table), and drops a call whose label
+   count differs. A new id with existing label kinds needs no code
+   there.
+7. Callers record with the constant and the label values in the order of
+   `Def().Labels`. Tests inject `testkit.NewRecorder()`, read `Counter`,
+   `Gauge` and `Observations`, and assert that `Violations()` is empty: a
+   wrong label count or a value outside a fixed list is a violation.
+8. Document the name and its labels in `docs/operations.md` (it arrives with
+   WO-12, whose test checks that every name and reason `model` lists appears
+   there).
