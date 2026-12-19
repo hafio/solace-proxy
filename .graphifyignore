@@ -1,0 +1,5 @@
+# Generated data, not code: build and gate output.
+dist/
+scripts/logs/
+coverage.out
+coverage.html

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 
@@ -44,6 +45,31 @@ func TestNoCommandAndUnknownCommandExitTwo(t *testing.T) {
 	}
 	if code, _, errs := runArgs(t, "bogus"); code != 2 || !strings.Contains(errs, `"bogus"`) {
 		t.Fatalf("unknown: code %d, stderr %q", code, errs)
+	}
+}
+
+// brokenWriter fails every write, as a closed pipe does.
+type brokenWriter struct{}
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }
+
+func TestVersionOutputWriteFailureExitsOne(t *testing.T) {
+	info := model.BuildInfo{Version: "v9.9.9", Commit: "deadbeef"}
+	for _, arg := range []string{"--version", "version"} {
+		var errb bytes.Buffer
+		if code := execute([]string{arg}, info, brokenWriter{}, &errb); code != 1 {
+			t.Fatalf("%s: got code %d, want 1", arg, code)
+		}
+	}
+}
+
+func TestDiagnosticWriteFailureKeepsExitCode(t *testing.T) {
+	info := model.BuildInfo{Version: "v9.9.9", Commit: "deadbeef"}
+	var out bytes.Buffer
+	for _, args := range [][]string{nil, {"bogus"}, {"run"}} {
+		if code := execute(args, info, &out, brokenWriter{}); code != 2 || out.Len() != 0 {
+			t.Fatalf("%v: got code %d, stdout %q, want 2 and empty", args, code, out.String())
+		}
 	}
 }
 
