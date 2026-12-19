@@ -72,9 +72,9 @@
     "semantic_hash": ""
   },
   "docs/architecture.md": {
-    "mtime": 1797690100.941993,
-    "seen": 1797690983.880084,
-    "ast_hash": "05c1debe747cfc7f0fbc59eeefde42fe",
+    "mtime": 1797703465.759599,
+    "seen": 1797703609.586237,
+    "ast_hash": "ec6ecb139a22aa500fe487aab96d2d44",
     "semantic_hash": ""
   },
   "docs/plan/README.md": {
@@ -84,9 +84,9 @@
     "semantic_hash": ""
   },
   "docs/plan/design.md": {
-    "mtime": 1797690933.500536,
-    "seen": 1797690983.8800876,
-    "ast_hash": "5f67f5543234833dea9c61f9a3779921",
+    "mtime": 1797703606.4282403,
+    "seen": 1797703609.58624,
+    "ast_hash": "20d55aa377adbcb402fe89438ee60aa8",
     "semantic_hash": ""
   },
   "docs/plan/facts.md": {
@@ -681,6 +681,36 @@
     "mtime": 1797689780.0139232,
     "seen": 1797690983.8800733,
     "ast_hash": "12c3e74ff1f56a7e20f9822e6e9379f6",
+    "semantic_hash": ""
+  },
+  "internal/proxy/peek.go": {
+    "mtime": 1797691260.4404945,
+    "seen": 1797703609.5861745,
+    "ast_hash": "71129790a4afd3110ae9537b58157c41",
+    "semantic_hash": ""
+  },
+  "internal/proxy/peek_fuzz_test.go": {
+    "mtime": 1797691046.9368415,
+    "seen": 1797703609.5861769,
+    "ast_hash": "f8ec23b172d0bac0bcf5d050ded62aa5",
+    "semantic_hash": ""
+  },
+  "internal/proxy/peek_test.go": {
+    "mtime": 1797691260.4664946,
+    "seen": 1797703609.586178,
+    "ast_hash": "a38e88b1bc0b102a0435b026d805ce8d",
+    "semantic_hash": ""
+  },
+  "internal/proxy/routes.go": {
+    "mtime": 1797690723.3313675,
+    "seen": 1797703609.5861845,
+    "ast_hash": "d4a6f30ddf83772a7923888df9ab4222",
+    "semantic_hash": ""
+  },
+  "internal/proxy/routes_test.go": {
+    "mtime": 1797691193.6716032,
+    "seen": 1797703609.5861855,
+    "ast_hash": "b4ec3eb77d706e577eb1186766d018df",
     "semantic_hash": ""
   }
 }

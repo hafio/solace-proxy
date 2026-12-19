@@ -14,7 +14,7 @@ yet.
 | `internal/model`, `validate`, `secret` (exist) | nothing |
 | `config` (planned) | `model`, `validate`, `secret` |
 | `probe` (planned) | `model`, `secret` |
-| `state`, `proxy`, `admin`, `metrics`, `sysinfo` (planned) | `model` |
+| `proxy` (exists in part), `state`, `admin`, `metrics`, `sysinfo` (planned) | `model` |
 | `fakebroker` (exists) | `model` |
 | `testkit` (exists) | `model`; imported by test files only |
 | `app` (planned) | all of the above except `fakebroker` and `testkit` |
@@ -60,6 +60,19 @@ What exists so far, and what each package must not do:
   refuses any other bind for it. The `fakebroker` stage of the
   `Dockerfile` builds it for the dev stack and sits before the runtime
   stage, which stays last.
+- `internal/proxy` (SNI peek and route tables so far): `Peek` reads a
+  client's ClientHello through `crypto/tls` over a recording connection
+  that never writes, closes or moves a deadline. It reads at most 66 KiB
+  under one absolute deadline, returns every byte it read for replay, and
+  reports one of four classes (not TLS, timeout, hello without SNI, hello
+  with SNI). The server name is client input: it is logged only through
+  `model.SNIText` and never becomes a metric label. `NewRouteTables`
+  builds one immutable `RouteTable` per bind address, indexed in the
+  order of `model.RouteIDs`; `RouteTable.Decide` turns a peek result into
+  a route or a reject reason with the `sni_peek_total` result label.
+  `RouteTableStore` publishes the whole set through one atomic pointer,
+  so a reload swaps every table in one step. The package parses no TLS
+  itself.
 - `internal/archtest`: the import test. It holds the rule table
   (`rules.go`) and the tree walk (`archtest_test.go`); nothing imports it.
 - `cmd/solace-proxy`: flags and subcommands, and the stamped version. It

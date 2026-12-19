@@ -1,24 +1,24 @@
-# Graph Report - solace-proxy  (2026-12-19)
+# Graph Report - solace-proxy  (2026-12-20)
 
 ## Corpus Check
-- 114 files · ~186,708 words
+- 119 files · ~196,291 words
 - Verdict: corpus is large enough that graph structure adds value.
-- Unclassified: 6 file(s) not represented in the graph (top: (none) 6)
+- Unclassified: 15 file(s) not represented in the graph (top: (none) 15)
 
 ## Summary
-- 1602 nodes · 5035 edges · 80 communities (70 shown, 10 thin omitted)
-- Extraction: 83% EXTRACTED · 17% INFERRED · 0% AMBIGUOUS · INFERRED: 857 edges (avg confidence: 0.85)
+- 1692 nodes · 5480 edges · 69 communities (65 shown, 4 thin omitted)
+- Extraction: 84% EXTRACTED · 16% INFERRED · 0% AMBIGUOUS · INFERRED: 899 edges (avg confidence: 0.85)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `324cb2b6`
+- Built from commit: `1065c453`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
 ## Community Hubs (Navigation)
 - env
 - Work orders
-- solace-proxy/main_test.go
+- execute
 - 3. The rules
 - dev.ps1
 - dev.sh
@@ -26,7 +26,7 @@
 - with
 - Design
 - updates
-- grammars
+- testing.T
 - Facts the design rests on
 - solace-proxy -- implementation plan
 - Lab spike (LAB-01)
@@ -38,21 +38,21 @@
 - github.com/hafio/solace-proxy
 - file_test.go
 - Recorder
-- FakeClock
+- time.Duration
 - net_test.go
 - control.go
 - archtest_test.go
-- settings.go
+- ListenerSpec
 - wantErr
-- records.go
-- Heartbeat
-- time.Time
-- reasons_test.go
-- RouteOutcome
 - Snapshot
+- time.Time
+- proxy/registry_test.go
+- .fill
+- RouteOutcome
+- NewInitialSnapshot
 - testing.T
 - t0
-- TestEnumTexts
+- .plan
 - testkit/clock_test.go
 - registry_test.go
 - image
@@ -63,39 +63,28 @@
 - steps
 - binaries
 - jobs
-- proxy/registry_test.go
+- Registry
 - AllVerdicts
 - ListenerStatus
-- ProbeResult
+- TestEnumTexts
 - NewError
 - registry.go
 - AllActivities
 - StatusHeader
 - fakebroker/main_test.go
 - How to add a validated field
-- 11. Module boundaries and style
+- Boundaries
 - config
-- time.Duration
+- RouteTables
 - start
 - go_pkg_strconv
 - Backend
 - model.NodeID
 - RefusalReason
-- net_test.go
-- AllSNIPeekResults
-- rig
+- RouteTable
+- Listen
 - Error
-- backend_test.go
-- NewHeartbeat
-- stack
-- SnapshotData
-- SelfSignedCert
-- asNet
-- NodeRole
-- multiFlag
-- AllConnectionResults
-- AllCrossChecks
-- SiteResultKind
+- TestPeekRecorder
 
 ## God Nodes (most connected - your core abstractions)
 1. `newRig()` - 36 edges
@@ -110,21 +99,21 @@
 10. `TestEnumTexts()` - 23 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `4.2 Probe rounds` --references--> `RoundResult`  [INFERRED]
-  docs/plan/design.md → internal/model/round.go
 - `4.7 Hold and refusal (H7, A2)` --references--> `Dial()`  [INFERRED]
   docs/plan/design.md → internal/testkit/net.go
 - `4.9 Snapshot` --references--> `Snapshot`  [INFERRED]
   docs/plan/design.md → internal/model/snapshot.go
-- `Boundaries` --references--> `Backend`  [INFERRED]
-  docs/architecture.md → internal/fakebroker/backend.go
-- `16. Engineering defaults chosen by the agent` --references--> `direction`  [INFERRED]
-  docs/plan/design.md → internal/proxy/relay.go
+- `4.12 Rule map` --references--> `config`  [INFERRED]
+  docs/plan/design.md → tools/fakebroker/config.go
+- `Boundaries` --references--> `RouteTable`  [INFERRED]
+  docs/architecture.md → internal/proxy/routes.go
+- `Boundaries` --references--> `NewRouteTables()`  [INFERRED]
+  docs/architecture.md → internal/proxy/routes.go
 
 ## Import Cycles
 - None detected.
 
-## Communities (80 total, 10 thin omitted)
+## Communities (69 total, 4 thin omitted)
 
 ### Community 0 - "env"
 Cohesion: 0.14
@@ -134,9 +123,9 @@ Nodes (15): env, BUILD_TARGETS, DOCKERFILE, GH_TOKEN, LATEST, NO_COLOR, PLATFORM
 Cohesion: 0.05
 Nodes (42): Definition of done for v1, LAB-01 Lab protocol run (human), LAB-02 Load gates run (human), LAB-03 Transparent-mode lab run and load gate L9 (human), Phase A -- Foundation, Phase B -- Lab spike (runs in parallel with C, D, E), Phase C -- Configuration, Phase D -- Data plane (+34 more)
 
-### Community 2 - "solace-proxy/main_test.go"
-Cohesion: 0.12
-Nodes (19): complain(), execute(), main(), printLine(), runArgs(), TestDefaultLinkTimeValues(), TestDiagnosticWriteFailureKeepsExitCode(), TestNoCommandAndUnknownCommandExitTwo() (+11 more)
+### Community 2 - "execute"
+Cohesion: 0.23
+Nodes (9): complain(), execute(), main(), printLine(), TestDiagnosticWriteFailureKeepsExitCode(), TestVersionOutputWriteFailureExitsOne(), TestBuildInfoLong(), TestBuildInfoShort() (+1 more)
 
 ### Community 3 - "3. The rules"
 Cohesion: 0.06
@@ -166,9 +155,9 @@ Nodes (33): 10. Security, 12. Portability, 13. Image and deploy examples, 14. Ca
 Cohesion: 0.12
 Nodes (16): update-types, prefix, patterns, actions-minor, docker-images, dependency-name, update-types, interval (+8 more)
 
-### Community 10 - "grammars"
-Cohesion: 0.24
-Nodes (16): BindAddr(), TestBindAddr(), isDigit(), grammars(), allDigits(), Host(), host(), isHexNumber() (+8 more)
+### Community 10 - "testing.T"
+Cohesion: 0.09
+Nodes (31): runArgs(), TestDefaultLinkTimeValues(), TestNoCommandAndUnknownCommandExitTwo(), TestUnimplementedCommandsExitTwo(), TestVersionFlagPrintsVersionAlone(), TestVersionSubcommandPrintsTwoLines(), TestNodeID(), TestNodeIDKeysAMap() (+23 more)
 
 ### Community 11 - "Facts the design rests on"
 Cohesion: 0.17
@@ -199,76 +188,76 @@ Cohesion: 0.13
 Nodes (20): badContent(), TestLoadFileRefusesAFIFOWithoutBlocking(), LoadFile(), loadOpened(), osReason(), readSecret(), noContent(), TestErrorFormat() (+12 more)
 
 ### Community 21 - "Recorder"
-Cohesion: 0.07
-Nodes (40): How to add a metric id, AllProbeKinds(), labelValues(), CounterDefs(), CounterIDs(), GaugeDefs(), GaugeIDs(), HistogramDefs() (+32 more)
+Cohesion: 0.06
+Nodes (45): How to add a metric id, AllProbeKinds(), labelValues(), checkEnum(), CounterDefs(), CounterIDs(), GaugeDefs(), GaugeIDs() (+37 more)
 
-### Community 22 - "FakeClock"
-Cohesion: 0.16
-Nodes (7): drain(), systemTicker, systemTimer, entry, FakeClock, fakeTicker, fakeTimer
+### Community 22 - "time.Duration"
+Cohesion: 0.05
+Nodes (29): AllFdChecks(), AllLogConnections(), AllProtocols(), AllSempSchemes(), TestKeepaliveUserTimeout(), TestSettingsEnumTexts(), dueAt(), legUserTimeout() (+21 more)
 
 ### Community 23 - "net_test.go"
-Cohesion: 0.17
-Nodes (24): TestStartAfterClose(), TestNodeServesTLS(), DefaultPeerAddr(), TestDefaultPeerAddrNilConn(), Accept(), acceptWithin(), Addr(), dialWithin() (+16 more)
+Cohesion: 0.15
+Nodes (17): TestBackendCloseDropsConnections(), Accept(), acceptWithin(), Dial(), dialWithin(), Pair(), ReadFull(), readFullWithin() (+9 more)
 
 ### Community 24 - "control.go"
-Cohesion: 0.16
-Nodes (7): BrokerText(), cutText(), SNIText(), TestBrokerText(), TestSNIText(), SnapshotSource, stringEnum
+Cohesion: 0.15
+Nodes (11): AllNodeRoles(), RoleFromText(), TestRoleFromText(), asNet(), TestErrorClassification(), asNet(), TestErrorClassification(), NodeRole (+3 more)
 
 ### Community 25 - "archtest_test.go"
-Cohesion: 0.11
+Cohesion: 0.12
 Nodes (27): checkCase, row, scanResult, How to add a package, The import test, checkCases(), findRoot(), ip() (+19 more)
 
-### Community 26 - "settings.go"
-Cohesion: 0.10
-Nodes (16): AllFdChecks(), AllLogConnections(), AllProtocols(), AllSempSchemes(), AllSNIActions(), TestSettingsEnumTexts(), FdCheck, LimitsSpec (+8 more)
+### Community 26 - "ListenerSpec"
+Cohesion: 0.19
+Nodes (21): AllSNIActions(), RouteIDs(), TestRouteIDs(), NewRouteTables(), NewRouteTableStore(), routePlainListener(), routeTableFor(), sniRoute() (+13 more)
 
 ### Community 27 - "wantErr"
-Cohesion: 0.18
-Nodes (16): hostileValues(), wantErr(), wantHidden(), TestHostileInputInFieldPath(), TestHostileInputInLists(), TestHostileInputIsRefusedByEveryGrammar(), TestHost(), TestName() (+8 more)
+Cohesion: 0.11
+Nodes (25): TestAllowSource(), TestAllowSources(), TestBindAddr(), grammars(), hostileValues(), wantErr(), wantHidden(), TestHostileInputInFieldPath() (+17 more)
 
-### Community 28 - "records.go"
-Cohesion: 0.14
-Nodes (11): TestSiteAndVPNViewCloneAreDeep(), CheckView, Episode, SiteName, VPNEpisode, VPNName, VPNResult, VPNSiteValue (+3 more)
+### Community 28 - "Snapshot"
+Cohesion: 0.11
+Nodes (15): TestSiteAndVPNViewCloneAreDeep(), CheckView, Episode, Round, RouteView, SiteEpisode, SiteName, SiteView (+7 more)
 
-### Community 29 - "Heartbeat"
-Cohesion: 0.24
-Nodes (3): Heartbeat, heartbeat, HeartbeatSource
+### Community 29 - "time.Time"
+Cohesion: 0.08
+Nodes (15): deadWriter, SelfSignedCert(), TestSelfSignedCert(), NewHeartbeat(), TestHeartbeat(), TestHeartbeatConcurrentUse(), TestHeartbeatKeepsTheMonotonicReading(), Clock (+7 more)
 
-### Community 30 - "time.Time"
-Cohesion: 0.20
-Nodes (8): deadWriter, TestRoundResultNode(), NodeResult, P1Outcome, P2aOutcome, Reading, RoundResult, VPNEntry
+### Community 30 - "proxy/registry_test.go"
+Cohesion: 0.23
+Nodes (24): admit(), ask(), newSignalCtx(), newTestRegistry(), noViolations(), openGauge(), refused(), startWait() (+16 more)
 
-### Community 31 - "reasons_test.go"
-Cohesion: 0.13
-Nodes (14): checkEnum(), AllDialErrorReasons(), AllRefusalReasons(), AllRejectReasons(), TestEveryRefusalIsARejectReason(), TestReasonTexts(), TestRefusalReasonValid(), TestStateTexts() (+6 more)
+### Community 31 - ".fill"
+Cohesion: 0.35
+Nodes (11): awaitArmed(), checkCloses(), closedCount(), startCloseAll(), TestRegistryCloseAllClosesWhatIsDueAfterALateTick(), TestRegistryCloseAllSkipsAConnectionThatEndedBeforeItsTurn(), TestRegistryCloseAllSpreadsTheClosesEvenlyOnTheFakeClock(), TestRegistryCloseAllStepHasAFloorAndStaysInsideTheSpread() (+3 more)
 
 ### Community 32 - "RouteOutcome"
-Cohesion: 0.29
-Nodes (3): RouteCounters, RouteOutcome, RouteStatus
+Cohesion: 0.25
+Nodes (3): AllOutcomeKinds(), OutcomeKind, RouteOutcome
 
-### Community 33 - "Snapshot"
-Cohesion: 0.17
-Nodes (9): NewInitialSnapshot(), NewSnapshotHolder(), TestSnapshotHolder(), TestSnapshotHolderConcurrentUse(), TestSnapshotHolderNeverReturnsNil(), RouteIndex, RouteView, Snapshot (+1 more)
+### Community 33 - "NewInitialSnapshot"
+Cohesion: 0.29
+Nodes (6): NewInitialSnapshot(), NewSnapshotHolder(), TestSnapshotHolder(), TestSnapshotHolderConcurrentUse(), TestSnapshotHolderNeverReturnsNil(), SnapshotHolder
 
 ### Community 34 - "testing.T"
-Cohesion: 0.10
-Nodes (45): reply, TestBodiesAreMatchedExactly(), TestConnectionsAreCounted(), TestCookiesAreBoundToTheirNode(), TestGzipReply(), TestOutOfRangeStatusAnswers500(), TestPagingLimitCookies(), TestRequestRecordKeepsNoCredential() (+37 more)
+Cohesion: 0.08
+Nodes (42): reply, VPN, rawClient(), TestBodiesAreMatchedExactly(), TestConnectionsAreCounted(), TestCookiesAreBoundToTheirNode(), TestGzipReply(), TestHeaderPadding() (+34 more)
 
 ### Community 35 - "t0"
-Cohesion: 0.25
-Nodes (18): DialOutcome(), RefuseOutcome(), t0(), TestRouteOutcomeAt(), TestRouteOutcomeConstructors(), TestRouteOutcomeDeadlineCause(), TestRouteOutcomeState(), TestVPNResultState() (+10 more)
+Cohesion: 0.20
+Nodes (22): NewLogLimiter(), TestLogLimiter(), TestLogLimiterConcurrentUse(), TestLogLimiterPrunesExpiredKeys(), DialOutcome(), RefuseOutcome(), t0(), TestRouteOutcomeAt() (+14 more)
 
-### Community 36 - "TestEnumTexts"
-Cohesion: 0.15
-Nodes (10): AllByteDirections(), AllOutcomeKinds(), AllReadingKinds(), AllVPNValues(), TestEnumTexts(), TestVPNValueLabel(), valueLabels(), ByteDirection (+2 more)
+### Community 36 - ".plan"
+Cohesion: 0.31
+Nodes (8): controlRequest, controlVPN, Bool(), Enum(), TestEnumBoolVersion(), Version(), planVPN(), texts()
 
 ### Community 37 - "testkit/clock_test.go"
-Cohesion: 0.22
-Nodes (19): TestDelayOnADeadConnectionEnds(), New(), TestCloseBeforeStart(), TestHangWithoutHijack(), TestRequestLogIsBounded(), DefaultStart(), NewFakeClock(), fired() (+11 more)
+Cohesion: 0.21
+Nodes (20): TestDelayOnADeadConnectionEnds(), New(), TestCloseBeforeStart(), TestHangWithoutHijack(), TestRequestLogIsBounded(), TestScriptCopyAndUpdate(), DefaultStart(), NewFakeClock() (+12 more)
 
 ### Community 38 - "registry_test.go"
-Cohesion: 0.25
-Nodes (13): Key(), New(), samples(), TestEveryRuleHasASample(), TestOptional(), TestRegistriesAreIndependent(), TestRegistryDesignMessages(), TestRegistryKeysAreSortedAndNormalized() (+5 more)
+Cohesion: 0.27
+Nodes (14): How to add a validated field, Key(), New(), samples(), TestEveryRuleHasASample(), TestOptional(), TestRegistriesAreIndependent(), TestRegistryDesignMessages() (+6 more)
 
 ### Community 39 - "image"
 Cohesion: 0.18
@@ -283,12 +272,12 @@ Cohesion: 0.12
 Nodes (11): New(), TestSecretInSlog(), TestSecretInStructs(), TestSecretMarshal(), TestSecretMasksEveryVerb(), TestSecretMethods(), TestSecretZeroValue(), embeds (+3 more)
 
 ### Community 42 - "Node"
-Cohesion: 0.06
-Nodes (47): controller, controlRequest, controlVPN, CookieShape, Counts, Failure, Node, Paging (+39 more)
+Cohesion: 0.05
+Nodes (42): Auth, controller, CookieShape, Counts, Failure, Node, Paging, Redundancy (+34 more)
 
 ### Community 43 - "relay_test.go"
-Cohesion: 0.06
-Nodes (72): 9. Admin endpoint, metrics, logs, TestKeepaliveUserTimeout(), abort(), closeWrite(), newNotifyClock(), newRig(), newTestRelayer(), pattern() (+64 more)
+Cohesion: 0.07
+Nodes (70): 9. Admin endpoint, metrics, logs, abort(), closeWrite(), newNotifyClock(), newRig(), newTestRelayer(), pattern(), read() (+62 more)
 
 ### Community 44 - "steps"
 Cohesion: 0.39
@@ -302,129 +291,109 @@ Nodes (8): if, needs, runs-on, strategy, binaries, target, fail-fast, matrix
 Cohesion: 0.25
 Nodes (8): needs, uses, jobs, gates, release, if, needs, runs-on
 
-### Community 47 - "proxy/registry_test.go"
-Cohesion: 0.06
-Nodes (52): awaitArmed(), dueAt(), NewRegistry(), reserve(), SourceKey(), admit(), ask(), checkCloses() (+44 more)
+### Community 47 - "Registry"
+Cohesion: 0.09
+Nodes (11): syncBuffer, DefaultPeerAddr(), TestDefaultPeerAddrNilConn(), reserve(), SourceKey(), Resolver, ConnInfo, Entry (+3 more)
 
 ### Community 48 - "AllVerdicts"
-Cohesion: 0.25
-Nodes (5): AllVerdicts(), lowerHyphen(), TestVerdictLabel(), verdictLabels(), Verdict
+Cohesion: 0.14
+Nodes (10): AllVerdicts(), AllVPNValues(), lowerHyphen(), TestVerdictLabel(), TestVPNValueLabel(), valueLabels(), verdictLabels(), Verdict (+2 more)
 
 ### Community 49 - "ListenerStatus"
-Cohesion: 0.22
-Nodes (6): AllSourceModes(), AllTopologies(), ListenerStatus, ListenerStatusSource, SourceMode, Topology
+Cohesion: 0.18
+Nodes (8): AllSourceModes(), AllTopologies(), ListenerStatus, ListenerStatusSource, RouteCounters, RouteStatus, SourceMode, Topology
 
-### Community 50 - "ProbeResult"
-Cohesion: 0.27
-Nodes (7): AllProbeResults(), AllSamples(), FailureClasses(), TestProbeResultIsFailure(), NodeSample, ProbeResult, Sample
+### Community 50 - "TestEnumTexts"
+Cohesion: 0.13
+Nodes (13): AllByteDirections(), AllConnectionResults(), AllCrossChecks(), AllProbeResults(), AllSiteResultKinds(), FailureClasses(), TestEnumTexts(), TestProbeResultIsFailure() (+5 more)
 
 ### Community 51 - "NewError"
-Cohesion: 0.16
-Nodes (18): cleanField(), echoName(), echoSafe(), isLower(), isUpper(), NewError(), newNameError(), safeByte() (+10 more)
+Cohesion: 0.15
+Nodes (25): cleanField(), echoName(), echoSafe(), isDigit(), isLower(), isUpper(), NewError(), newNameError() (+17 more)
 
 ### Community 52 - "registry.go"
-Cohesion: 0.26
-Nodes (11): buildRules(), durationCheck(), enumCheck(), intCheck(), noRule(), Optional(), sempFile(), Check (+3 more)
+Cohesion: 0.22
+Nodes (13): bindCheck(), buildRules(), durationCheck(), enumCheck(), intCheck(), noRule(), Optional(), sempFile() (+5 more)
 
 ### Community 53 - "AllActivities"
 Cohesion: 0.60
 Nodes (3): AllActivities(), TestActivityKnown(), Activity
 
 ### Community 54 - "StatusHeader"
-Cohesion: 0.14
-Nodes (9): AllModes(), AllReloadResults(), Mode, Readiness, ReadinessSource, ReloadResult, ReloadStatus, StatusHeader (+1 more)
+Cohesion: 0.09
+Nodes (17): Architecture, Package map, 11. Module boundaries and style, AllModes(), AllReloadResults(), BuildInfo, Dialer, Heartbeat (+9 more)
 
 ### Community 55 - "fakebroker/main_test.go"
-Cohesion: 0.23
-Nodes (15): ctlDo(), httpDo(), loop(), nodeSpecs(), stackFor(), TestControlActivityNeedsAMessagingRole(), TestControlContentType(), TestControlHost() (+7 more)
+Cohesion: 0.22
+Nodes (16): parseFlags(), ctlDo(), httpDo(), nodeSpecs(), stackFor(), TestControlActivityNeedsAMessagingRole(), TestControlContentType(), TestControlHost() (+8 more)
 
 ### Community 56 - "How to add a validated field"
-Cohesion: 0.12
-Nodes (24): How to add a validated field, errOf(), Bool(), Duration(), Enum(), fmtDuration(), Int(), intValue() (+16 more)
+Cohesion: 0.14
+Nodes (19): errOf(), Duration(), fmtDuration(), Int(), intValue(), Port(), portValue(), TestDuration() (+11 more)
 
-### Community 57 - "11. Module boundaries and style"
-Cohesion: 0.17
-Nodes (10): Boundaries, 11. Module boundaries and style, NewSystemClock(), TestSystemClock(), Clock, Dialer, LogLimiter, logLimiter (+2 more)
+### Community 57 - "Boundaries"
+Cohesion: 0.13
+Nodes (28): Boundaries, BrokerText(), cutText(), SNIText(), TestBrokerText(), TestSNIText(), FuzzPeek(), peekSeedHello() (+20 more)
 
 ### Community 58 - "config"
-Cohesion: 0.17
-Nodes (14): 4.12 Rule map, backendSpec, config, nodeSpec, BackendModes(), TestBackendModesList(), parseBackend(), parseFlags() (+6 more)
+Cohesion: 0.25
+Nodes (9): backendSpec, config, multiFlag, nodeSpec, BindAddr(), parseBackend(), parseNode(), roles() (+1 more)
 
-### Community 59 - "time.Duration"
-Cohesion: 0.26
-Nodes (3): legUserTimeout(), SetUserTimeout(), notifyClock
+### Community 59 - "RouteTables"
+Cohesion: 0.43
+Nodes (3): routeTablesOrEmpty(), RouteTables, RouteTableStore
 
 ### Community 60 - "start"
-Cohesion: 0.22
-Nodes (9): Auth, main(), run(), runUntil(), say(), TestHelpIsNotAnError(), TestRunUsageError(), authFrom() (+1 more)
+Cohesion: 0.24
+Nodes (9): NewSystemClock(), TestSystemClock(), main(), run(), runUntil(), say(), TestHelpIsNotAnError(), TestRunUsageError() (+1 more)
 
 ### Community 61 - "go_pkg_strconv"
-Cohesion: 0.33
-Nodes (6): AllowSource(), AllowSources(), TestAllowSource(), TestAllowSources(), allowSourceCheck(), allowSourcesCheck()
+Cohesion: 0.47
+Nodes (4): AllowSource(), AllowSources(), allowSourceCheck(), allowSourcesCheck()
 
 ### Community 62 - "Backend"
-Cohesion: 0.21
-Nodes (4): Backend, BackendMode, countListener, Announcement()
+Cohesion: 0.15
+Nodes (12): Backend, BackendMode, countListener, Announcement(), BackendModes(), NewBackend(), startBackend(), TestAnnounceWriteFailureEndsConnection() (+4 more)
 
 ### Community 63 - "model.NodeID"
-Cohesion: 0.10
-Nodes (13): 16. Engineering defaults chosen by the agent, TestNodeViewCloneIsDeep(), TestNodeViewID(), RouteIDs(), TestListenerSpecPortFor(), TestRouteIDs(), Addresses, ListenerSpec (+5 more)
+Cohesion: 0.07
+Nodes (23): 16. Engineering defaults chosen by the agent, 4.2 Probe rounds, AllReadingKinds(), AllSamples(), TestNodeViewCloneIsDeep(), TestNodeViewID(), TestRoundResultNode(), TestListenerSpecPortFor() (+15 more)
 
 ### Community 64 - "RefusalReason"
+Cohesion: 0.25
+Nodes (10): HeldResult(), ResolvedResult(), TestSiteResultConstructors(), TestSiteStateLabelsAreInTheFixedList(), UnresolvedResult(), AllSiteStates(), NodeName, RefusalReason (+2 more)
+
+### Community 66 - "RouteTable"
+Cohesion: 0.13
+Nodes (8): AllSNIPeekResults(), newRouteTable(), sniLower(), sniPolicyDecision(), TestSNILower(), RouteDecision, RouteRef, RouteTable
+
+### Community 67 - "Listen"
 Cohesion: 0.21
-Nodes (12): HeldResult(), ResolvedResult(), TestSiteResultConstructors(), TestSiteStateLabelsAreInTheFixedList(), UnresolvedResult(), AllSiteStates(), NodeName, RefusalReason (+4 more)
+Nodes (17): TestDefaultScriptRequiresAuth(), TestReadTimeoutDoesNotCancelADelay(), TestStartAfterClose(), TestNodeServesTLS(), Addr(), Listen(), listen(), TestAcceptWithinTimesOut() (+9 more)
 
-### Community 65 - "net_test.go"
-Cohesion: 0.18
-Nodes (4): syncBuffer, failsWith(), TestPairRoundTrip(), fakeTB
-
-### Community 67 - "rig"
-Cohesion: 0.21
-Nodes (7): result, rig, rawClient(), TestDefaultScriptRequiresAuth(), TestHeaderPadding(), TestRawBody(), TestReadTimeoutDoesNotCancelADelay()
-
-### Community 69 - "backend_test.go"
-Cohesion: 0.36
-Nodes (9): NewBackend(), startBackend(), TestAnnounceWriteFailureEndsConnection(), TestBackendCloseBeforeStart(), TestBackendCloseDropsConnections(), TestBackendModes(), TestBackendSetModeAndAccepted(), Dial() (+1 more)
-
-### Community 70 - "NewHeartbeat"
+### Community 71 - "TestPeekRecorder"
 Cohesion: 0.24
-Nodes (9): NewHeartbeat(), TestHeartbeat(), TestHeartbeatConcurrentUse(), TestHeartbeatKeepsTheMonotonicReading(), NewLogLimiter(), TestLogLimiter(), TestLogLimiterConcurrentUse(), TestLogLimiterPrunesExpiredKeys() (+1 more)
-
-### Community 72 - "SnapshotData"
-Cohesion: 0.33
-Nodes (4): NodeClass, Round, SempOutage, SnapshotData
-
-### Community 73 - "SelfSignedCert"
-Cohesion: 0.40
-Nodes (3): SelfSignedCert(), TestSelfSignedCert(), tlsConfig()
-
-### Community 74 - "asNet"
-Cohesion: 0.40
-Nodes (4): asNet(), TestErrorClassification(), asNet(), TestErrorClassification()
-
-### Community 75 - "NodeRole"
-Cohesion: 0.40
-Nodes (4): AllNodeRoles(), RoleFromText(), TestRoleFromText(), NodeRole
+Nodes (3): TestPeekRecorder(), addrConn, peekRecorder
 
 ## Knowledge Gaps
-- **2 isolated node(s):** `NO_COLOR`, `github.com/hafio/solace-proxy`
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 336 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **10 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **2 isolated node(s):** `github.com/hafio/solace-proxy`, `NO_COLOR`
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 346 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **4 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `Node` connect `Node` to `rig`, `testkit/clock_test.go`, `stack`, `SelfSignedCert`, `proxy/registry_test.go`, `control.go`, `11. Module boundaries and style`, `time.Duration`, `Backend`?**
-  _High betweenness centrality (0.026) - this node is a cross-community bridge._
-- **What connects `NO_COLOR`, `github.com/hafio/solace-proxy` to the rest of the system?**
+- **Why does `Secret` connect `Secret` to `Boundaries`, `file_test.go`, `model.NodeID`?**
+  _High betweenness centrality (0.013) - this node is a cross-community bridge._
+- **What connects `github.com/hafio/solace-proxy`, `NO_COLOR` to the rest of the system?**
   _2 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `env` be split into smaller, more focused modules?**
   _Cohesion score 0.14285714285714285 - nodes in this community are weakly interconnected._
-- **Why does `Design` connect `Design` to `11. Module boundaries and style`, `relay_test.go`, `model.NodeID`?**
-  _High betweenness centrality (0.019) - this node is a cross-community bridge._
+- **Why does `Entry` connect `Registry` to `control.go`, `proxy/registry_test.go`, `.fill`?**
+  _High betweenness centrality (0.011) - this node is a cross-community bridge._
 - **Should `Work orders` be split into smaller, more focused modules?**
   _Cohesion score 0.046511627906976744 - nodes in this community are weakly interconnected._
-- **Why does `11. Module boundaries and style` connect `11. Module boundaries and style` to `solace-proxy/main_test.go`, `config`, `Design`, `relay_test.go`, `ListenerStatus`, `StatusHeader`, `control.go`, `settings.go`, `Heartbeat`, `time.Time`, `model.NodeID`?**
-  _High betweenness centrality (0.018) - this node is a cross-community bridge._
-- **Should `solace-proxy/main_test.go` be split into smaller, more focused modules?**
-  _Cohesion score 0.12 - nodes in this community are weakly interconnected._
+- **Why does `RouteTable` connect `RouteTable` to `time.Duration`, `control.go`, `Boundaries`, `ListenerSpec`, `RouteTables`?**
+  _High betweenness centrality (0.011) - this node is a cross-community bridge._
+- **Should `3. The rules` be split into smaller, more focused modules?**
+  _Cohesion score 0.05555555555555555 - nodes in this community are weakly interconnected._
