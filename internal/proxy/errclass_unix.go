@@ -31,3 +31,10 @@ func resetBeforeHalfClose(err error) bool {
 func IsPortExhausted(err error) bool {
 	return errors.Is(err, syscall.EADDRNOTAVAIL)
 }
+
+// IsRefused reports whether err says that the peer refused a dial:
+// ECONNREFUSED anywhere in the error chain, the dial error reason `refused`
+// (design 6.4).
+func IsRefused(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED)
+}

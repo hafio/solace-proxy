@@ -29,3 +29,14 @@ func IsPortExhausted(err error) bool {
 func resetBeforeHalfClose(error) bool {
 	return false
 }
+
+// wsaeconnrefused is WSAECONNREFUSED (10061) of winerror.h; like
+// WSAEADDRNOTAVAIL, package syscall has no constant for it on Windows.
+const wsaeconnrefused = syscall.Errno(10061)
+
+// IsRefused reports whether err says that the peer refused a dial:
+// WSAECONNREFUSED anywhere in the error chain, the dial error reason
+// `refused` (design 6.4).
+func IsRefused(err error) bool {
+	return errors.Is(err, wsaeconnrefused)
+}

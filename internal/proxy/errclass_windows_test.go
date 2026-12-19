@@ -50,3 +50,19 @@ func TestErrorClassification(t *testing.T) {
 		}
 	}
 }
+
+func TestIsRefusedIsWSAECONNREFUSED(t *testing.T) {
+	if !IsRefused(fmt.Errorf("dial: %w", asNet("connect", syscall.Errno(10061)))) {
+		t.Errorf("WSAECONNREFUSED is not read as a refused dial")
+	}
+	for _, err := range []error{nil, net.ErrClosed, asNet("connect", syscall.Errno(10060)),
+		asNet("connect", syscall.ECONNREFUSED)} {
+		if IsRefused(err) {
+			t.Errorf("IsRefused(%v) = true, want false", err)
+		}
+	}
+}
+
+// errnoAddrNotAvail is the errno of a dial that found no free local port,
+// as this operating system reports it.
+const errnoAddrNotAvail = syscall.Errno(10049)

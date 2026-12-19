@@ -59,3 +59,19 @@ func TestResetBeforeHalfCloseIsENOTCONN(t *testing.T) {
 		}
 	}
 }
+
+func TestIsRefusedIsECONNREFUSED(t *testing.T) {
+	if !IsRefused(fmt.Errorf("dial: %w", asNet("connect", syscall.ECONNREFUSED))) {
+		t.Errorf("ECONNREFUSED is not read as a refused dial")
+	}
+	for _, err := range []error{nil, net.ErrClosed, asNet("connect", syscall.ETIMEDOUT),
+		asNet("connect", syscall.EADDRNOTAVAIL)} {
+		if IsRefused(err) {
+			t.Errorf("IsRefused(%v) = true, want false", err)
+		}
+	}
+}
+
+// errnoAddrNotAvail is the errno of a dial that found no free local port,
+// as this operating system reports it.
+const errnoAddrNotAvail = syscall.EADDRNOTAVAIL

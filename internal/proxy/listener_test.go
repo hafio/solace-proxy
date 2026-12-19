@@ -1,0 +1,368 @@
+package proxy
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/hafio/solace-proxy/internal/model"
+	"github.com/hafio/solace-proxy/internal/testkit"
+)
+
+// acceptResult is one scripted return of fakeSocket.Accept.
+type acceptResult struct {
+	conn net.Conn
+	err  error
+}
+
+// fakeSocket is a listening socket whose Accept returns what the test
+// scripts and then blocks until Close.
+type fakeSocket struct {
+	results chan acceptResult
+	closed  chan struct{}
+	once    sync.Once
+	// deadlineErr is what SetDeadline returns.
+	deadlineErr error
+	// closeErr makes Close fail and leave the socket open: Accept then
+	// returns one listener deadline.
+	closeErr error
+}
+
+func newFakeSocket() *fakeSocket {
+	return &fakeSocket{results: make(chan acceptResult, 16), closed: make(chan struct{})}
+}
+
+func (f *fakeSocket) Accept() (net.Conn, error) {
+	select {
+	case r := <-f.results:
+		return r.conn, r.err
+	case <-f.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (f *fakeSocket) SetDeadline(time.Time) error { return f.deadlineErr }
+
+func (f *fakeSocket) Close() error {
+	if f.closeErr != nil {
+		f.results <- acceptResult{err: os.ErrDeadlineExceeded}
+		return f.closeErr
+	}
+	f.once.Do(func() { close(f.closed) })
+	return nil
+}
+
+func (f *fakeSocket) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1} }
+
+// fail scripts one accept error, wrapped the way package net reports it.
+func (f *fakeSocket) fail(errno syscall.Errno) {
+	f.results <- acceptResult{err: &net.OpError{Op: "accept", Net: "tcp", Err: os.NewSyscallError("accept4", errno)}}
+}
+
+// beatSignal is a heartbeat that reports every beat on a channel.
+type beatSignal struct {
+	beats chan struct{}
+}
+
+func newBeatSignal() *beatSignal { return &beatSignal{beats: make(chan struct{}, 1024)} }
+
+func (b *beatSignal) Name() string { return "accept" }
+
+func (b *beatSignal) Beat() {
+	select {
+	case b.beats <- struct{}{}:
+	default:
+	}
+}
+
+func (b *beatSignal) Last() time.Time { return time.Time{} }
+
+// served collects the connections an accept loop hands to its handler.
+type served struct {
+	conns chan *net.TCPConn
+	binds chan string
+}
+
+func newServed() *served {
+	return &served{conns: make(chan *net.TCPConn, 16), binds: make(chan string, 16)}
+}
+
+func (s *served) handle(c *net.TCPConn, bind string) {
+	s.conns <- c
+	s.binds <- bind
+}
+
+func (s *served) next(t *testing.T) *net.TCPConn {
+	t.Helper()
+	select {
+	case c := <-s.conns:
+		t.Cleanup(func() { _ = c.Close() })
+		return c
+	case <-time.After(testkit.Wait):
+		t.Fatalf("no connection reached the handler within %v", testkit.Wait)
+		return nil
+	}
+}
+
+// listenerOptions returns complete options over sock on the fake clock.
+func listenerOptions(sock Socket, clock model.Clock, log *slog.Logger, handle func(*net.TCPConn, string)) ListenerOptions {
+	return ListenerOptions{
+		Socket:    sock,
+		Bind:      "127.0.0.1:55555",
+		Clock:     clock,
+		Logger:    log,
+		Limiter:   model.NewLogLimiter(clock, time.Minute),
+		Heartbeat: model.NewHeartbeat("accept", clock),
+		Interval:  time.Second,
+		Handle:    handle,
+	}
+}
+
+func startTestListener(t *testing.T, o ListenerOptions) *Listener {
+	t.Helper()
+	l, err := StartListener(o)
+	if err != nil {
+		t.Fatalf("StartListener: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = l.Close()
+		l.Wait()
+	})
+	return l
+}
+
+// closeWithin closes the listener and fails when the accept loop does not
+// end.
+func closeWithin(t *testing.T, l *Listener) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- l.Close() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(testkit.Wait):
+		t.Fatalf("the accept loop did not end within %v of Close", testkit.Wait)
+		return nil
+	}
+}
+
+func TestNextAcceptBackoff(t *testing.T) {
+	want := []time.Duration{5, 10, 20, 40, 80, 160, 320, 640, 1000, 1000}
+	var d time.Duration
+	for i, w := range want {
+		d = nextAcceptBackoff(d)
+		if d != w*time.Millisecond {
+			t.Fatalf("backoff %d = %v, want %v", i+1, d, w*time.Millisecond)
+		}
+	}
+}
+
+func TestListenerBacksOffOnAcceptErrors(t *testing.T) {
+	clock := newNotifyClock()
+	sock := newFakeSocket()
+	log, buf := newTestLog(slog.LevelDebug)
+	got := newServed()
+	l := startTestListener(t, listenerOptions(sock, clock, log, got.handle))
+
+	// EMFILE, ENOMEM and ENOBUFS do not end the loop: each backs off, from
+	// 5 ms doubling (design 6.2, F-G10).
+	for i, errno := range []syscall.Errno{syscall.EMFILE, syscall.ENOMEM, syscall.ENOBUFS} {
+		sock.fail(errno)
+		want := acceptBackoffMin << i
+		if d := awaitArmed(t, clock); d != want {
+			t.Fatalf("backoff after error %d (%v) = %v, want %v", i+1, errno, d, want)
+		}
+		clock.Advance(want)
+	}
+
+	// An accepted connection resets the backoff.
+	_, pc := testkit.Pair(t)
+	sock.results <- acceptResult{conn: pc}
+	if c := got.next(t); c != pc {
+		t.Fatalf("the handler got %v, want the accepted connection", c)
+	}
+	if bind := <-got.binds; bind != l.Bind() {
+		t.Fatalf("the handler got bind %q, want %q", bind, l.Bind())
+	}
+	sock.fail(syscall.ENFILE)
+	if d := awaitArmed(t, clock); d != acceptBackoffMin {
+		t.Fatalf("backoff after a success = %v, want %v", d, acceptBackoffMin)
+	}
+	clock.Advance(acceptBackoffMin)
+
+	if err := closeWithin(t, l); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	l.Wait()
+	// The line is rate-limited: four errors, one line.
+	lines := buf.lines()
+	if len(lines) != 1 {
+		t.Fatalf("log lines = %q, want one rate-limited line", lines)
+	}
+	for _, want := range []string{"level=WARN", `msg="accept failed"`, "component=proxy", "bind=127.0.0.1:55555", "backoff=5ms"} {
+		if !strings.Contains(lines[0], want) {
+			t.Errorf("log line %q lacks %q", lines[0], want)
+		}
+	}
+}
+
+func TestListenerCloseEndsABackoffWait(t *testing.T) {
+	clock := newNotifyClock()
+	sock := newFakeSocket()
+	log, _ := newTestLog(slog.LevelDebug)
+	l := startTestListener(t, listenerOptions(sock, clock, log, newServed().handle))
+	sock.fail(syscall.EMFILE)
+	awaitArmed(t, clock)
+	// The clock does not move: Close itself ends the wait.
+	if err := closeWithin(t, l); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := l.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+}
+
+func TestListenerDeadlineErrorBacksOff(t *testing.T) {
+	clock := newNotifyClock()
+	sock := newFakeSocket()
+	sock.deadlineErr = errors.New("deadline not supported")
+	log, buf := newTestLog(slog.LevelDebug)
+	l := startTestListener(t, listenerOptions(sock, clock, log, newServed().handle))
+	if d := awaitArmed(t, clock); d != acceptBackoffMin {
+		t.Fatalf("backoff = %v, want %v", d, acceptBackoffMin)
+	}
+	if err := closeWithin(t, l); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if got := buf.String(); !strings.Contains(got, "set the accept deadline: deadline not supported") {
+		t.Fatalf("log %q does not name the failed deadline", got)
+	}
+}
+
+func TestListenerClosesAConnectionThatIsNotTCP(t *testing.T) {
+	clock := newNotifyClock()
+	sock := newFakeSocket()
+	log, buf := newTestLog(slog.LevelDebug)
+	got := newServed()
+	l := startTestListener(t, listenerOptions(sock, clock, log, got.handle))
+	near, far := net.Pipe()
+	t.Cleanup(func() { _ = near.Close() })
+	sock.results <- acceptResult{conn: far}
+	if err := near.SetReadDeadline(time.Now().Add(testkit.Wait)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+	if _, err := near.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("read from the peer of the refused connection: %v, want EOF", err)
+	}
+	if err := closeWithin(t, l); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	l.Wait()
+	if len(got.conns) != 0 {
+		t.Fatal("a connection that is not TCP reached the handler")
+	}
+	if got := buf.String(); !strings.Contains(got, "level=ERROR") || !strings.Contains(got, "not a TCP connection") {
+		t.Fatalf("log %q does not report the connection type", got)
+	}
+}
+
+func TestListenerCloseReportsASocketThatDoesNotClose(t *testing.T) {
+	clock := newNotifyClock()
+	sock := newFakeSocket()
+	sock.closeErr = errors.New("close failed")
+	log, _ := newTestLog(slog.LevelDebug)
+	l, err := StartListener(listenerOptions(sock, clock, log, newServed().handle))
+	if err != nil {
+		t.Fatalf("StartListener: %v", err)
+	}
+	// The loop still ends: it sees the close at its next turn, after the
+	// listener deadline.
+	err = closeWithin(t, l)
+	if err == nil || !errors.Is(err, sock.closeErr) || !strings.Contains(err.Error(), "127.0.0.1:55555") {
+		t.Fatalf("Close = %v, want the socket's error with the bind address", err)
+	}
+	l.Wait()
+}
+
+func TestListenerHeartbeatTicksWithoutTraffic(t *testing.T) {
+	sock, err := Listen(context.Background(), "127.0.0.1:0", model.KeepaliveLeg{Idle: 15 * time.Second, Interval: 5 * time.Second, Count: 3})
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	clock := model.NewSystemClock()
+	log, buf := newTestLog(slog.LevelDebug)
+	hb := newBeatSignal()
+	got := newServed()
+	o := listenerOptions(sock, clock, log, got.handle)
+	o.Heartbeat = hb
+	// The listener deadline is a socket deadline, so this test waits in real
+	// time: three beats of 10 ms each.
+	o.Interval = 10 * time.Millisecond
+	l := startTestListener(t, o)
+	if l.Heartbeat() != model.Heartbeat(hb) {
+		t.Fatal("Heartbeat does not return the heartbeat of the loop")
+	}
+	for i := 0; i < 3; i++ {
+		select {
+		case <-hb.beats:
+		case <-time.After(testkit.Wait):
+			t.Fatalf("beat %d did not come within %v without traffic", i+1, testkit.Wait)
+		}
+	}
+	if len(got.conns) != 0 {
+		t.Fatal("a connection reached the handler, the test made none")
+	}
+
+	// The loop still accepts after its deadlines.
+	c := testkit.Dial(t, l.Addr().String(), testkit.Wait)
+	pc := got.next(t)
+	if pc.RemoteAddr().String() != c.LocalAddr().String() {
+		t.Fatalf("accepted %s, want the dialled connection %s", pc.RemoteAddr(), c.LocalAddr())
+	}
+	if err := closeWithin(t, l); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	l.Wait()
+	if got := buf.String(); got != "" {
+		t.Fatalf("the listener deadline was logged as an error: %q", got)
+	}
+}
+
+func TestListenReportsABindFailure(t *testing.T) {
+	held := testkit.Listen(t)
+	_, err := Listen(context.Background(), testkit.Addr(held), model.KeepaliveLeg{Idle: time.Second, Interval: time.Second, Count: 1})
+	var op *net.OpError
+	if err == nil || !strings.Contains(err.Error(), testkit.Addr(held)) || !errors.As(err, &op) {
+		t.Fatalf("Listen on a held port = %v, want an error that names the address and wraps the cause", err)
+	}
+}
+
+func TestStartListenerRejectsMissingDependencies(t *testing.T) {
+	clock := testkit.NewFakeClock(time.Time{})
+	log, _ := newTestLog(slog.LevelDebug)
+	handle := func(*net.TCPConn, string) {}
+	for name, change := range map[string]func(*ListenerOptions){
+		"socket":    func(o *ListenerOptions) { o.Socket = nil },
+		"bind":      func(o *ListenerOptions) { o.Bind = "" },
+		"clock":     func(o *ListenerOptions) { o.Clock = nil },
+		"logger":    func(o *ListenerOptions) { o.Logger = nil },
+		"limiter":   func(o *ListenerOptions) { o.Limiter = nil },
+		"heartbeat": func(o *ListenerOptions) { o.Heartbeat = nil },
+		"interval":  func(o *ListenerOptions) { o.Interval = 0 },
+		"handler":   func(o *ListenerOptions) { o.Handle = nil },
+	} {
+		o := listenerOptions(newFakeSocket(), clock, log, handle)
+		change(&o)
+		if l, err := StartListener(o); err == nil || l != nil || !strings.Contains(err.Error(), "proxy: listener:") {
+			t.Errorf("StartListener without %s = %v, %v; want an error", name, l, err)
+		}
+	}
+}

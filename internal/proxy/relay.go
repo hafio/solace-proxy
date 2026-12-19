@@ -1,7 +1,8 @@
-// Package proxy is the data plane (design 6): the relay of one connection,
-// the socket options of its two legs, the classification of socket errors
-// and the registry with its connection caps. It imports only internal/model
-// (design 11).
+// Package proxy is the data plane (design 6): the listeners and their accept
+// loops, the connection path with the source allow-list, the SNI peek, the
+// route tables and the dial, the relay of one connection, the socket options
+// of its two legs, the classification of socket errors and the registry
+// with its connection caps. It imports only internal/model (design 11).
 package proxy
 
 import (

@@ -47,6 +47,11 @@ type RouteTable struct {
 	listener model.ListenerName
 	bind     string
 
+	// spec holds the listener settings the accept path reads per connection
+	// (see listenerSettings in handle.go); it is a copy, like everything else
+	// in the table.
+	spec model.ListenerSpec
+
 	// routes are the listener's routes in table order, the SNI default last.
 	routes []RouteRef
 
@@ -176,7 +181,7 @@ func sniLower(name string) string {
 // ones the table itself rests on, and each is a fault of the whole
 // configuration, so the build fails instead of dropping a route.
 func newRouteTable(l model.ListenerSpec, refs []RouteRef) (*RouteTable, error) {
-	t := &RouteTable{listener: l.Name, bind: l.Bind, routes: refs}
+	t := &RouteTable{listener: l.Name, bind: l.Bind, spec: listenerSettings(l), routes: refs}
 	if l.SNI == nil {
 		if len(l.Routes) != 1 {
 			return nil, fmt.Errorf("route table: listener %q (bind %q) has no sni block and %d routes: "+
@@ -271,6 +276,11 @@ func sniPolicyDecision(l model.ListenerSpec, key string, action model.SNIAction,
 type RouteTables struct {
 	// order holds the tables in config order.
 	order []*RouteTable
+
+	// settings is the rest of the configuration in force for the accept path
+	// (WithSettings in handle.go), so that config and route tables are
+	// published as one atomic pointer (design 7 step 3).
+	settings Settings
 
 	byBind map[string]*RouteTable
 }

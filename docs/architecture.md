@@ -14,7 +14,7 @@ yet.
 | `internal/model`, `validate`, `secret` (exist) | nothing |
 | `config` (planned) | `model`, `validate`, `secret` |
 | `probe` (exists) | `model`, `secret`; its test files also `fakebroker` |
-| `proxy` (exists in part), `state`, `admin`, `metrics`, `sysinfo` (planned) | `model` |
+| `proxy` (exists), `state`, `admin`, `metrics`, `sysinfo` (planned) | `model` |
 | `fakebroker` (exists) | `model` |
 | `testkit` (exists) | `model`; imported by test files only |
 | `app` (planned) | all of the above except `fakebroker` and `testkit` |
@@ -60,8 +60,27 @@ What exists so far, and what each package must not do:
   refuses any other bind for it. The `fakebroker` stage of the
   `Dockerfile` builds it for the dev stack and sits before the runtime
   stage, which stays last.
-- `internal/proxy` (relay, registry, socket options, SNI peek and route
-  tables so far). `Relayer` relays one connection on two raw
+- `internal/proxy`: the data plane. `Listen` binds one bind address with
+  a `net.ListenConfig` (client keepalive, MPTCP off). `StartListener`
+  runs its accept loop, which ends only when the socket is closed, backs
+  off from 5 ms to 1 s on every other error and ticks its heartbeat
+  through a listener deadline. `Handler.Handle` runs the connection path
+  of design 6.1 for one accepted connection: the source allow-list on
+  the address the `PeerAddr` hook returns, the caps of the `Registry`,
+  the absolute handshake deadline, a peek slot of the listener and
+  `Peek` on an SNI listener, the route's outcome from the snapshot in
+  force at that moment (`Snapshot.Decide`), a dial slot of the node and
+  the dial of the snapshot's addresses (last good first, `backend_port`
+  or the node's override), then `Relayer.Relay`. Every refusal resets
+  the client, counts `connection_rejects_total` and writes a
+  rate-limited line; a close adds the byte counts and writes the close
+  line. The settings the path reads per connection (`Settings`: limits,
+  keepalive, `log.connections`, topology) travel with the route tables
+  (`RouteTables.WithSettings`), so one atomic pointer publishes both and
+  a reload applies to new connections only. `Handler` is also the
+  `model.ListenerStatusSource` of the admin endpoint, and `NewDialer` is
+  the `model.Dialer` on `net.Dialer`.
+  `Relayer` relays one connection on two raw
   `*net.TCPConn` and reports the bytes each way and a close reason; the
   copy step is a function value. A `Stopper` is the handle through which
   shutdown ends a connection at a clean point (a FIN after the last
@@ -69,9 +88,8 @@ What exists so far, and what each package must not do:
   connections in 64 shards, applies the global, listener and per-source
   caps that come with each admission, sets `connections_open`, and is the
   handle for shutdown (`Wait`, `CloseAll`). `SetLegOptions` sets keepalive
-  and `TCP_USER_TIMEOUT` on a leg; `IsReset` and `IsPortExhausted` hide
-  the errno difference between Linux and Windows. The package does not
-  count rejects or write log lines yet. `Peek` reads a
+  and `TCP_USER_TIMEOUT` on a leg; `IsReset`, `IsRefused` and `IsPortExhausted` hide
+  the errno difference between Linux and Windows. `Peek` reads a
   client's ClientHello through `crypto/tls` over a recording connection
   that never writes, closes or moves a deadline. It reads at most 66 KiB
   under one absolute deadline, returns every byte it read for replay, and
