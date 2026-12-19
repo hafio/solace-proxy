@@ -115,19 +115,37 @@ func (t *RouteTable) Decide(p PeekResult) RouteDecision {
 
 // routeForSNI looks a server name up: exact match on the lower-cased name,
 // then the wildcard table, where "*.example.com" matches exactly one extra
-// label (design 6.3). The name is client input and is used only as a map
-// key.
+// label (design 6.3). The extra label must be a DNS label, so a "*", a
+// space, a control or non-ASCII byte or an oversized run in its place does
+// not select the wildcard route. The name is client input and is used only
+// as a map key.
 func (t *RouteTable) routeForSNI(name string) (RouteRef, bool) {
 	name = sniLower(name)
 	if ref, ok := t.exact[name]; ok {
 		return ref, true
 	}
 	label, rest, found := strings.Cut(name, ".")
-	if !found || label == "" || rest == "" {
+	if !found || rest == "" || !sniIsLabel(label) {
 		return RouteRef{}, false
 	}
 	ref, ok := t.wildcard[rest]
 	return ref, ok
+}
+
+// sniIsLabel reports whether a lower-cased label is a DNS label: 1 to 63
+// bytes of a-z, 0-9 and "-", neither first nor last a "-". It is the shape
+// of the labels the configured hosts have (design 3).
+func sniIsLabel(label string) bool {
+	if len(label) < 1 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+		return false
+	}
+	for i := 0; i < len(label); i++ {
+		c := label[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 // sniLower lower-cases the ASCII letters of a host name and nothing else.
@@ -186,13 +204,21 @@ func newRouteTable(l model.ListenerSpec, refs []RouteRef) (*RouteTable, error) {
 				"no server name could select it; set its host",
 				l.Name, l.Bind, r.Name)
 		}
+		// The maps rest on this shape: a "*" is the whole first label of a
+		// wildcard host and occurs nowhere else.
+		suffix, wild := strings.CutPrefix(host, "*.")
+		if strings.Contains(suffix, "*") || (wild && suffix == "") {
+			return nil, fmt.Errorf("route table: listener %q (bind %q), sni route %q has host %q: "+
+				"a wildcard is one leading \"*.\" in front of a name; write the host as a name, or as \"*.\" and a name",
+				l.Name, l.Bind, r.Name, host)
+		}
 		if first, dup := seen[host]; dup {
 			return nil, fmt.Errorf("route table: listener %q (bind %q), sni routes %q and %q both have host %q: "+
 				"a server name selects one route; remove or rename one of them",
 				l.Name, l.Bind, first, r.Name, host)
 		}
 		seen[host] = r.Name
-		if suffix, ok := strings.CutPrefix(host, "*."); ok {
+		if wild {
 			t.wildcard[suffix] = refs[i]
 		} else {
 			t.exact[host] = refs[i]

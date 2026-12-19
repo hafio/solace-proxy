@@ -73,9 +73,17 @@ type PeekResult struct {
 // broken. It is reported as HelloNotTLS, the class of a client that went away
 // during the peek; when the deadline cannot be set, nothing is read.
 //
+// Memory: while it runs, one peek holds the recording, at most PeekLimit
+// bytes, and the buffers of the TLS stack, which hold the same bytes again:
+// its record buffer, its handshake buffer and the parsed hello. A client that
+// sends a hello of the largest size therefore costs about four times
+// PeekLimit, 264 KiB, for the time of the peek; an ordinary hello of a
+// kilobyte or two costs a few kilobytes. The listener's peek slots
+// (max_peeks) times that figure bounds what all peeks of a listener hold.
+//
 // Peek keeps no reference to conn: the recorder is dropped and the relay runs
 // on the raw connection (F-G5).
-func Peek(conn net.Conn, deadline time.Time) PeekResult {
+func Peek(conn net.Conn, deadline time.Time) (res PeekResult) {
 	if deadline.IsZero() {
 		return PeekResult{Kind: HelloTimeout}
 	}
@@ -83,6 +91,13 @@ func Peek(conn net.Conn, deadline time.Time) PeekResult {
 		return PeekResult{Kind: HelloNotTLS}
 	}
 	rec := &peekRecorder{conn: conn}
+	// Deferred, so the deadline is cleared on every path (design 6.3), a
+	// panic of the TLS stack included.
+	defer func() {
+		if err := conn.SetReadDeadline(time.Time{}); err != nil {
+			res = PeekResult{Kind: HelloNotTLS, Recorded: rec.data}
+		}
+	}()
 	var (
 		name  string
 		hello bool
@@ -99,7 +114,7 @@ func Peek(conn net.Conn, deadline time.Time) PeekResult {
 	// callback and the recorder saw.
 	_ = tls.Server(rec, cfg).Handshake()
 
-	res := PeekResult{Kind: HelloNotTLS, Recorded: rec.data}
+	res = PeekResult{Kind: HelloNotTLS, Recorded: rec.data}
 	switch {
 	case hello && name != "":
 		res.Kind, res.ServerName = HelloSNI, name
@@ -107,9 +122,6 @@ func Peek(conn net.Conn, deadline time.Time) PeekResult {
 		res.Kind = HelloNoSNI
 	case rec.timedOut:
 		res.Kind = HelloTimeout
-	}
-	if err := conn.SetReadDeadline(time.Time{}); err != nil {
-		return PeekResult{Kind: HelloNotTLS, Recorded: rec.data}
 	}
 	return res
 }

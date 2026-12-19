@@ -35,6 +35,9 @@ type peekScriptConn struct {
 	// stuck makes every Read after the data return 0 bytes and no error.
 	stuck bool
 
+	// boom makes every Read panic, as a fault inside the TLS stack would.
+	boom bool
+
 	// setErr is returned when a read deadline is set, clearErr when it is
 	// cleared.
 	setErr   error
@@ -53,6 +56,9 @@ type peekScriptConn struct {
 
 func (c *peekScriptConn) Read(p []byte) (int, error) {
 	c.reads++
+	if c.boom {
+		panic("peek test: the read panics")
+	}
 	if len(c.data) == 0 {
 		switch {
 		case c.stuck:
@@ -138,6 +144,60 @@ func peekHelloSplit(hello []byte, size int) []byte {
 		payload = payload[n:]
 	}
 	return out
+}
+
+// peekHelloExt returns one ClientHello extension: its type, the length of
+// its data and the data.
+func peekHelloExt(typ uint16, data []byte) []byte {
+	ext := []byte{byte(typ >> 8), byte(typ), byte(len(data) >> 8), byte(len(data))}
+	return append(ext, data...)
+}
+
+// peekSNIEntry returns one entry of a server_name list: the name type (0 is
+// host_name), the length of the name and the name.
+func peekSNIEntry(nameType byte, name string) []byte {
+	entry := []byte{nameType, byte(len(name) >> 8), byte(len(name))}
+	return append(entry, name...)
+}
+
+// peekSNIExt returns a server_name extension (type 0) whose list holds the
+// entries.
+func peekSNIExt(entries ...[]byte) []byte {
+	list := bytes.Join(entries, nil)
+	data := []byte{byte(len(list) >> 8), byte(len(list))}
+	return peekHelloExt(0, append(data, list...))
+}
+
+// peekHandHelloFixed is the size of a hand-built ClientHello body without
+// its extensions: version, random, session id, cipher suites, compression
+// methods and the length of the extensions.
+const peekHandHelloFixed = 2 + 32 + 1 + 4 + 2 + 2
+
+// peekHandHello assembles a TLS 1.2 ClientHello around the given extensions,
+// field by field, and frames it in records of at most 16384 bytes, the most
+// a record carries. It makes the hellos a crypto/tls client cannot be made
+// to send: one padded to the largest size, and ones with a server_name list
+// no client should write.
+func peekHandHello(extensions ...[]byte) []byte {
+	exts := bytes.Join(extensions, nil)
+	var body []byte
+	// Client version 3.3, TLS 1.2.
+	body = append(body, 0x03, 0x03)
+	// Random: 32 bytes.
+	body = append(body, make([]byte, 32)...)
+	// Session id: empty.
+	body = append(body, 0x00)
+	// Cipher suites: 2 bytes, TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256.
+	body = append(body, 0x00, 0x02, 0xc0, 0x2f)
+	// Compression methods: 1 byte, null.
+	body = append(body, 0x01, 0x00)
+	// The extensions behind their length.
+	body = append(body, byte(len(exts)>>8), byte(len(exts)))
+	body = append(body, exts...)
+	// A record header, whose length the split fills in, and the handshake
+	// header: ClientHello and the length of the body in 3 bytes.
+	hello := []byte{0x16, 0x03, 0x01, 0x00, 0x00, 0x01, byte(len(body) >> 16), byte(len(body) >> 8), byte(len(body))}
+	return peekHelloSplit(append(hello, body...), 16384)
 }
 
 // peekSSLv2Hello returns an SSLv2 CLIENT-HELLO, built by hand: no current
@@ -320,6 +380,108 @@ func TestPeekRecordsBytesAfterTheHello(t *testing.T) {
 	}
 	if rest := sent[len(res.Recorded):]; !bytes.Equal(rest, c.data) {
 		t.Errorf("%d bytes are left on the connection, want the %d the peek did not record", len(c.data), len(rest))
+	}
+}
+
+// TestPeekLargestHello pins the limit: PeekLimit is 66 KiB, and a ClientHello
+// of the largest size the TLS stack takes, a body of 65536 bytes in records
+// of 16384, fits under it with its headers (65565 bytes) and comes back
+// whole. One byte more and the stack turns the hello down.
+func TestPeekLargestHello(t *testing.T) {
+	if limit := PeekLimit; limit != 66*1024 {
+		t.Errorf("PeekLimit = %d, want 66 KiB (design 6.3)", limit)
+	}
+	const host = "limit.test"
+	sni := peekSNIExt(peekSNIEntry(0, host))
+	// The padding extension (type 21) fills the body up; its own header
+	// takes 4 bytes.
+	pad := 65536 - peekHandHelloFixed - len(sni) - 4
+	hello := peekHandHello(sni, peekHelloExt(0x0015, make([]byte, pad)))
+	if len(hello) != 65565 {
+		t.Fatalf("the padded hello has %d bytes, want 65565: a 65536-byte body, 4 bytes of handshake header, 5 record headers", len(hello))
+	}
+	res := peekScript(t, &peekScriptConn{data: hello})
+	if res.Kind != HelloSNI || res.ServerName != host {
+		t.Errorf("kind %d, name %q; want the name of the largest hello", res.Kind, model.SNIText(res.ServerName))
+	}
+	if !bytes.Equal(res.Recorded, hello) {
+		t.Errorf("recorded %d bytes, want all %d of the largest hello", len(res.Recorded), len(hello))
+	}
+
+	over := peekHandHello(sni, peekHelloExt(0x0015, make([]byte, pad+1)))
+	if res := peekScript(t, &peekScriptConn{data: over}); res.Kind != HelloNotTLS {
+		t.Errorf("kind %d for a hello body of 65537 bytes, want HelloNotTLS", res.Kind)
+	}
+}
+
+// TestPeekStandardLibraryParsing pins what crypto/tls does today with
+// hellos no client should send, so that a change of the standard library
+// shows here: which server_name lists it refuses, and that it hands a name
+// over verbatim, whatever its bytes. The route table then decides; names
+// that are no host name are unknown to it.
+func TestPeekStandardLibraryParsing(t *testing.T) {
+	const bind = "0.0.0.0:55443"
+	table := routeTableFor(t, bind, sniRouteListener("tls-shared", bind, model.SNIReject, model.SNIReject, nil,
+		sniRoute("public", "public.example.test"), sniRoute("wild", "*.a.b")))
+	named := func(name string) []byte { return peekHandHello(peekSNIExt(peekSNIEntry(0, name))) }
+	// An outer encrypted_client_hello extension (type 0xfe0d): type outer,
+	// KDF and AEAD ids, a config id, one byte of encapsulated key and one of
+	// payload. The proxy holds no ECH key, so the outer hello is the hello.
+	ech := peekHelloExt(0xfe0d, []byte{0x00, 0x00, 0x01, 0x00, 0x01, 0x07, 0x00, 0x01, 0xaa, 0x00, 0x01, 0xbb})
+
+	cases := []struct {
+		name string
+		data []byte
+		kind HelloKind
+		host string
+		want model.SNIPeekResult
+	}{
+		{"name with a trailing dot", named("seed.test."), HelloNotTLS, "", model.PeekNotTLS},
+		{"empty host name", named(""), HelloNotTLS, "", model.PeekNotTLS},
+		{"two host names", peekHandHello(peekSNIExt(peekSNIEntry(0, "one.test"), peekSNIEntry(0, "two.test"))),
+			HelloNotTLS, "", model.PeekNotTLS},
+		{"only a name of another type", peekHandHello(peekSNIExt(peekSNIEntry(1, "x.a.b"))),
+			HelloNoSNI, "", model.PeekNoSNI},
+		{"upper case name", named("X.NOPE.TEST"), HelloSNI, "X.NOPE.TEST", model.PeekUnknownSNI},
+		{"ip literal", named("192.0.2.10"), HelloSNI, "192.0.2.10", model.PeekUnknownSNI},
+		{"name with a nul", named("x\x00y.a.b"), HelloSNI, "x\x00y.a.b", model.PeekUnknownSNI},
+		{"name with a non-ascii byte", named("\xc3\xa4.a.b"), HelloSNI, "\xc3\xa4.a.b", model.PeekUnknownSNI},
+		{"alert record first", []byte{0x15, 0x03, 0x01, 0x00, 0x02, 0x02, 0x28}, HelloNotTLS, "", model.PeekNotTLS},
+		{"outer ech hello", peekHandHello(peekSNIExt(peekSNIEntry(0, "public.example.test")), ech),
+			HelloSNI, "public.example.test", model.PeekMatched},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := peekScript(t, &peekScriptConn{data: tc.data})
+			if res.Kind != tc.kind || res.ServerName != tc.host {
+				t.Errorf("kind %d, name %q; want kind %d, name %q", res.Kind, res.ServerName, tc.kind, tc.host)
+			}
+			if !bytes.Equal(res.Recorded, tc.data) {
+				t.Errorf("recorded %d bytes, want the %d that were sent", len(res.Recorded), len(tc.data))
+			}
+			if d := table.Decide(res); d.Result != tc.want {
+				t.Errorf("the table says %q, want %q", d.Result, tc.want)
+			}
+		})
+	}
+}
+
+// TestPeekClearsDeadlineOnPanic checks that the read deadline is cleared
+// even when the read below the TLS stack panics (design 6.3: on every
+// path), and that the panic still reaches the caller.
+func TestPeekClearsDeadlineOnPanic(t *testing.T) {
+	c := &peekScriptConn{boom: true}
+	deadline := testkit.DefaultStart()
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the panic of the read did not reach the caller")
+			}
+		}()
+		Peek(c, deadline)
+	}()
+	if len(c.deadlines) != 2 || !c.deadlines[0].Equal(deadline) || !c.deadlines[1].IsZero() {
+		t.Errorf("read deadlines %v, want %v set once and then cleared", c.deadlines, deadline)
 	}
 }
 
@@ -571,9 +733,10 @@ func TestPeekLoopbackClientCloses(t *testing.T) {
 }
 
 // peekCheckFixture asserts what a captured ClientHello must give: a complete
-// hello, with or without a server name, and a name that ends in .test, since
-// a fixture never holds a real host name (the capture tool refuses any
-// other).
+// hello, with or without a server name, a name that ends in .test, since a
+// fixture never holds a real host name (the capture tool refuses any other),
+// and a recording that is the fixture, byte for byte: a fixture is one
+// ClientHello and nothing else.
 func peekCheckFixture(t *testing.T, data []byte) {
 	t.Helper()
 	res := peekScript(t, &peekScriptConn{data: data})
@@ -586,8 +749,8 @@ func peekCheckFixture(t *testing.T, data []byte) {
 	default:
 		t.Errorf("kind %d, want a complete ClientHello", res.Kind)
 	}
-	if len(res.Recorded) == 0 {
-		t.Error("nothing recorded from the fixture")
+	if !bytes.Equal(res.Recorded, data) {
+		t.Errorf("recorded %d bytes, want the %d of the fixture", len(res.Recorded), len(data))
 	}
 }
 

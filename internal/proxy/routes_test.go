@@ -105,6 +105,22 @@ func TestRouteTableWildcard(t *testing.T) {
 		// U+212A, the Kelvin sign, lower-cases to "k" in Unicode; it is not
 		// the configured name.
 		{"\u212a.x.test", ""},
+		// The one extra label of a wildcard match is a DNS label: 1 to 63
+		// bytes of letters, digits and "-", neither first nor last a "-".
+		{"x-9.a.b", "wild"},
+		{"9.a.b", "wild"},
+		{strings.Repeat("x", 63) + ".a.b", "wild"},
+		{strings.Repeat("x", 64) + ".a.b", ""},
+		{strings.Repeat("x", 60000) + ".a.b", ""},
+		{"*.a.b", ""},
+		{"-.a.b", ""},
+		{"-x.a.b", ""},
+		{"x-.a.b", ""},
+		{"x y.a.b", ""},
+		{"x_y.a.b", ""},
+		{"x\x00y.a.b", ""},
+		{"\u00e4.a.b", ""},
+		{"x\xff.a.b", ""},
 	}
 	for _, tc := range cases {
 		d := table.Decide(PeekResult{Kind: HelloSNI, ServerName: tc.name})
@@ -339,6 +355,16 @@ func TestRouteTablesBuildErrors(t *testing.T) {
 			[]string{`"orders" and "again"`, `host "orders.msg.example.com"`}},
 		{"two routes with one wildcard", []model.ListenerSpec{shared(reject, reject, sniRoute("a", "*.a.b"), sniRoute("b", "*.A.B"))},
 			[]string{`"a" and "b"`, `host "*.a.b"`}},
+		{"host that is only a star", []model.ListenerSpec{shared(reject, reject, orders, sniRoute("star", "*"))},
+			[]string{`"tls-shared"`, `sni route "star" has host "*"`, "wildcard"}},
+		{"wildcard without a name", []model.ListenerSpec{shared(reject, reject, sniRoute("star", "*."))},
+			[]string{`has host "*."`, "wildcard"}},
+		{"star inside the name", []model.ListenerSpec{shared(reject, reject, sniRoute("star", "a.*.b"))},
+			[]string{`has host "a.*.b"`, "wildcard"}},
+		{"two wildcard labels", []model.ListenerSpec{shared(reject, reject, sniRoute("star", "*.*.b"))},
+			[]string{`has host "*.*.b"`, "wildcard"}},
+		{"star glued to a label", []model.ListenerSpec{shared(reject, reject, sniRoute("star", "*a.b"))},
+			[]string{`has host "*a.b"`, "wildcard"}},
 		{"no_sni default without a default", []model.ListenerSpec{shared(def, reject, orders)},
 			[]string{`"tls-shared"`, `sni.no_sni "default"`, "no sni.default"}},
 		{"unknown_sni default without a default", []model.ListenerSpec{shared(reject, def, orders)},
