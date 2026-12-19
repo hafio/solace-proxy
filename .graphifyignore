@@ -3,3 +3,5 @@ dist/
 scripts/logs/
 coverage.out
 coverage.html
+# Scratch checkouts of agent sessions: copies of this tree.
+.claude/

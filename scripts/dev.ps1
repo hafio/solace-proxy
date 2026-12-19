@@ -224,8 +224,19 @@ function Task-vet {
   $gofmtName = if ($env:OS -eq 'Windows_NT') { 'gofmt.exe' } else { 'gofmt' }
   $goRoot = "$(& go env GOROOT)".Trim()
   $gofmt = Join-Path (Join-Path $goRoot 'bin') $gofmtName
-  $listed = @(& $gofmt -l . 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ })
-  if ($LASTEXITCODE -ne 0 -or $listed.Count -gt 0) {
+  # gofmt walks hidden directories, which the go tool leaves out of ./...;
+  # hand it the visible top-level entries only, so scratch checkouts under a
+  # dot-directory (agent worktrees, for one) never reach the gate.
+  $targets = @(Get-ChildItem -LiteralPath $RepoRoot -Force |
+    Where-Object { -not $_.Name.StartsWith('.') -and ($_.PSIsContainer -or $_.Name.EndsWith('.go')) } |
+    ForEach-Object { $_.Name })
+  $listed = @()
+  $gofmtCode = 0
+  if ($targets.Count -gt 0) {
+    $listed = @(& $gofmt -l @targets 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ })
+    $gofmtCode = $LASTEXITCODE
+  }
+  if ($gofmtCode -ne 0 -or $listed.Count -gt 0) {
     Write-LogLine 'vet' 'gofmt: these files are not formatted (fix with gofmt -w):'
     foreach ($f in $listed) { Write-LogLine 'vet' $f }
     $code = 1

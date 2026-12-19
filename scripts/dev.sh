@@ -126,11 +126,21 @@ task_build() {
 }
 
 task_vet() {
-  local code=0 out
+  local code=0 out e
+  local -a targets=()
   run vet env GOOS=linux go vet ./... || code=$?
   run vet env GOOS=windows go vet ./... || code=$?
+  # gofmt walks hidden directories, which the go tool leaves out of ./...;
+  # hand it the visible top-level entries only, so scratch checkouts under a
+  # dot-directory (agent worktrees, for one) never reach the gate.
+  for e in *; do
+    if [ -d "$e" ] || [ "${e%.go}" != "$e" ]; then targets+=("$e"); fi
+  done
   # gofmt -l exits 0 either way, so a listed file is the failure.
-  out="$("$(go env GOROOT)/bin/gofmt" -l . 2>&1)" || code=1
+  out=""
+  if [ "${#targets[@]}" -gt 0 ]; then
+    out="$("$(go env GOROOT)/bin/gofmt" -l "${targets[@]}" 2>&1)" || code=1
+  fi
   if [ -n "$out" ]; then
     logline vet 'gofmt: these files are not formatted (fix with gofmt -w):'
     logline vet "$out"
