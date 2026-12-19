@@ -14,7 +14,7 @@ yet.
 | `internal/model`, `validate`, `secret` (exist) | nothing |
 | `config` (planned) | `model`, `validate`, `secret` |
 | `probe` (exists) | `model`, `secret`; its test files also `fakebroker` |
-| `proxy` (exists), `state`, `admin`, `metrics`, `sysinfo` (planned) | `model` |
+| `proxy`, `state` (exist), `admin`, `metrics`, `sysinfo` (planned) | `model` |
 | `fakebroker` (exists) | `model` |
 | `testkit` (exists) | `model`; imported by test files only |
 | `app` (planned) | all of the above except `fakebroker` and `testkit` |
@@ -120,6 +120,9 @@ What exists so far, and what each package must not do:
   `(fall + 1) * interval`. `app` drives it with `New`, `Start`, `Reload`
   and `Close`; `Close` joins every goroutine. Credentials never reach a
   log line, an error or a request URL.
+- `internal/state`: pure rule functions plus the store; no I/O, no
+  goroutine, no clock but the injected one; the only writer of node, site
+  and VPN state. See "The state machine" below.
 - `internal/archtest`: the import test. It holds the rule table
   (`rules.go`) and the tree walk (`archtest_test.go`); nothing imports it.
 - `cmd/solace-proxy`: flags and subcommands, and the stamped version. It
@@ -137,6 +140,110 @@ Rules of design section 11, in short:
 - Code that needs an OS lives in a `_linux.go` file plus a stub with the
   opposite build tag, each with its own test.
 - Plain ASCII in every file.
+
+## The state machine (`internal/state`)
+
+`internal/state` turns the round results of the prober into the snapshot
+that the data plane and the admin endpoint read. The rules are R8 to R30
+of `docs/plan/scenarios.md` section 3; how the store keeps them is
+`docs/plan/design.md` sections 4.3 to 4.11 and 7. This section records
+what is in the tree and does not restate the rules.
+
+### Driving the store
+
+| Call | What it does |
+| --- | --- |
+| `state.New(state.Deps)` | takes the clock, the recorder, the logger, the log limiter and the settings; validates the settings; publishes the initial snapshot (every route `Refuse(starting)`, `valid_until` not set) |
+| `(*Store).Apply(model.RoundResult) bool` | applies one round, real or synthetic, and publishes at once; false means the result was dropped because its round number is at or below the last one applied |
+| `(*Store).Reload(state.Settings) error` | commits changed settings (R27): a re-evaluation, not a round; an error means the reload was refused (invalid settings, a changed `mode`) and the running settings stay in force |
+| `(*Store).Snapshot() *model.Snapshot` | the snapshot published last, never nil, read without a lock (`model.SnapshotSource`) |
+
+`state.Settings` is what the store needs of the configuration, as plain
+`model` structs (`Mode`, `Nodes`, `VPNs`, `Listeners`, `Probes`,
+`Resolution`); `app` maps the loaded configuration to it. `Apply` and
+`Reload` are serialised by one mutex, and a published snapshot is never
+changed. The store starts no goroutine and owns no timer: the prober owns
+the ticker and the watchdog and hands in every result, the synthetic ones
+included. The watchdog's wait counts from `Snapshot().Round().Published`.
+
+### One round
+
+`Apply` works in this order. Every deadline is judged against the round's
+tick, not against the time of publication.
+
+| Step | Rules | Code |
+| --- | --- | --- |
+| sample of each node | R8, R11, R12 | `SampleOf`, `FailedSample` (`sample.go`) |
+| debounce, verdict | R10, R11 | `Debounce.Next` (`debounce.go`) |
+| latest answer and claim end, readings, mate's view | R30, R29, R17 | `applyNode` (`store.go`), `CurrentReadings`, `KeptReadings` (`vpn.go`), `MateOf` (`site.go`) |
+| site result, hold, standby node, HA episode | R13 to R15, R30 | `ResolveSite`, `StandbyOf`, `NextPrevious` (`site.go`) |
+| warm-up count | R26 | `Apply` (`store.go`) |
+| VPN values, VPN result, DR episode | R19 to R22, R29, R30 | `SiteValue`, `ResolveVPN` (`vpn.go`) |
+| the four slots of each VPN | R23 rows 2 to 8 | `SlotsOf` (`slots.go`), `SlotOutcome` (`route.go`) |
+| round record with `valid_until` | R28 | `Apply` (`store.go`) |
+| route outcomes and deadlines | R23, R24 | `SelectionOf` (`slots.go`), `NodeOutcome`, `ApplyStarting`, `Earliest` (`route.go`) |
+| consistency checks | R4, R18 | `Judge...`, `StepCheck`, `OutageOf` (`checks.go`) |
+| snapshot and gauges | design 4.9, 9 | `publish`, `gauges` (`store.go`) |
+
+The functions of `sample.go`, `debounce.go`, `site.go`, `vpn.go`,
+`route.go`, `slots.go` and `checks.go` are pure: values in, values out, no
+clock and no log. `store.go` keeps the state between rounds, calls them
+and writes the log lines and the metrics.
+
+### What the store keeps
+
+- Per node: the verdict with its rise count and fall run, the latest
+  sample that is not `pending`, the latest answer with its tick, the claim
+  end of the last `A`, the hold start, the readings of its last P2a
+  answer, the mate's view and the last P1 and P2a outcomes.
+- Per site: the result (`Resolved`, `Held` with its deadline and cause, or
+  `Unresolved` with a reason), the standby node, the previous target and
+  the HA conflict episode.
+- Per VPN (`dr` mode): the site values, the result with the active and the
+  standby site, the DR conflict episode and the four slots. A route is an
+  index into the slots, or a named site; `SelectionOf` maps a route's
+  selector once, at `New` and at `Reload`.
+- A dial carries one deadline and its cause: the earliest of the site's
+  hold, the deadline of a conflict-held result and the end of a kept
+  reading it rests on. `model.Snapshot.Decide` compares it, and
+  `valid_until`, with the clock for every connection.
+
+### Reload
+
+`Reload` never rebuilds the state (R27, design 7). A node whose identity
+is unchanged keeps everything; a changed or new node starts `UNKNOWN` and
+keeps only its latest answer and claim end, for the claim; removed nodes,
+VPNs and routes drop their state and their metric series. Claim ends, the
+ends of kept readings and episode deadlines are lowered to the new `fall`,
+`interval` and `hold`, never raised. A site whose nodes changed, and a VPN
+whose inputs changed, is computed again at the tick of the round the
+snapshot rests on, without samples: it opens, continues and closes no
+episode, and a conflict it meets is refused at once with nothing held. The
+snapshot keeps the round number, tick, publish time and `valid_until`.
+
+### Checks, logs and metrics
+
+The checks of design 4.11 change no route. They are judged on answers of
+the same round; a round that does not carry the answers leaves a condition
+as it was. The log messages are the exported `Msg...` constants of
+`store.go`; a test asserts level and message. The store records the
+gauges and counters of design 9 that describe nodes, sites, VPNs, routes
+and cross-checks, and forgets the series of a removed node, site, VPN or
+route.
+
+### How to change a rule
+
+1. Change `scenarios.md` section 3 and `design.md` section 4 first.
+2. Change the pure function named in the table above, and its rule test
+   in `rules_test.go` (`TestR13/rule4`, `TestR23/row6`, ...).
+3. Replay the scenarios that cite the rule: `scenarios_ha_test.go` (SC1 to
+   SC30), `scenarios_dr_test.go` (SC31 to SC53), `scenarios_more_test.go`
+   (SC54 to SC70), `tm_test.go` (TM1 to TM12). A scenario is a list of
+   steps on the fake clock (`harness_test.go`): a step feeds a round and
+   compares the published snapshot; `reload`, `watchdog`, `lag`, `clock`
+   with `decide`, `logs` and `nologs` cover the rest.
+4. `TestStoreInvariants` (seeded, randomized) must stay green: it checks
+   the invariants of design 15 on every published snapshot.
 
 ## The import test
 

@@ -72,9 +72,9 @@
     "semantic_hash": ""
   },
   "docs/architecture.md": {
-    "mtime": 1797705768.5387535,
-    "seen": 1797705819.0587447,
-    "ast_hash": "244ebc16ffe5e277bc16ab73ed1c9b3a",
+    "mtime": 1797705976.290894,
+    "seen": 1797705980.4857626,
+    "ast_hash": "18a9dc601020b0b7c9dd66dc695b8af6",
     "semantic_hash": ""
   },
   "docs/plan/README.md": {
@@ -84,9 +84,9 @@
     "semantic_hash": ""
   },
   "docs/plan/design.md": {
-    "mtime": 1797705768.54042,
-    "seen": 1797705819.0587492,
-    "ast_hash": "7643f5cac08bc5ec3c81612a335b5809",
+    "mtime": 1797705976.2926116,
+    "seen": 1797705980.4857676,
+    "ast_hash": "f6e2ec66b24e3cfad2c720e0debc78b7",
     "semantic_hash": ""
   },
   "docs/plan/facts.md": {
@@ -927,6 +927,102 @@
     "mtime": 1797705009.3196435,
     "seen": 1797705819.0586493,
     "ast_hash": "200e657a43355b31e62b650962fd9f26",
+    "semantic_hash": ""
+  },
+  "internal/state/checks.go": {
+    "mtime": 1797703824.9689357,
+    "seen": 1797705980.4856455,
+    "ast_hash": "828ec6d8e009ca0d90911345d59467b2",
+    "semantic_hash": ""
+  },
+  "internal/state/debounce.go": {
+    "mtime": 1797689890.178741,
+    "seen": 1797705980.4856489,
+    "ast_hash": "3c2da17247a530381378e099c264bed3",
+    "semantic_hash": ""
+  },
+  "internal/state/fresh_test.go": {
+    "mtime": 1797704835.5032625,
+    "seen": 1797705980.485651,
+    "ast_hash": "979de71bcd9826b6b7511cbd776c05de",
+    "semantic_hash": ""
+  },
+  "internal/state/harness_test.go": {
+    "mtime": 1797691099.8972912,
+    "seen": 1797705980.4856524,
+    "ast_hash": "5aa88072bf8a0de80e9e550705496481",
+    "semantic_hash": ""
+  },
+  "internal/state/route.go": {
+    "mtime": 1797690061.3230228,
+    "seen": 1797705980.4856544,
+    "ast_hash": "0dc50fbac8db466f128d8aec754f4e1b",
+    "semantic_hash": ""
+  },
+  "internal/state/rules_test.go": {
+    "mtime": 1797705232.9662628,
+    "seen": 1797705980.485656,
+    "ast_hash": "5b03f801d56aa2be5ca0e1206a2b560c",
+    "semantic_hash": ""
+  },
+  "internal/state/sample.go": {
+    "mtime": 1797689878.9707594,
+    "seen": 1797705980.485658,
+    "ast_hash": "3453ea54ea45276752beade36786b067",
+    "semantic_hash": ""
+  },
+  "internal/state/scenarios_dr_test.go": {
+    "mtime": 1797691210.0314212,
+    "seen": 1797705980.4856596,
+    "ast_hash": "3244bd39354b82d090ba6bbe12b6bd76",
+    "semantic_hash": ""
+  },
+  "internal/state/scenarios_ha_test.go": {
+    "mtime": 1797705144.6268153,
+    "seen": 1797705980.4856615,
+    "ast_hash": "66443ddd23632b4d4f4a90399e31e0af",
+    "semantic_hash": ""
+  },
+  "internal/state/scenarios_more_test.go": {
+    "mtime": 1797703405.9711585,
+    "seen": 1797705980.4856632,
+    "ast_hash": "c77a6882ca3ea562fad6a42abd38124f",
+    "semantic_hash": ""
+  },
+  "internal/state/site.go": {
+    "mtime": 1797705216.0118139,
+    "seen": 1797705980.485681,
+    "ast_hash": "04aef80179f08abd7e58753977950022",
+    "semantic_hash": ""
+  },
+  "internal/state/slots.go": {
+    "mtime": 1797690103.329827,
+    "seen": 1797705980.4856827,
+    "ast_hash": "e58d7609f1c30c99da3335c45f5c0245",
+    "semantic_hash": ""
+  },
+  "internal/state/store.go": {
+    "mtime": 1797703527.4984288,
+    "seen": 1797705980.4856844,
+    "ast_hash": "07f7a1d1f1ac7cd9765c37ae685f18c7",
+    "semantic_hash": ""
+  },
+  "internal/state/store_test.go": {
+    "mtime": 1797704917.976904,
+    "seen": 1797705980.485686,
+    "ast_hash": "2a6c3fe7452911144a0e9afe3e93090a",
+    "semantic_hash": ""
+  },
+  "internal/state/tm_test.go": {
+    "mtime": 1797703944.903737,
+    "seen": 1797705980.485688,
+    "ast_hash": "6325f470cbb303a81f94e97961a6a106",
+    "semantic_hash": ""
+  },
+  "internal/state/vpn.go": {
+    "mtime": 1797690008.6735451,
+    "seen": 1797705980.4856899,
+    "ast_hash": "63b00aea3c14af3b0e9276c983873b2e",
     "semantic_hash": ""
   }
 }
