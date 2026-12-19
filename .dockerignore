@@ -1,0 +1,6 @@
+.git
+dist/
+docs/
+scripts/logs/
+graphify-out/
+.claude/

@@ -1,0 +1,85 @@
+solace-proxy Non-Production License, version 1.0
+SPDX-License-Identifier: LicenseRef-solace-proxy-NonProduction-1.0
+
+Licensor:  Solace Professional Services
+Software:  solace-proxy, in every version the Licensor publishes under
+           this licence
+Copyright (c) 2026 Solace Professional Services
+
+1. Definitions
+
+"Software" means the work named above, in source or any other form.
+
+"Non-Production Use" means use of the Software for development, testing,
+evaluation, demonstration or training, in an environment that carries no
+live business traffic and that no business operation relies on. An
+environment that stands by to take over live business traffic, such as a
+disaster-recovery site, is not such an environment.
+
+"Production Use" means any use that is not Non-Production Use.
+
+"You" (also written "you" and "your") means the person or organisation that exercises rights under this
+licence, together with every organisation under common control with it.
+
+2. Grant
+
+Subject to the terms of this licence, the Licensor grants you a
+non-exclusive, worldwide, royalty-free, non-transferable licence under
+the Licensor's copyrights in the Software to:
+
+  (a) use the Software for Non-Production Use;
+  (b) copy the Software;
+  (c) change the Software and make works based on it; and
+  (d) distribute the Software and works based on it;
+
+in each case for Non-Production Use only and on the conditions of
+section 4.
+
+3. Production Use
+
+This licence grants no right to Production Use. Production Use needs a
+separate written agreement with the Licensor.
+
+4. Conditions
+
+  (a) Every copy of the Software, or of a work based on it, that you
+      distribute must carry this licence unchanged and every copyright
+      notice of the Software.
+  (b) You may distribute the Software and works based on it under this
+      licence only. You may grant no further rights. Each recipient
+      receives a licence from the Licensor on these terms.
+  (c) A work based on the Software must state clearly that it was changed
+      and that it is not the Licensor's release.
+
+5. Patents
+
+The Licensor grants you a licence, under the patent claims the Licensor
+can license and that the Software as published by the Licensor would
+otherwise infringe, to do what section 2 allows. That patent licence ends
+for you on the day you make a written claim that the Software infringes
+a patent.
+
+6. Trademarks
+
+This licence grants no right to the names, logos or trademarks of the
+Licensor, except to state truthfully where the Software came from.
+
+7. Term and termination
+
+This licence has no end date and does not change to another licence at
+any time. Any use outside its terms ends your rights under it at once,
+for every version of the Software. If the Licensor gives you written
+notice of a breach, and you end the breach within 30 days of that notice,
+and it is your first breach, your rights are restored.
+
+8. No warranty
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT ANY WARRANTY, EXPRESS OR
+IMPLIED, INCLUDING WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE, TITLE AND NON-INFRINGEMENT.
+
+9. Limit of liability
+
+TO THE EXTENT THE LAW ALLOWS, THE LICENSOR IS NOT LIABLE FOR ANY DAMAGES
+ARISING FROM THIS LICENCE OR FROM THE USE OF THE SOFTWARE, WHATEVER THE
+LEGAL THEORY.

@@ -1,0 +1,6 @@
+dist/
+scripts/logs/
+*.out
+coverage.*
+cover.out
+coverage.html
