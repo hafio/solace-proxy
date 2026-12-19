@@ -387,6 +387,12 @@ Transparent mode (H15, added 2026-12-17):
   includes of `/etc/sysconfig/nftables.conf` (RHEL pages seen in search
   results only, not read in full); NetworkManager profiles carry
   `ipv4.routing-rules` and routes with a `table` attribute. [S70][S71]
+- F-L28 A reset after a FIN (seen in the relay tests on Linux 6.12, not a
+  documented source): a socket that has already read its peer's FIN keeps
+  reporting end of stream when the peer resets afterwards; the reset shows
+  only on the next write, as `EPIPE`, and a half close of a leg that was
+  reset before it fails with `ENOTCONN`. A close of a socket that still
+  holds unread bytes sends a reset instead of a FIN.
 
 ## 5a. Measured on lab brokers, 2026-12-17
 

@@ -60,7 +60,18 @@ What exists so far, and what each package must not do:
   refuses any other bind for it. The `fakebroker` stage of the
   `Dockerfile` builds it for the dev stack and sits before the runtime
   stage, which stays last.
-- `internal/proxy` (SNI peek and route tables so far): `Peek` reads a
+- `internal/proxy` (relay, registry, socket options, SNI peek and route
+  tables so far). `Relayer` relays one connection on two raw
+  `*net.TCPConn` and reports the bytes each way and a close reason; the
+  copy step is a function value. A `Stopper` is the handle through which
+  shutdown ends a connection at a clean point (a FIN after the last
+  relayed byte) instead of closing its sockets. `Registry` holds the open
+  connections in 64 shards, applies the global, listener and per-source
+  caps that come with each admission, sets `connections_open`, and is the
+  handle for shutdown (`Wait`, `CloseAll`). `SetLegOptions` sets keepalive
+  and `TCP_USER_TIMEOUT` on a leg; `IsReset` and `IsPortExhausted` hide
+  the errno difference between Linux and Windows. The package does not
+  count rejects or write log lines yet. `Peek` reads a
   client's ClientHello through `crypto/tls` over a recording connection
   that never writes, closes or moves a deadline. It reads at most 66 KiB
   under one absolute deadline, returns every byte it read for replay, and
