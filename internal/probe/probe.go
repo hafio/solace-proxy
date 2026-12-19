@@ -72,7 +72,8 @@ type Deps struct {
 	// the watchdog (design 4.2). It is called from the runner goroutine and
 	// from the watchdog goroutine, so it must be safe for concurrent use;
 	// app makes it a send on the state store's channel that gives up when
-	// the store stops.
+	// the store stops. The sink must never block past the prober's Close:
+	// a blocked sink stalls the runner and with it Close.
 	Sink func(model.RoundResult)
 	// LoadSecret reads a credential file; nil means secret.LoadFile.
 	LoadSecret func(path string) (secret.Secret, error)

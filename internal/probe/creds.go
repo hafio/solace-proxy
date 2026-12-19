@@ -25,6 +25,7 @@ type credStore struct {
 	mu   sync.Mutex
 	user secret.Secret
 	pass secret.Secret
+	hash credHash // of the credentials in force
 }
 
 // newCredStore reads both files. A file that cannot be read is a systemic
@@ -69,7 +70,14 @@ func (c *credStore) reload() (credHash, error) {
 		return h, err
 	}
 	c.mu.Lock()
-	c.user, c.pass = u, p
+	c.user, c.pass, c.hash = u, p, h
 	c.mu.Unlock()
 	return h, nil
+}
+
+// current returns the hash of the credentials in force.
+func (c *credStore) current() credHash {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.hash
 }

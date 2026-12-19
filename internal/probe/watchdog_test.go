@@ -57,7 +57,7 @@ func TestR28Watchdog(t *testing.T) {
 	if s1.Number != 5 || !s1.Tick.Equal(t0.Add(3*time.Second)) || len(s1.Nodes) != 0 {
 		t.Fatalf("first mark %+v", s1)
 	}
-	until(t, "the watchdog to arm its repeat", func() bool { return e.clock.Pending() >= 3 })
+	e.settle(3) // ticker, DNS timer, and the watchdog timer for its repeat
 	e.clock.Advance(3 * time.Second)
 	s2 := e.sink.nextSynthetic(t)
 	if s2.Number != 6 || !s2.Tick.Equal(t0.Add(6*time.Second)) {
@@ -65,7 +65,7 @@ func TestR28Watchdog(t *testing.T) {
 	}
 	// real rounds resume: a publication now ends the marks
 	e.snaps.setRound(model.Round{Number: 30, Tick: e.clock.Now(), Published: e.clock.Now()})
-	until(t, "the watchdog to arm", func() bool { return e.clock.Pending() >= 3 })
+	e.settle(3) // the watchdog has looked again and armed its timer
 	e.clock.Advance(3 * time.Second)
 	e.sink.noSynthetic(t)
 	if e.dog.count() == 0 || e.runner.count() == 0 {

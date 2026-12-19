@@ -37,7 +37,7 @@ func TestR6AuthBackoffSchedule(t *testing.T) {
 		!contains(lines[0], e.userF) || !contains(lines[0], e.passF) {
 		t.Fatalf("ERROR lines %q", lines)
 	}
-	e.assertNoSecrets()
+	e.assertNoSecrets(r)
 	if v, ok := e.rec.Gauge(model.GaugeProbeAuthBackoff, "a", "a1"); !ok || v != 1 {
 		t.Errorf("gauge %v %v", v, ok)
 	}

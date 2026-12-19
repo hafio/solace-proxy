@@ -49,7 +49,7 @@ func (nc *nodeClient) run(parent context.Context, kind model.ProbeKind, timeout 
 	res := requestResult{kind: kind, start: nc.p.d.Clock.Now()}
 	ctx, stop := withDeadline(parent, nc.p.d.Clock, timeout)
 	defer stop()
-	st := &reqState{step: "resolve"}
+	st := &reqState{step: "resolve", req: ctx, deadline: res.start.Add(timeout)}
 	ctx = context.WithValue(ctx, stateKey{}, st)
 	var f *failure
 	switch kind {

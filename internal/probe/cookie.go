@@ -31,8 +31,10 @@ func cookieLeaf(name string) bool {
 // names, each without attributes or children and with text of at most 64
 // bytes; the whole cookie is at most 64 KiB. Reading choices not spelled out
 // there, taken as "anything else is parse": a namespace, an attribute on
-// `show` or `message-vpn`, text outside a leaf, a comment, a processing
-// instruction and a directive are refused.
+// `show` or `message-vpn`, a repeated `semp-version` attribute, text outside
+// a leaf, a comment, a processing instruction and a directive are refused. A
+// leaf may repeat: the 64 KiB cap exists because of it. CDATA and character references reach this check
+// as decoded text and are re-encoded escaped, which says the same thing.
 func checkCookie(raw string) (string, *failure) {
 	if len(raw) > maxCookieBytes {
 		return "", parseFailure("more-cookie is over 64 KiB")
@@ -64,7 +66,8 @@ func checkCookie(raw string) (string, *failure) {
 			break
 		}
 		if err != nil {
-			return bad("not well-formed XML: " + err.Error())
+			// The decoder's text can quote names from the reply: line only.
+			return bad("not well-formed XML" + xmlWhere(err))
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
@@ -85,6 +88,9 @@ func checkCookie(raw string) (string, *failure) {
 					if a.Name.Space != "" || a.Name.Local != "semp-version" {
 						return bad("rpc has the attribute " + model.BrokerText(a.Name.Local))
 					}
+				}
+				if len(t.Attr) > 1 {
+					return bad("rpc repeats the attribute semp-version")
 				}
 			case 1:
 				rpcChildren++

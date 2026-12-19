@@ -94,11 +94,14 @@ type runner struct {
 
 func newRunner(p *Prober, cfg *config) *runner {
 	clock := p.d.Clock
+	// The origin is taken before the ticker is created, so that no tick can
+	// arrive before origin + n * interval and be read as the previous one.
+	origin := clock.Now()
 	r := &runner{
 		p: p, cfg: cfg, states: map[model.NodeID]*nodeState{},
 		ticker:     clock.NewTicker(cfg.s.Probes.Interval),
 		closeTimer: clock.NewTimer(time.Hour),
-		sched:      schedule{origin: clock.Now(), base: 1},
+		sched:      schedule{origin: origin, base: 1},
 		lastIdx:    -1,
 	}
 	r.closeTimer.Stop()
@@ -257,7 +260,7 @@ func (p *Prober) request(ctx context.Context, ns *nodeState, nc *nodeClient, kin
 	}
 	select {
 	case p.events <- endEvent{ns: ns, kind: kind, id: id, res: res}:
-	case <-p.root.Done():
+	case <-p.root.Done(): // shutdown: the runner no longer reads events
 	}
 }
 
@@ -374,6 +377,9 @@ func (r *runner) reject(ns *nodeState, fl *flight, kind model.ProbeKind, res req
 		if err != nil {
 			r.p.log.LogAttrs(context.Background(), slog.LevelWarn, "credential files could not be re-read",
 				slog.String("error", model.BrokerText(err.Error())))
+			// Keep the hash of the content in use, so that the first readable
+			// file that differs from it, and only that, ends the backoff.
+			h = r.cfg.creds.current()
 		}
 		ns.bo = backoff{active: true, hash: h}
 		r.p.d.Recorder.Set(model.GaugeProbeAuthBackoff, 1, string(spec.Site), string(spec.Name))
@@ -497,8 +503,10 @@ func (r *runner) reload(rq reloadReq) {
 	if op.Interval != np.Interval || op.Rise != np.Rise || op.Fall != np.Fall || op.Semp.Timeout != np.Semp.Timeout {
 		// The ticker restarts at the commit, its first tick at the commit as
 		// at start; numbers keep growing (design 4.2, E38).
+		// The origin first, then the ticker (see newRunner).
+		origin := r.p.d.Clock.Now()
 		r.ticker.Reset(np.Interval)
-		r.sched = schedule{origin: r.p.d.Clock.Now(), base: r.lastNumber + 1}
+		r.sched = schedule{origin: origin, base: r.lastNumber + 1}
 		r.lastIdx = -1
 		close(rq.done)
 		r.tick()

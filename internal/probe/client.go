@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/hafio/solace-proxy/internal/model"
 )
@@ -29,6 +30,29 @@ import (
 type reqState struct {
 	mu   sync.Mutex
 	step string
+
+	// req is the request's own context and deadline its end on the injected
+	// clock. net/http hands the dial functions a context that keeps only the
+	// values of the request context, so these travel in the state; both are
+	// set before the request is made and never change.
+	req      context.Context
+	deadline time.Time
+}
+
+// join returns a context that ends when ctx ends or when the request's own
+// context ends for any reason (deadline, shutdown, cancel), so a dial, a
+// handshake or a lookup never outlives its request and its socket is closed.
+// The returned function releases the watcher; call it when the dial is done.
+func (s *reqState) join(ctx context.Context) (context.Context, func()) {
+	if s.req == nil { // a dial made outside a request, as the tests do
+		return ctx, func() {}
+	}
+	c, cancel := context.WithCancelCause(ctx)
+	stop := context.AfterFunc(s.req, func() { cancel(context.Cause(s.req)) })
+	return c, func() {
+		stop()
+		cancel(context.Canceled)
+	}
 }
 
 func (s *reqState) set(step string) {
@@ -166,14 +190,22 @@ func (p *Prober) newNodeClient(spec model.NodeSpec, probes model.ProbeSpec, tlsC
 
 // dial connects to the node's cached addresses in order, within the request
 // deadline. A node whose name never resolved resolves it here, inside the
-// request's own deadline (design 4.1 DNS).
+// request's own deadline (design 4.1 DNS). The dial ends when its request
+// ends (see reqState.join), so no socket or goroutine outlives a request.
 func (nc *nodeClient) dial(ctx context.Context, _, _ string) (net.Conn, error) {
 	st := stateOf(ctx)
+	c, done := st.join(ctx)
+	defer done()
+	return nc.dialJoined(c, st)
+}
+
+// dialJoined is dial under a context that the request already ends.
+func (nc *nodeClient) dialJoined(ctx context.Context, st *reqState) (net.Conn, error) {
 	addrs := nc.addrs.forProbe(nc.spec.ProbeHost != "")
 	if len(addrs) == 0 {
 		st.set("resolve")
 		var err error
-		addrs, err = nc.resolveNow(ctx)
+		addrs, err = lookup(ctx, nc.p.d.Resolver, nc.spec.ProbeAddress())
 		if err != nil {
 			return nil, &resolveError{err: err}
 		}
@@ -182,32 +214,45 @@ func (nc *nodeClient) dial(ctx context.Context, _, _ string) (net.Conn, error) {
 	port := strconv.Itoa(nc.spec.SempPort)
 	var last error
 	var tried string
-	for _, a := range addrs {
+	for i, a := range addrs {
 		tried = net.JoinHostPort(a.String(), port)
-		conn, err := nc.dialer.DialContext(ctx, "tcp", tried)
+		// The addresses are tried in order within the one deadline (design
+		// 4.1): each attempt but the last gets the time left divided by the
+		// addresses left, so a dead first address cannot use the whole
+		// deadline and the healthy second one is still tried.
+		actx, stopAttempt := ctx, func() {}
+		if left := len(addrs) - i; left > 1 && !st.deadline.IsZero() {
+			if share := st.deadline.Sub(nc.p.d.Clock.Now()) / time.Duration(left); share > 0 {
+				actx, stopAttempt = withDeadline(ctx, nc.p.d.Clock, share)
+			}
+		}
+		conn, err := nc.dialer.DialContext(actx, "tcp", tried)
+		stopAttempt()
 		if err == nil {
 			return conn, nil
 		}
 		last = err
+		if ctx.Err() != nil { // the request is over: no further address
+			break
+		}
 	}
 	return nil, &connectError{addr: tried, err: last}
 }
 
-// resolveNow looks the probe address up under the request's context.
-func (nc *nodeClient) resolveNow(ctx context.Context) ([]netip.Addr, error) {
-	return lookup(ctx, nc.p.d.Resolver, nc.spec.ProbeAddress())
-}
-
 // dialTLS dials and runs the handshake itself, so that a verification
-// failure is a typed error (class `tls`) and the step is known.
-func (nc *nodeClient) dialTLS(ctx context.Context, network, addr string) (net.Conn, error) {
-	conn, err := nc.dial(ctx, network, addr)
+// failure is a typed error (class `tls`) and the step is known. The
+// handshake ends, and its connection closes, when the request ends.
+func (nc *nodeClient) dialTLS(ctx context.Context, _, _ string) (net.Conn, error) {
+	st := stateOf(ctx)
+	c, done := st.join(ctx)
+	defer done()
+	conn, err := nc.dialJoined(c, st)
 	if err != nil {
 		return nil, err
 	}
-	stateOf(ctx).set("tls")
+	st.set("tls")
 	tc := tls.Client(conn, nc.tlsConfig.Clone())
-	if err := tc.HandshakeContext(ctx); err != nil {
+	if err := tc.HandshakeContext(c); err != nil {
 		_ = conn.Close()
 		return nil, &tlsError{err: err}
 	}
@@ -220,14 +265,32 @@ func lookup(ctx context.Context, r model.Resolver, host string) ([]netip.Addr, e
 	if a, err := netip.ParseAddr(host); err == nil {
 		return []netip.Addr{a}, nil
 	}
-	addrs, err := r.LookupNetIP(ctx, "ip", host)
-	if err != nil {
-		return nil, err
+	// The resolver runs in its own goroutine so that a resolver that ignores
+	// ctx cannot hold its caller: the caller returns when ctx ends and the
+	// late answer is dropped. The goroutine of such a lookup ends only when
+	// the resolver returns; the channel is buffered so that it can.
+	type answer struct {
+		addrs []netip.Addr
+		err   error
 	}
-	if len(addrs) == 0 {
+	ch := make(chan answer, 1)
+	go func() {
+		a, err := r.LookupNetIP(ctx, "ip", host)
+		ch <- answer{a, err}
+	}()
+	var ans answer
+	select {
+	case ans = <-ch:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if ans.err != nil {
+		return nil, ans.err
+	}
+	if len(ans.addrs) == 0 {
 		return nil, errors.New("the lookup returned no address")
 	}
-	return addrs, nil
+	return ans.addrs, nil
 }
 
 // classify turns an error of client.Do or of reading the reply into a
@@ -265,6 +328,20 @@ func (nc *nodeClient) classify(ctx context.Context, st *reqState, page int, err 
 	return newFailure(model.ResultConnect,
 		"the connection failed at step "+st.get()+": "+err.Error(),
 		slog.String("step", st.get()), slog.String("error", model.BrokerText(err.Error())))
+}
+
+// xmlWhere describes where the decoder gave up, from its own position only:
+// the decoder's text can quote names from the reply and is never used. The
+// one fixed text it knows is the invalid UTF-8 refusal.
+func xmlWhere(err error) string {
+	var se *xml.SyntaxError
+	if !errors.As(err, &se) {
+		return ""
+	}
+	if se.Msg == "invalid UTF-8" {
+		return " (invalid UTF-8) at line " + itoa(se.Line)
+	}
+	return " at line " + itoa(se.Line)
 }
 
 // fetch posts one body and decodes the reply into doc, after the checks of
@@ -312,7 +389,9 @@ func (nc *nodeClient) fetch(ctx context.Context, st *reqState, body string, page
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	dec.Strict = true
 	if err := dec.Decode(doc); err != nil {
-		return parseFailure("the reply is not the expected XML: " + err.Error())
+		// A fixed text: the decoder's own text can quote element or entity
+		// names from the reply, and the body is never logged (design 4.1).
+		return parseFailure("the reply is not well-formed XML" + xmlWhere(err))
 	}
 	er := doc.execResult()
 	if er == nil {

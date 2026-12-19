@@ -146,7 +146,7 @@ func TestBrokerTextRoleAndInvalidUTF8(t *testing.T) {
 		`<execute-result code="ok"/></rpc-reply>`
 	node.Update(func(s *fakebroker.Script) { s.Failure = fakebroker.Failure{RawBody: []byte(raw)} })
 	res = e.run(e.client(spec), model.ProbeRedundancy)
-	if res.result != model.ResultParse || !strings.Contains(res.fail.msg, "invalid UTF-8") {
+	if res.result != model.ResultParse || !strings.Contains(res.fail.msg, "(invalid UTF-8) at line 1") {
 		t.Fatalf("invalid UTF-8: %v %v", res.result, res.fail)
 	}
 	if !utf8.ValidString(res.fail.msg) {

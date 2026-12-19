@@ -2,6 +2,7 @@ package probe
 
 import (
 	"crypto/tls"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -21,9 +22,18 @@ import (
 
 // assertNoSecrets fails when a log line holds a credential, a reply body or
 // an Authorization header.
-func (e *env) assertNoSecrets() {
+// assertNoSecrets scans the log, and every value given (a RoundResult, a
+// failure and its error string, ...) with all its string fields, for the
+// credentials and for anything that looks like a request or a header.
+func (e *env) assertNoSecrets(vals ...any) {
 	e.t.Helper()
 	out := e.logs.String()
+	for _, v := range vals {
+		out += "\n" + fmt.Sprintf("%+v", v)
+		if err, ok := v.(error); ok {
+			out += "\n" + err.Error()
+		}
+	}
 	for _, bad := range []string{fakebroker.DefaultPassword, fakebroker.DefaultUsername, "Authorization", "Basic ", "<rpc"} {
 		if strings.Contains(out, bad) {
 			e.t.Errorf("the log holds %q:\n%s", bad, out)
@@ -91,7 +101,7 @@ func TestR5ClassesLogged(t *testing.T) {
 					t.Errorf("line %q lacks %q", lines[0], s)
 				}
 			}
-			e.assertNoSecrets()
+			e.assertNoSecrets(res.fail, res)
 		})
 	}
 }
