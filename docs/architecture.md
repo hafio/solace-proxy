@@ -15,10 +15,10 @@ yet.
 | `config` (planned) | `model`, `validate`, `secret` |
 | `probe` (planned) | `model`, `secret` |
 | `state`, `proxy`, `admin`, `metrics`, `sysinfo` (planned) | `model` |
-| `fakebroker` (planned) | `model` |
+| `fakebroker` (exists) | `model` |
 | `testkit` (exists) | `model`; imported by test files only |
 | `app` (planned) | all of the above except `fakebroker` and `testkit` |
-| `archtest` (exists), `integration`, `tools/*`, `deploy` tests (planned) | anything; nothing imports them |
+| `archtest`, `tools/fakebroker` (exist), `integration`, other `tools/*`, `deploy` tests (planned) | anything; nothing imports them |
 | `cmd/solace-proxy` (exists) | `app`, `config`, `model` |
 
 Version and commit are the link-time variables `main.version` and
@@ -26,7 +26,7 @@ Version and commit are the link-time variables `main.version` and
 
 ## Boundaries
 
-What exists after WO-03, and what each package must not do:
+What exists so far, and what each package must not do:
 
 - `internal/model`: plain types and the seams the other packages share
   (ids, enumerations, records, settings structs, `Snapshot`, `Recorder`,
@@ -45,6 +45,21 @@ What exists after WO-03, and what each package must not do:
 - `internal/testkit`: fakes for tests only (fake clock, recording
   `Recorder`, loopback socket helpers). Only `_test.go` files import it;
   production code never does.
+- `internal/fakebroker`: the fake broker of the tests and the dev stack.
+  One `Node` is the SEMP v1 endpoint `POST /SEMP`, serving only the two
+  probe bodies of design 4.1; any other path (`/health-check/...` and
+  `/SEMP/v2/...` included) answers 404 and is counted, so a prober that
+  asks for either fails its test. A `Script` sets the reply shapes (role,
+  activities, VPN entries, paging and bad cookies, failures, delays, auth)
+  and may be changed while the node runs. A `Backend` is the TCP side
+  (echo, sink, announce). Delays and hangs wait on the injected
+  `model.Clock`. Product code never imports it.
+- `tools/fakebroker`: runs several fake nodes and backends from flags.
+  `POST /control` on a loopback address (JSON: node, role, activity,
+  mate_activity, vpn, failure) lets a running stack fail over; the tool
+  refuses any other bind for it. The `fakebroker` stage of the
+  `Dockerfile` builds it for the dev stack and sits before the runtime
+  stage, which stays last.
 - `internal/archtest`: the import test. It holds the rule table
   (`rules.go`) and the tree walk (`archtest_test.go`); nothing imports it.
 - `cmd/solace-proxy`: flags and subcommands, and the stamped version. It

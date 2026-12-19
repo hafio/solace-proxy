@@ -27,6 +27,21 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
         -trimpath -ldflags "-s -w -X main.version=$VERSION -X main.commit=$COMMIT" \
         -o /solace-proxy ./cmd/solace-proxy
 
+# ---- Dev-stack stage: the fake broker (WO-09, design 13) ---------------------
+# Used only by the dev stack (`--target fakebroker`). It sits before the
+# runtime stage on purpose: the runtime stage stays last, so a build without
+# --target yields the product image.
+FROM builder AS fakebroker-build
+ARG TARGETOS
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
+        -trimpath -ldflags "-s -w" -o /fakebroker ./tools/fakebroker
+
+FROM scratch AS fakebroker
+COPY --from=fakebroker-build /fakebroker /fakebroker
+USER 65532:65532
+ENTRYPOINT ["/fakebroker"]
+
 # ---- Final stage: scratch runtime --------------------------------------------
 FROM scratch
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt

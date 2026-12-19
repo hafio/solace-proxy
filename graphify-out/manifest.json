@@ -1,10 +1,4 @@
 {
-  ".claude/settings.json": {
-    "mtime": 1797686079.2222362,
-    "seen": 1797686345.4231925,
-    "ast_hash": "0a0ef578e59e2bb38c69f1dcb49a0e1a",
-    "semantic_hash": ""
-  },
   ".github/dependabot.yml": {
     "mtime": 1797685992.8284576,
     "seen": 1797686345.423283,
@@ -54,15 +48,15 @@
     "semantic_hash": ""
   },
   "scripts/dev.ps1": {
-    "mtime": 1797686391.955018,
-    "seen": 1797686427.928492,
-    "ast_hash": "e622f1192f72c5e82bccc3bf9e79cce9",
+    "mtime": 1797689232.6821408,
+    "seen": 1797690983.880063,
+    "ast_hash": "05f9ee5818bd2a3f1b60243e72fffccb",
     "semantic_hash": ""
   },
   "scripts/dev.sh": {
-    "mtime": 1797686194.6281486,
-    "seen": 1797686345.4232996,
-    "ast_hash": "959ae524bf6011b00834e93d04553174",
+    "mtime": 1797689232.6818092,
+    "seen": 1797690983.8800642,
+    "ast_hash": "0048c4ed657454a2067e699a51b0e03e",
     "semantic_hash": ""
   },
   "CLAUDE.md": {
@@ -78,9 +72,9 @@
     "semantic_hash": ""
   },
   "docs/architecture.md": {
-    "mtime": 1797688956.7243245,
-    "seen": 1797688976.3100522,
-    "ast_hash": "75896f96a4a5f826ebf627c8447fd817",
+    "mtime": 1797690100.941993,
+    "seen": 1797690983.880084,
+    "ast_hash": "05c1debe747cfc7f0fbc59eeefde42fe",
     "semantic_hash": ""
   },
   "docs/plan/README.md": {
@@ -90,9 +84,9 @@
     "semantic_hash": ""
   },
   "docs/plan/design.md": {
-    "mtime": 1797688956.7252939,
-    "seen": 1797688976.3100557,
-    "ast_hash": "ec85b0d3bb24398d80fdc12481e89de2",
+    "mtime": 1797690933.500536,
+    "seen": 1797690983.8800876,
+    "ast_hash": "5f67f5543234833dea9c61f9a3779921",
     "semantic_hash": ""
   },
   "docs/plan/facts.md": {
@@ -495,6 +489,198 @@
     "mtime": 1797688403.53696,
     "seen": 1797688936.482554,
     "ast_hash": "a30370768096c662c373055dc67773d0",
+    "semantic_hash": ""
+  },
+  "internal/fakebroker/backend.go": {
+    "mtime": 1797689470.7114344,
+    "seen": 1797690983.879963,
+    "ast_hash": "4a42e9c2002c86a7c51f1830b959744b",
+    "semantic_hash": ""
+  },
+  "internal/fakebroker/backend_test.go": {
+    "mtime": 1797689596.6232262,
+    "seen": 1797690983.8799655,
+    "ast_hash": "a865bed900609daa691d8a093d0547d0",
+    "semantic_hash": ""
+  },
+  "internal/fakebroker/cert.go": {
+    "mtime": 1797689470.7134345,
+    "seen": 1797690983.8799667,
+    "ast_hash": "40b2eefa51097d7a5e359d8a1786de4f",
+    "semantic_hash": ""
+  },
+  "internal/fakebroker/followup_test.go": {
+    "mtime": 1797690879.8947663,
+    "seen": 1797690983.8799677,
+    "ast_hash": "9c3cd4c6ab9379c22a39291ab045ef42",
+    "semantic_hash": ""
+  },
+  "internal/fakebroker/helpers_test.go": {
+    "mtime": 1797690422.3983436,
+    "seen": 1797690983.8799715,
+    "ast_hash": "3a3235f67f1c0a950a0fb240800d9a80",
+    "semantic_hash": ""
+  },
+  "internal/fakebroker/node.go": {
+    "mtime": 1797690410.6021335,
+    "seen": 1797690983.8799727,
+    "ast_hash": "66536954cd3d2261ed6c73e88fab53c9",
+    "semantic_hash": ""
+  },
+  "internal/fakebroker/node_test.go": {
+    "mtime": 1797690422.3987353,
+    "seen": 1797690983.8799734,
+    "ast_hash": "3d40cab633e26ee206bf12f1a936cee2",
+    "semantic_hash": ""
+  },
+  "internal/fakebroker/paging_test.go": {
+    "mtime": 1797690422.3993418,
+    "seen": 1797690983.8799744,
+    "ast_hash": "91b8e0e57fff1fea24c702c34c5c8ea0",
+    "semantic_hash": ""
+  },
+  "internal/fakebroker/reply.go": {
+    "mtime": 1797690379.9614933,
+    "seen": 1797690983.879975,
+    "ast_hash": "10053c338afbd9af61117d5333c3ff26",
+    "semantic_hash": ""
+  },
+  "internal/fakebroker/script.go": {
+    "mtime": 1797690379.9610765,
+    "seen": 1797690983.8799763,
+    "ast_hash": "81a7338475382cc0e041927cec3fb37c",
+    "semantic_hash": ""
+  },
+  "internal/fakebroker/tls_test.go": {
+    "mtime": 1797690422.3990328,
+    "seen": 1797690983.879977,
+    "ast_hash": "7e0511b3c5bc31c082c49cfb6094f65a",
+    "semantic_hash": ""
+  },
+  "internal/proxy/errclass_unix.go": {
+    "mtime": 1797689935.7876656,
+    "seen": 1797690983.8800182,
+    "ast_hash": "6e55e3553b7db8a3fe3cac23a6d239d8",
+    "semantic_hash": ""
+  },
+  "internal/proxy/errclass_unix_test.go": {
+    "mtime": 1797690435.2628398,
+    "seen": 1797690983.8800192,
+    "ast_hash": "7ce48eae8d2d8e50ed793259ae5834f6",
+    "semantic_hash": ""
+  },
+  "internal/proxy/errclass_windows.go": {
+    "mtime": 1797689935.8096654,
+    "seen": 1797690983.88002,
+    "ast_hash": "aeb463c95d1e9f1ae06ae841070b09cd",
+    "semantic_hash": ""
+  },
+  "internal/proxy/errclass_windows_test.go": {
+    "mtime": 1797690435.3008397,
+    "seen": 1797690983.880021,
+    "ast_hash": "5e6c6beeb6495160038a4437b55fb001",
+    "semantic_hash": ""
+  },
+  "internal/proxy/helpers_test.go": {
+    "mtime": 1797690129.085346,
+    "seen": 1797690983.880022,
+    "ast_hash": "e9b1a2af11fe01780462be6203d3e794",
+    "semantic_hash": ""
+  },
+  "internal/proxy/registry.go": {
+    "mtime": 1797690000.9605577,
+    "seen": 1797690983.880023,
+    "ast_hash": "81c9c743a95fab6526b7bee6d58bcac3",
+    "semantic_hash": ""
+  },
+  "internal/proxy/registry_test.go": {
+    "mtime": 1797690366.5279534,
+    "seen": 1797690983.880024,
+    "ast_hash": "719dc039f35f7e9f9776281db00bd0b0",
+    "semantic_hash": ""
+  },
+  "internal/proxy/relay.go": {
+    "mtime": 1797689889.9107413,
+    "seen": 1797690983.880025,
+    "ast_hash": "c65d0036f06d1d3bd8688dccc9188ff7",
+    "semantic_hash": ""
+  },
+  "internal/proxy/relay_test.go": {
+    "mtime": 1797690523.151434,
+    "seen": 1797690983.880026,
+    "ast_hash": "16cb78cc4dbae407bc948cb4f85ba683",
+    "semantic_hash": ""
+  },
+  "internal/proxy/sockopt.go": {
+    "mtime": 1797689954.2557611,
+    "seen": 1797690983.8800268,
+    "ast_hash": "c1aaedcc8ed34c2cc4cca1535b786d80",
+    "semantic_hash": ""
+  },
+  "internal/proxy/sockopt_linux.go": {
+    "mtime": 1797689954.2552874,
+    "seen": 1797690983.880028,
+    "ast_hash": "dac398bb0d819e053fd0d48d93f74d93",
+    "semantic_hash": ""
+  },
+  "internal/proxy/sockopt_linux_test.go": {
+    "mtime": 1797690471.0121956,
+    "seen": 1797690983.8800287,
+    "ast_hash": "8071bc61f27a982984412f6dd4833fa6",
+    "semantic_hash": ""
+  },
+  "internal/proxy/sockopt_other.go": {
+    "mtime": 1797689954.2555559,
+    "seen": 1797690983.8800294,
+    "ast_hash": "48a6d614a7882cd7cfd1012b7c8fcf0a",
+    "semantic_hash": ""
+  },
+  "internal/proxy/sockopt_other_test.go": {
+    "mtime": 1797690435.22784,
+    "seen": 1797690983.8800304,
+    "ast_hash": "dccd7ed842f234d60d1d562390bade3d",
+    "semantic_hash": ""
+  },
+  "internal/proxy/sockopt_test.go": {
+    "mtime": 1797690435.1798398,
+    "seen": 1797690983.8800316,
+    "ast_hash": "7d2c243f054330cbc54272112a55b82a",
+    "semantic_hash": ""
+  },
+  "tools/fakebroker/config.go": {
+    "mtime": 1797689872.9727626,
+    "seen": 1797690983.8800654,
+    "ast_hash": "50d69dccaaa0d7eb41034ef2441a851b",
+    "semantic_hash": ""
+  },
+  "tools/fakebroker/control.go": {
+    "mtime": 1797690481.9911237,
+    "seen": 1797690983.8800669,
+    "ast_hash": "e004de991d3cea91e2bc6a153d2ef409",
+    "semantic_hash": ""
+  },
+  "tools/fakebroker/main.go": {
+    "mtime": 1797689699.4566054,
+    "seen": 1797690983.8800685,
+    "ast_hash": "a18e12ac1a8cb4c134c68c522e37a0f8",
+    "semantic_hash": ""
+  },
+  "tools/fakebroker/main_test.go": {
+    "mtime": 1797690516.5273643,
+    "seen": 1797690983.8800702,
+    "ast_hash": "4d24f9b30ae642bf494c76d35f9f2b93",
+    "semantic_hash": ""
+  },
+  "tools/fakebroker/stack.go": {
+    "mtime": 1797690538.2257738,
+    "seen": 1797690983.8800714,
+    "ast_hash": "2fe9be6a2aa65cb68f556774a2dacc1d",
+    "semantic_hash": ""
+  },
+  "tools/fakebroker/sync_test.go": {
+    "mtime": 1797689780.0139232,
+    "seen": 1797690983.8800733,
+    "ast_hash": "12c3e74ff1f56a7e20f9822e6e9379f6",
     "semantic_hash": ""
   }
 }
