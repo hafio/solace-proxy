@@ -23,6 +23,18 @@ func haSteady(t *testing.T) *fixture {
 	return f
 }
 
+// haSteadyFall is haSteady with a `fall` other than the default of 2, for the
+// sequences that the defaults do not reach: a node that stays ACTIVE through
+// two rounds without an A (scenarios.md R10, R13 rule 1).
+func haSteadyFall(t *testing.T, fall int) *fixture {
+	t.Helper()
+	set := haSettings()
+	set.Probes.Fall = fall
+	f := newFixture(t, set)
+	f.steady("a1=A a2=N")
+	return f
+}
+
 const steadyHA = "a1=ACTIVE a2=NOT_ACTIVE A=Resolved(a1) A.sb=a2 main=dial(a1) mgmt=dial(a2) warm=false"
 
 func TestSC1SteadyState(t *testing.T) {
@@ -40,7 +52,8 @@ func TestSC2ProxyStart(t *testing.T) {
 			// Before round 0 closes: the initial snapshot.
 			step{at: -1, clock: true, want: "main=refuse(starting) warm=true", decide: "main=refuse(starting)"},
 			step{at: 0, in: "a1=A a2=N", want: "a1=UNKNOWN a2=NOT_ACTIVE main=refuse(starting) warm=true"},
-			step{at: 3, lag: 2, want: "a1=ACTIVE a2=NOT_ACTIVE A=Resolved(a1) main=dial(a1) warm=true"},
+			// Warm-up is over with the second round: the proxy is ready.
+			step{at: 3, lag: 2, want: "a1=ACTIVE a2=NOT_ACTIVE A=Resolved(a1) main=dial(a1) warm=false"},
 			step{at: 6, lag: 2, want: "main=dial(a1) warm=false"},
 		)
 	})
@@ -48,21 +61,19 @@ func TestSC2ProxyStart(t *testing.T) {
 		f := ha(t)
 		f.run(
 			step{at: 0, in: "a1=pending a2=N", want: "main=refuse(starting)"},
-			step{at: 3, in: "a1=timeout", want: "main=refuse(starting)"},
 			// Nothing to hold: signal-lost after warm-up.
-			step{at: 6, in: "a1=pending", want: "a1=UNKNOWN A=Unresolved(signal-lost) main=refuse(signal-lost) warm=false"},
-			step{at: 9, in: "a1=timeout", want: "main=refuse(signal-lost)"},
+			step{at: 3, in: "a1=timeout", want: "a1=UNKNOWN A=Unresolved(signal-lost) main=refuse(signal-lost) warm=false"},
+			step{at: 6, want: "main=refuse(signal-lost)"},
 		)
 	})
 	t.Run("SEMP failing at start", func(t *testing.T) {
 		f := ha(t)
 		f.run(
 			step{at: 0, in: "a1=connect a2=connect", want: "main=refuse(starting)"},
-			step{at: 3},
-			step{at: 6, want: "a1=UNKNOWN a2=UNKNOWN A=Unresolved(signal-lost) main=refuse(signal-lost)"},
+			step{at: 3, want: "a1=UNKNOWN a2=UNKNOWN A=Unresolved(signal-lost) main=refuse(signal-lost) warm=false"},
 			// SEMP answers: then TM1.
-			step{at: 9, in: "a1=A a2=N", want: "a1=UNKNOWN main=refuse(signal-lost)"},
-			step{at: 12, want: "a1=ACTIVE main=dial(a1)"},
+			step{at: 6, in: "a1=A a2=N", want: "a1=UNKNOWN main=refuse(signal-lost)"},
+			step{at: 9, want: "a1=ACTIVE main=dial(a1)"},
 		)
 	})
 }
@@ -102,16 +113,16 @@ func TestSC3ConfigReload(t *testing.T) {
 	t.Run("hold", func(t *testing.T) {
 		f := haSteady(t)
 		f.run(
-			step{at: 3, in: "a1=connect"}, step{at: 6},
-			step{at: 9, want: "A=Held(a1,24) main=held(a1,24)"},
+			step{at: 3, in: "a1=connect"},
+			step{at: 6, want: "A=Held(a1,21) main=held(a1,21)"},
 			// A running hold of R14 ends at start + the new value.
-			step{at: 10, reload: func(s *Settings) { s.Resolution.Hold = 30 * sec }, want: "A=Held(a1,39) main=held(a1,39)"},
-			step{at: 12, want: "A=Held(a1,39)"},
-			step{at: 13, reload: func(s *Settings) { s.Resolution.Hold = 4 * sec },
+			step{at: 7, reload: func(s *Settings) { s.Resolution.Hold = 30 * sec }, want: "A=Held(a1,36) main=held(a1,36)"},
+			step{at: 9, want: "A=Held(a1,36)"},
+			step{at: 10, reload: func(s *Settings) { s.Resolution.Hold = 4 * sec },
 				want: "A=Unresolved(signal-lost) main=refuse(signal-lost)"},
 			// A hold that has ended is not revived by a longer hold.
-			step{at: 14, reload: func(s *Settings) { s.Resolution.Hold = 60 * sec }, want: "A=Unresolved(signal-lost)"},
-			step{at: 15, want: "A=Unresolved(signal-lost) main=refuse(signal-lost)"},
+			step{at: 11, reload: func(s *Settings) { s.Resolution.Hold = 60 * sec }, want: "A=Unresolved(signal-lost)"},
+			step{at: 12, want: "A=Unresolved(signal-lost) main=refuse(signal-lost)"},
 		)
 	})
 	t.Run("a VPN added", func(t *testing.T) {
@@ -145,9 +156,10 @@ func TestSC3ConfigReload(t *testing.T) {
 	t.Run("warm-up is not re-entered", func(t *testing.T) {
 		f := ha(t)
 		f.run(
-			step{at: 0, in: "a1=A a2=N"}, step{at: 3}, step{at: 6, want: "warm=false"},
-			step{at: 7, reload: func(s *Settings) { s.Probes.Fall = 5 }, want: "warm=false main=dial(a1)"},
-			step{at: 9, want: "warm=false"},
+			step{at: 0, in: "a1=A a2=N", want: "warm=true"}, step{at: 3, want: "warm=false"},
+			// Five rounds of warm-up if it were entered again.
+			step{at: 4, reload: func(s *Settings) { s.Probes.Fall = 5 }, want: "warm=false main=dial(a1)"},
+			step{at: 6, want: "warm=false"},
 		)
 	})
 }
@@ -156,8 +168,10 @@ func TestSC4ControlledFailover(t *testing.T) {
 	t.Run("T = 4 s", func(t *testing.T) {
 		f := haSteady(t)
 		f.run(
+			// The fall tolerance: a1 reads N and is the target for one round.
 			step{at: 3, in: "a1=N a2=N", want: "a1=ACTIVE* a2=NOT_ACTIVE A=Resolved(a1) main=dial(a1)"},
-			step{at: 6, in: "a2=A", want: "a1=ACTIVE* a2=NOT_ACTIVE A=Resolved(a1) main=dial(a1)"},
+			// a2 is not confirmed when a1 leaves ACTIVE: none-active, no hold.
+			step{at: 6, in: "a2=A", want: "a1=NOT_ACTIVE a2=NOT_ACTIVE A=Unresolved(none-active) main=refuse(none-active)"},
 			step{at: 9, want: "a1=NOT_ACTIVE a2=ACTIVE A=Resolved(a2) A.sb=a1 main=dial(a2)",
 				logs: []string{"INFO " + MsgVerdict, "INFO " + MsgSiteResult, "INFO " + MsgRouteTarget}},
 		)
@@ -165,13 +179,17 @@ func TestSC4ControlledFailover(t *testing.T) {
 			t.Errorf("a target that reads N was held %d times", n)
 		}
 	})
-	t.Run("a2 not confirmed when a1 leaves ACTIVE", func(t *testing.T) {
+	t.Run("a takeover before the first round after the release", func(t *testing.T) {
+		// a2 is confirmed in the round in which a1 leaves ACTIVE: nothing
+		// is refused.
 		f := haSteady(t)
 		f.run(
-			step{at: 3, in: "a1=N"}, step{at: 6},
-			step{at: 9, in: "a2=A", want: "a1=NOT_ACTIVE a2=NOT_ACTIVE A=Unresolved(none-active) main=refuse(none-active)"},
-			step{at: 12, want: "a2=ACTIVE A=Resolved(a2) main=dial(a2)"},
+			step{at: 3, in: "a1=N a2=A", want: "a1=ACTIVE* a2=NOT_ACTIVE A=Resolved(a1) main=dial(a1)"},
+			step{at: 6, want: "a1=NOT_ACTIVE a2=ACTIVE A=Resolved(a2) A.sb=a1 main=dial(a2)"},
 		)
+		if n := f.countLogs("INFO " + MsgSiteResult + "|result=Unresolved"); n != 0 {
+			t.Errorf("the site was refused %d times", n)
+		}
 	})
 }
 
@@ -180,7 +198,7 @@ func TestSC5ActivityGivenBack(t *testing.T) {
 	f.steady("a1=N a2=A")
 	f.run(
 		step{at: 3, in: "a2=N", want: "a2=ACTIVE* a1=NOT_ACTIVE A=Resolved(a2) main=dial(a2)"},
-		step{at: 6, in: "a1=A", want: "a2=ACTIVE* a1=NOT_ACTIVE A=Resolved(a2) main=dial(a2)"},
+		step{at: 6, in: "a1=A", want: "a2=NOT_ACTIVE a1=NOT_ACTIVE A=Unresolved(none-active) main=refuse(none-active)"},
 		step{at: 9, want: "a2=NOT_ACTIVE a1=ACTIVE A=Resolved(a1) main=dial(a1)"},
 	)
 }
@@ -189,29 +207,30 @@ func TestSC6ActiveNodeCrashes(t *testing.T) {
 	t.Run("K = 30 s", func(t *testing.T) {
 		f := haSteady(t)
 		f.run(
+			// The requests to the dead host run to the 3 s timeout: pending
+			// at 3, which keeps a1's latest A, then the timeout of the request
+			// before in every round. a1 is never a suspect.
 			step{at: 3, in: "a1=pending", lag: 2, want: "a1=ACTIVE a2=NOT_ACTIVE A=Resolved(a1) main=dial(a1)"},
-			step{at: 6, in: "a1=timeout", lag: 2, want: "a1=ACTIVE* A=Resolved(a1) main=dial(a1)"},
-			step{at: 9, in: "a1=pending", lag: 2, want: "a1=UNKNOWN A=Held(a1,24) main=held(a1,24)",
+			step{at: 6, in: "a1=timeout", lag: 2, want: "a1=UNKNOWN A=Held(a1,21) main=held(a1,21)",
 				logs: []string{"INFO " + MsgHoldStart}},
-			step{at: 12, in: "a1=timeout", want: "A=Held(a1,24)"},
-			step{at: 15, in: "a1=pending"}, step{at: 18, in: "a1=timeout"},
-			step{at: 21, in: "a1=pending", want: "A=Held(a1,24) main=held(a1,24)", decide: "main=held(a1,24)"},
-			// From the deadline itself, before the round at 24 is published.
-			step{at: 24, clock: true, decide: "main=refuse(signal-lost)"},
-			step{at: 24, in: "a1=timeout", lag: 2, want: "A=Unresolved(signal-lost) main=refuse(signal-lost)",
+			step{at: 9, want: "A=Held(a1,21)"}, step{at: 12}, step{at: 15},
+			step{at: 18, want: "A=Held(a1,21) main=held(a1,21)", decide: "main=held(a1,21)"},
+			// From the deadline itself, before the round at 21 is published.
+			step{at: 21, clock: true, decide: "main=refuse(signal-lost)"},
+			step{at: 21, lag: 2, want: "A=Unresolved(signal-lost) main=refuse(signal-lost)",
 				logs: []string{"INFO " + MsgHoldEnd}},
-			step{at: 27, in: "a1=pending"}, step{at: 30, in: "a1=timeout"},
+			step{at: 24}, step{at: 27}, step{at: 30},
 			// K + 3 and K + 6.
-			step{at: 33, in: "a1=pending a2=A", want: "a2=NOT_ACTIVE main=refuse(signal-lost)"},
-			step{at: 36, in: "a1=timeout", want: "a2=ACTIVE A=Resolved(a2) main=dial(a2)"},
+			step{at: 33, in: "a2=A", want: "a2=NOT_ACTIVE main=refuse(signal-lost)"},
+			step{at: 36, want: "a2=ACTIVE A=Resolved(a2) main=dial(a2)"},
 		)
 	})
 	t.Run("a2 confirmed before the hold ends", func(t *testing.T) {
 		f := haSteady(t)
 		f.run(
-			step{at: 3, in: "a1=pending"}, step{at: 6, in: "a1=timeout"},
-			step{at: 9, in: "a1=pending a2=A", want: "A=Held(a1,24) main=held(a1,24)"},
-			step{at: 12, in: "a1=timeout", want: "A=Resolved(a2) main=dial(a2)"},
+			step{at: 3, in: "a1=pending"},
+			step{at: 6, in: "a1=timeout a2=A", want: "A=Held(a1,21) main=held(a1,21)"},
+			step{at: 9, want: "A=Resolved(a2) main=dial(a2)"},
 		)
 		if n := f.countLogs("INFO " + MsgSiteResult + "|reason=signal-lost"); n != 0 {
 			t.Errorf("the signal-lost row occurred %d times", n)
@@ -222,8 +241,7 @@ func TestSC6ActiveNodeCrashes(t *testing.T) {
 		f.run(
 			// connect refused at once: a suspect from 3, same verdict times.
 			step{at: 3, in: "a1=connect", want: "a1=ACTIVE* A=Resolved(a1)"},
-			step{at: 6, want: "a1=ACTIVE*"},
-			step{at: 9, want: "a1=UNKNOWN A=Held(a1,24)"},
+			step{at: 6, want: "a1=UNKNOWN A=Held(a1,21)"},
 		)
 	})
 }
@@ -232,12 +250,11 @@ func TestSC7ActiveNodeHangs(t *testing.T) {
 	f := haSteady(t)
 	f.run(
 		step{at: 3, in: "a1=pending", want: "a1=ACTIVE"},
-		step{at: 6, in: "a1=timeout", want: "a1=ACTIVE*"},
-		step{at: 9, in: "a1=pending", want: "a1=UNKNOWN A=Held(a1,24) main=held(a1,24)"},
-		step{at: 21, in: "a1=timeout", want: "main=held(a1,24)"},
+		step{at: 6, in: "a1=timeout", want: "a1=UNKNOWN A=Held(a1,21) main=held(a1,21)"},
+		step{at: 18, want: "main=held(a1,21)"},
 		// No takeover: signal-lost until the operator acts.
-		step{at: 24, in: "a1=pending", want: "main=refuse(signal-lost)"},
-		step{at: 27, in: "a1=timeout", want: "main=refuse(signal-lost)"},
+		step{at: 21, want: "main=refuse(signal-lost)"},
+		step{at: 24, want: "main=refuse(signal-lost)"},
 	)
 }
 
@@ -256,8 +273,7 @@ func TestSC9StandbyNodeDown(t *testing.T) {
 	f := haSteady(t)
 	f.run(
 		step{at: 3, in: "a2=pending", want: "a2=NOT_ACTIVE main=dial(a1) mgmt=dial(a2)"},
-		step{at: 6, in: "a2=timeout", want: "a2=NOT_ACTIVE mgmt=dial(a2)"},
-		step{at: 9, in: "a2=pending", want: "a2=UNKNOWN A=Resolved(a1) A.sb=- main=dial(a1) mgmt=refuse(standby-unavailable)",
+		step{at: 6, in: "a2=timeout", want: "a2=UNKNOWN A=Resolved(a1) A.sb=- main=dial(a1) mgmt=refuse(standby-unavailable)",
 			logs: []string{"INFO " + MsgVerdict}},
 	)
 }
@@ -265,10 +281,10 @@ func TestSC9StandbyNodeDown(t *testing.T) {
 func TestSC10FailedNodeReturnsAsStandby(t *testing.T) {
 	f := haSteady(t)
 	f.run(
-		step{at: 3, in: "a1=connect a2=A"}, step{at: 6},
-		step{at: 9, want: "a1=UNKNOWN a2=ACTIVE A=Resolved(a2) A.sb=- mgmt=refuse(standby-unavailable)"},
+		step{at: 3, in: "a1=connect a2=A"},
+		step{at: 6, want: "a1=UNKNOWN a2=ACTIVE A=Resolved(a2) A.sb=- mgmt=refuse(standby-unavailable)"},
 		// a1 boots and answers N: NOT_ACTIVE at its first answer.
-		step{at: 12, in: "a1=N", want: "a1=NOT_ACTIVE A=Resolved(a2) A.sb=a1 main=dial(a2) mgmt=dial(a1)",
+		step{at: 9, in: "a1=N", want: "a1=NOT_ACTIVE A=Resolved(a2) A.sb=a1 main=dial(a2) mgmt=dial(a1)",
 			nologs: []string{"INFO " + MsgRouteTarget + "|listener=main"}},
 	)
 }
@@ -277,13 +293,12 @@ func TestSC11BothNodesDown(t *testing.T) {
 	f := haSteady(t)
 	f.run(
 		step{at: 3, in: "a1=pending a2=pending", want: "a1=ACTIVE a2=NOT_ACTIVE A=Resolved(a1) main=dial(a1)"},
-		step{at: 6, in: "a1=timeout a2=timeout", want: "a1=ACTIVE* a2=NOT_ACTIVE A=Resolved(a1) main=dial(a1)"},
-		step{at: 9, in: "a1=pending a2=pending", want: "a1=UNKNOWN a2=UNKNOWN A=Held(a1,24) main=held(a1,24)"},
-		step{at: 21, in: "a1=timeout a2=timeout", want: "A=Held(a1,24)"},
-		step{at: 24, in: "a1=pending a2=pending", want: "A=Unresolved(signal-lost) main=refuse(signal-lost)"},
+		step{at: 6, in: "a1=timeout a2=timeout", want: "a1=UNKNOWN a2=UNKNOWN A=Held(a1,21) main=held(a1,21)"},
+		step{at: 18, want: "A=Held(a1,21)"},
+		step{at: 21, want: "A=Unresolved(signal-lost) main=refuse(signal-lost)"},
 		// A node that returns active is confirmed after two A samples.
-		step{at: 27, in: "a1=A", want: "a1=UNKNOWN main=refuse(signal-lost)"},
-		step{at: 30, want: "a1=ACTIVE main=dial(a1)"},
+		step{at: 24, in: "a1=A", want: "a1=UNKNOWN main=refuse(signal-lost)"},
+		step{at: 27, want: "a1=ACTIVE main=dial(a1)"},
 	)
 }
 
@@ -329,15 +344,14 @@ func TestSC12BothNodesReportActive(t *testing.T) {
 	t.Run("two slow nodes out of step", func(t *testing.T) {
 		f := haSteady(t)
 		f.run(
-			step{at: 3, in: "a1=A a2=pending", want: "A=Resolved(a1)"},
-			step{at: 6, in: "a1=pending a2=A", want: "a2=NOT_ACTIVE A=Resolved(a1)"},
-			step{at: 9, in: "a1=A a2=pending", want: "A=Resolved(a1)"},
-			// a2 confirmed while a1 is pending: inconclusive, and a2's fresh A
-			// resolves it (H40).
-			step{at: 12, in: "a1=pending a2=A", want: "a1=ACTIVE a2=ACTIVE A=Resolved(a2) A.ep=-"},
-			// a1 answered A at 9 and 15, around a2's A at 12: fresh answers.
-			// The held target is a2, the node resolved at 12.
-			step{at: 15, in: "a1=A a2=pending", want: "A=Held(a2,30,ha-conflict) A.ep=15-30:a2",
+			step{at: 3, in: "a2=A", want: "a2=NOT_ACTIVE A=Resolved(a1)"},
+			// a2 confirmed in a1's first slow round: inconclusive, and a2's
+			// fresh A resolves it (H40).
+			step{at: 6, in: "a1=pending", want: "a1=ACTIVE a2=ACTIVE A=Resolved(a2) A.ep=-"},
+			// The round at 9 is a2's own first slow round. a1 answered A at 3
+			// and 9, around a2's A at 6: fresh answers. The held target is a2,
+			// the node resolved at 6: no flip back to a1.
+			step{at: 9, in: "a1=A a2=pending", want: "A=Held(a2,24,ha-conflict) A.ep=9-24:a2 main=held(a2,24,ha-conflict)",
 				logs: []string{"ERROR " + MsgConflict + "|held=a2"}},
 		)
 	})
@@ -347,9 +361,10 @@ func TestSC12BothNodesReportActive(t *testing.T) {
 			step{at: 3, in: "a1=A a2=A"},
 			// a2's fresh A is resolved while a1's answer is running (H40).
 			step{at: 6, in: "a1=pending", want: "A=Resolved(a2) main=dial(a2)"},
-			// No conflict is declared: rule 2 keeps the other node.
-			step{at: 9, in: "a1=timeout", want: "a1=ACTIVE* A=Resolved(a2) A.ep=- main=dial(a2)",
-				nologs: []string{"INFO " + MsgRouteTarget + "|listener=main"}},
+			// No conflict is declared: rule 2 keeps the other node. a1 leaves
+			// ACTIVE on its second miss, with no hold: it is not the target.
+			step{at: 9, in: "a1=timeout", want: "a1=UNKNOWN A=Resolved(a2) A.ep=- main=dial(a2)",
+				nologs: []string{"INFO " + MsgRouteTarget + "|listener=main", "INFO " + MsgHoldStart}},
 		)
 		if n := f.countLogs("ERROR"); n != 0 {
 			t.Errorf("%d ERROR lines, want none", n)
@@ -361,9 +376,9 @@ func TestSC13NeitherNodeReportsActive(t *testing.T) {
 	t.Run("ha", func(t *testing.T) {
 		f := haSteady(t)
 		f.run(
+			// The target for one round as a suspect (R13 rule 3), never held.
 			step{at: 3, in: "a1=N", want: "a1=ACTIVE* A=Resolved(a1) main=dial(a1)"},
-			step{at: 6, want: "a1=ACTIVE* main=dial(a1)"},
-			step{at: 9, want: "a1=NOT_ACTIVE A=Unresolved(none-active) main=refuse(none-active)"},
+			step{at: 6, want: "a1=NOT_ACTIVE A=Unresolved(none-active) main=refuse(none-active)"},
 		)
 		if n := f.countLogs("INFO " + MsgHoldStart); n != 0 {
 			t.Errorf("a target that reads N was held")
@@ -375,11 +390,16 @@ func TestSC13NeitherNodeReportsActive(t *testing.T) {
 		f.run(
 			// The suspect is dialled while its own VPN reads Up ...
 			step{at: 3, in: "a1=N/Up,Standby", want: "a1=ACTIVE* @orders=A/B orders=dial(a1)"},
-			// ... and gives vpn-not-up once it does not.
-			step{at: 6, in: "a1=N/Down,Down", want: "@orders=refuse(vpn-not-up) orders=refuse(vpn-not-up)"},
 			// When it leaves, its readings end and the VPN result takes the
 			// site's reason (R21 rule 3).
-			step{at: 9, want: "A=Unresolved(none-active) @orders.val=none/Standby @orders=refuse(none-active) orders=refuse(none-active)"},
+			step{at: 6, want: "A=Unresolved(none-active) @orders.val=none/Standby @orders=refuse(none-active) orders=refuse(none-active)"},
+		)
+		g := newFixture(t, dr22Settings())
+		g.steady(steadyDR22)
+		g.run(
+			// ... and gives vpn-not-up once it does not.
+			step{at: 3, in: "a1=N/Down,Down", want: "a1=ACTIVE* @orders=refuse(vpn-not-up) orders=refuse(vpn-not-up)"},
+			step{at: 6, want: "A=Unresolved(none-active) @orders=refuse(none-active) orders=refuse(none-active)"},
 		)
 	})
 }
@@ -392,19 +412,20 @@ func TestSC14MonitorNodeConfigured(t *testing.T) {
 		f.run(
 			step{at: 0, in: "a1=A m=X", want: "m=EXCLUDED",
 				logs: []string{"ERROR " + MsgExcluded + "|node=m|role=Monitor"}},
-			step{at: 3, want: "a1=ACTIVE m=EXCLUDED A=Resolved(a1) A.sb=- main=dial(a1) mgmt=refuse(starting)",
+			step{at: 3, want: "a1=ACTIVE m=EXCLUDED A=Resolved(a1) A.sb=- main=dial(a1) mgmt=refuse(standby-unavailable)",
 				nologs: []string{"ERROR"}},
-			step{at: 6, want: "mgmt=refuse(standby-unavailable)"},
-			// a1 fails over to the unconfigured backup.
-			step{at: 9, in: "a1=N", want: "a1=ACTIVE*"}, step{at: 12},
-			step{at: 15, want: "a1=NOT_ACTIVE m=EXCLUDED A=Unresolved(none-active) main=refuse(none-active)"},
+			// a1 fails over to the unconfigured backup: NOT_ACTIVE after two
+			// rounds.
+			step{at: 6, in: "a1=N", want: "a1=ACTIVE* A=Resolved(a1)"},
+			step{at: 9, want: "a1=NOT_ACTIVE m=EXCLUDED A=Unresolved(none-active) main=refuse(none-active)"},
 		)
 	})
 	t.Run("SEMP never answers on m", func(t *testing.T) {
 		f := newFixture(t, set)
 		f.run(
-			step{at: 0, in: "a1=A m=connect"}, step{at: 3}, step{at: 6},
-			step{at: 9, want: "m=UNKNOWN A=Resolved(a1) A.sb=- main=dial(a1) mgmt=refuse(standby-unavailable)"},
+			step{at: 0, in: "a1=A m=connect"},
+			step{at: 3, want: "m=UNKNOWN A=Resolved(a1) A.sb=- main=dial(a1) mgmt=refuse(standby-unavailable)"},
+			step{at: 6, want: "m=UNKNOWN A=Resolved(a1) A.sb=- main=dial(a1) mgmt=refuse(standby-unavailable)"},
 		)
 	})
 }
@@ -414,12 +435,11 @@ func TestSC15SempDownOnActiveNode(t *testing.T) {
 		f := haSteady(t)
 		f.run(
 			step{at: 3, in: "a1=connect", want: "a1=ACTIVE* A=Resolved(a1) main=dial(a1)"},
-			step{at: 6, want: "a1=ACTIVE* main=dial(a1)"},
-			step{at: 9, want: "a1=UNKNOWN A=Held(a1,24) main=held(a1,24)"},
-			step{at: 21, want: "main=held(a1,24)"},
-			step{at: 24, clock: true, decide: "main=refuse(signal-lost)"},
-			step{at: 24, want: "A=Unresolved(signal-lost) main=refuse(signal-lost)"},
-			step{at: 27}, step{at: 30, want: "main=refuse(signal-lost)"},
+			step{at: 6, want: "a1=UNKNOWN A=Held(a1,21) main=held(a1,21)"},
+			step{at: 18, want: "main=held(a1,21)"},
+			step{at: 21, clock: true, decide: "main=refuse(signal-lost)"},
+			step{at: 21, want: "A=Unresolved(signal-lost) main=refuse(signal-lost)"},
+			step{at: 24}, step{at: 27}, step{at: 30, want: "main=refuse(signal-lost)"},
 			// SEMP back at E = 30: ACTIVE at E + 6.
 			step{at: 33, in: "a1=A", want: "a1=UNKNOWN main=refuse(signal-lost)"},
 			step{at: 36, want: "a1=ACTIVE A=Resolved(a1) main=dial(a1)"},
@@ -428,30 +448,42 @@ func TestSC15SempDownOnActiveNode(t *testing.T) {
 	t.Run("timeouts", func(t *testing.T) {
 		f := haSteady(t)
 		f.run(
-			// A port that drops packets: pending at 3, a suspect from 6.
-			step{at: 3, in: "a1=pending", want: "a1=ACTIVE"},
-			step{at: 6, in: "a1=timeout", want: "a1=ACTIVE*"},
-			step{at: 9, in: "a1=pending", want: "a1=UNKNOWN A=Held(a1,24)"},
+			// A port that drops packets: pending at 3, which keeps a1's latest
+			// A (not a suspect); the timeout counted at 6 is the second miss.
+			step{at: 3, in: "a1=pending", want: "a1=ACTIVE A=Resolved(a1)"},
+			step{at: 6, in: "a1=timeout", want: "a1=UNKNOWN A=Held(a1,21)"},
 		)
+	})
+	t.Run("SEMP back at 14", func(t *testing.T) {
+		f := haSteady(t)
+		f.run(
+			step{at: 3, in: "a1=connect"}, step{at: 6}, step{at: 9}, step{at: 12},
+			step{at: 15, in: "a1=A", want: "a1=UNKNOWN A=Held(a1,21) main=held(a1,21)"},
+			// The second A falls in the round at 18 and ends the hold: no
+			// refusal is seen.
+			step{at: 18, want: "a1=ACTIVE A=Resolved(a1) main=dial(a1)", decide: "main=dial(a1)"},
+		)
+		if n := f.countLogs("INFO " + MsgSiteResult + "|result=Unresolved"); n != 0 {
+			t.Errorf("the site was refused %d times", n)
+		}
 	})
 	t.Run("SEMP back at 17", func(t *testing.T) {
 		f := haSteady(t)
 		f.run(
 			step{at: 3, in: "a1=connect"}, step{at: 6}, step{at: 9}, step{at: 12}, step{at: 15},
-			step{at: 18, in: "a1=A", want: "a1=UNKNOWN A=Held(a1,24) main=held(a1,24)"},
-			// The second A falls in the round at 21 and ends the hold: no
-			// refusal is seen.
-			step{at: 21, want: "a1=ACTIVE A=Resolved(a1) main=dial(a1)", decide: "main=dial(a1)"},
+			step{at: 18, in: "a1=A", want: "A=Held(a1,21)"},
+			// Refused from the deadline until the round at 21 is published.
+			step{at: 21, clock: true, decide: "main=refuse(signal-lost)"},
+			step{at: 21, lag: 2, want: "A=Resolved(a1) main=dial(a1)", decide: "main=dial(a1)"},
 		)
 	})
 	t.Run("SEMP back at 20", func(t *testing.T) {
 		f := haSteady(t)
 		f.run(
 			step{at: 3, in: "a1=connect"}, step{at: 6}, step{at: 9}, step{at: 12}, step{at: 15}, step{at: 18},
-			step{at: 21, in: "a1=A", want: "A=Held(a1,24)"},
-			// Refused from the deadline until the round at 24 is published.
-			step{at: 24, clock: true, decide: "main=refuse(signal-lost)"},
-			step{at: 24, lag: 2, want: "A=Resolved(a1) main=dial(a1)", decide: "main=dial(a1)"},
+			// Refused from 21 until the round at 24 is published.
+			step{at: 21, in: "a1=A", want: "a1=UNKNOWN A=Unresolved(signal-lost) main=refuse(signal-lost)"},
+			step{at: 24, lag: 2, want: "a1=ACTIVE A=Resolved(a1) main=dial(a1)", decide: "main=dial(a1)"},
 		)
 	})
 }
@@ -460,9 +492,8 @@ func TestSC16SempDownOnBothNodes(t *testing.T) {
 	f := haSteady(t)
 	f.run(
 		step{at: 3, in: "a1=auth a2=tls", logs: []string{"ERROR " + MsgOutage + "|a/a1=auth|a/a2=tls"}},
-		step{at: 6, nologs: []string{"ERROR"}},
-		step{at: 9, want: "a1=UNKNOWN a2=UNKNOWN A=Held(a1,24) main=held(a1,24)"},
-		step{at: 24, want: "A=Unresolved(signal-lost) main=refuse(signal-lost)"},
+		step{at: 6, want: "a1=UNKNOWN a2=UNKNOWN A=Held(a1,21) main=held(a1,21)", nologs: []string{"ERROR"}},
+		step{at: 21, want: "A=Unresolved(signal-lost) main=refuse(signal-lost)"},
 	)
 	if got := f.gauge(model.GaugeSempOutage); got != 1 {
 		t.Errorf("semp_outage = %v, want 1", got)
@@ -471,8 +502,8 @@ func TestSC16SempDownOnBothNodes(t *testing.T) {
 		t.Errorf("the snapshot does not show the outage")
 	}
 	f.run(
-		step{at: 27, in: "a1=A a2=N", want: "main=refuse(signal-lost)", logs: []string{"INFO " + MsgOutageEnd}},
-		step{at: 30, want: "a1=ACTIVE A=Resolved(a1) main=dial(a1)"},
+		step{at: 24, in: "a1=A a2=N", want: "main=refuse(signal-lost)", logs: []string{"INFO " + MsgOutageEnd}},
+		step{at: 27, want: "a1=ACTIVE A=Resolved(a1) main=dial(a1)"},
 	)
 	if got := f.gauge(model.GaugeSempOutage); got != 0 {
 		t.Errorf("semp_outage = %v, want 0", got)
@@ -483,19 +514,19 @@ func TestSC17FailoverWhileSempDownOnBoth(t *testing.T) {
 	t.Run("SEMP returns before the hold ends", func(t *testing.T) {
 		f := haSteady(t)
 		f.run(
-			step{at: 3, in: "a1=connect a2=connect"}, step{at: 6},
-			step{at: 9, want: "A=Held(a1,24) main=held(a1,24)"}, step{at: 12},
+			step{at: 3, in: "a1=connect a2=connect"},
+			step{at: 6, want: "A=Held(a1,21) main=held(a1,21)"}, step{at: 9},
 			// The held a1 reads N: the hold ends at once; a2 has one A.
-			step{at: 15, in: "a1=N a2=A", want: "a1=NOT_ACTIVE a2=UNKNOWN A=Unresolved(signal-lost) main=refuse(signal-lost)"},
-			step{at: 18, want: "a2=ACTIVE A=Resolved(a2) main=dial(a2)"},
+			step{at: 12, in: "a1=N a2=A", want: "a1=NOT_ACTIVE a2=UNKNOWN A=Unresolved(signal-lost) main=refuse(signal-lost)"},
+			step{at: 15, want: "a2=ACTIVE A=Resolved(a2) main=dial(a2)"},
 		)
 	})
 	t.Run("SEMP returns after the hold", func(t *testing.T) {
 		f := haSteady(t)
 		f.run(
-			step{at: 3, in: "a1=connect a2=connect"}, step{at: 6}, step{at: 9}, step{at: 24, want: "main=refuse(signal-lost)"},
-			step{at: 30, in: "a1=N a2=A", want: "main=refuse(signal-lost)"},
-			step{at: 33, want: "A=Resolved(a2) main=dial(a2)"},
+			step{at: 3, in: "a1=connect a2=connect"}, step{at: 6}, step{at: 21, want: "main=refuse(signal-lost)"},
+			step{at: 27, in: "a1=N a2=A", want: "main=refuse(signal-lost)"},
+			step{at: 30, want: "A=Resolved(a2) main=dial(a2)"},
 		)
 	})
 }
@@ -503,14 +534,14 @@ func TestSC17FailoverWhileSempDownOnBoth(t *testing.T) {
 func TestSC18CrashWhileSempDownOnBoth(t *testing.T) {
 	f := haSteady(t)
 	f.run(
-		step{at: 3, in: "a1=connect a2=connect"}, step{at: 6},
+		step{at: 3, in: "a1=connect a2=connect"},
 		// The crash at C changes no sample: a1 was already U.
-		step{at: 9, in: "a1=pending", want: "a1=UNKNOWN A=Held(a1,24)"},
-		step{at: 12, in: "a1=timeout"}, step{at: 21, in: "a1=timeout", want: "main=held(a1,24)"},
-		step{at: 24, in: "a1=pending", want: "main=refuse(signal-lost)"},
+		step{at: 6, in: "a1=pending", want: "a1=UNKNOWN A=Held(a1,21)"},
+		step{at: 9, in: "a1=timeout"}, step{at: 18, want: "main=held(a1,21)"},
+		step{at: 21, want: "main=refuse(signal-lost)"},
 		// SEMP returns at E = 30: the survivor is confirmed at E + 6.
-		step{at: 33, in: "a1=timeout a2=A", want: "a2=UNKNOWN main=refuse(signal-lost)"},
-		step{at: 36, in: "a1=pending", want: "a2=ACTIVE A=Resolved(a2) main=dial(a2)"},
+		step{at: 33, in: "a2=A", want: "a2=UNKNOWN main=refuse(signal-lost)"},
+		step{at: 36, want: "a2=ACTIVE A=Resolved(a2) main=dial(a2)"},
 	)
 }
 
@@ -518,17 +549,17 @@ func TestSC19FailoverWhileSempDownOnActive(t *testing.T) {
 	t.Run("the takeover replaces the held a1", func(t *testing.T) {
 		f := haSteady(t)
 		f.run(
-			step{at: 3, in: "a1=connect"}, step{at: 6}, step{at: 9, want: "A=Held(a1,24)"},
-			step{at: 12, in: "a2=A", want: "A=Held(a1,24)"},
-			step{at: 15, want: "a2=ACTIVE A=Resolved(a2) main=dial(a2)"},
+			step{at: 3, in: "a1=connect"}, step{at: 6, want: "A=Held(a1,21)"},
+			step{at: 9, in: "a2=A", want: "A=Held(a1,21)"},
+			step{at: 12, want: "a2=ACTIVE A=Resolved(a2) main=dial(a2)"},
 		)
 	})
 	t.Run("the takeover ends the refusal", func(t *testing.T) {
 		f := haSteady(t)
 		f.run(
-			step{at: 3, in: "a1=connect"}, step{at: 6}, step{at: 9}, step{at: 24, want: "main=refuse(signal-lost)"},
-			step{at: 30, in: "a2=A", want: "main=refuse(signal-lost)"},
-			step{at: 33, want: "A=Resolved(a2) main=dial(a2)"},
+			step{at: 3, in: "a1=connect"}, step{at: 6}, step{at: 21, want: "main=refuse(signal-lost)"},
+			step{at: 27, in: "a2=A", want: "main=refuse(signal-lost)"},
+			step{at: 30, want: "A=Resolved(a2) main=dial(a2)"},
 		)
 	})
 }
@@ -544,19 +575,19 @@ func TestSC20FailoverWhileSempDownOnStandby(t *testing.T) {
 		f := steady(t)
 		f.run(
 			// a1 reads N: dialled as a suspect, not held.
-			step{at: 3, in: "a1=N", want: "a1=ACTIVE* main=dial(a1)"}, step{at: 6},
-			step{at: 9, want: "a1=NOT_ACTIVE a2=UNKNOWN A=Unresolved(signal-lost) main=refuse(signal-lost)"},
+			step{at: 3, in: "a1=N", want: "a1=ACTIVE* main=dial(a1)"},
+			step{at: 6, want: "a1=NOT_ACTIVE a2=UNKNOWN A=Unresolved(signal-lost) main=refuse(signal-lost)"},
 			// a2's SEMP returns: confirmed 3 to 6 s later.
-			step{at: 12, in: "a2=A", want: "main=refuse(signal-lost)"},
-			step{at: 15, want: "A=Resolved(a2) main=dial(a2)"},
+			step{at: 9, in: "a2=A", want: "main=refuse(signal-lost)"},
+			step{at: 12, want: "A=Resolved(a2) main=dial(a2)"},
 		)
 	})
 	t.Run("a1 crashes", func(t *testing.T) {
 		f := steady(t)
 		f.run(
-			step{at: 3, in: "a1=pending"}, step{at: 6, in: "a1=timeout"},
-			step{at: 9, in: "a1=pending", want: "A=Held(a1,24) main=held(a1,24)"},
-			step{at: 24, in: "a1=timeout", want: "main=refuse(signal-lost)"},
+			step{at: 3, in: "a1=pending"},
+			step{at: 6, in: "a1=timeout", want: "A=Held(a1,21) main=held(a1,21)"},
+			step{at: 21, want: "main=refuse(signal-lost)"},
 		)
 	})
 	t.Run("the mate's view does not route", func(t *testing.T) {
@@ -570,6 +601,9 @@ func TestSC20FailoverWhileSempDownOnStandby(t *testing.T) {
 
 func TestSC21SempSlow(t *testing.T) {
 	t.Run("2 to 3 s, node ACTIVE", func(t *testing.T) {
+		// One pending round, then A every round, one round late. A request
+		// that times out before one that answers within 2 s gives the same
+		// samples: the timeout is not counted.
 		f := haSteady(t)
 		f.run(
 			step{at: 3, in: "a1=pending", want: "a1=ACTIVE A=Resolved(a1)"},
@@ -585,20 +619,36 @@ func TestSC21SempSlow(t *testing.T) {
 			step{at: 9, want: "a1=ACTIVE"},
 		)
 	})
-	t.Run("3 to 5 s, node ACTIVE", func(t *testing.T) {
+	t.Run("a timed-out request, then answers of 2 to 3 s", func(t *testing.T) {
 		f := haSteady(t)
 		f.run(
-			// A every other round: never a suspect, never three non-A samples.
+			// Two misses: UNKNOWN for two rounds. The target is held
+			// meanwhile, so nothing is refused.
+			step{at: 3, in: "a1=pending", want: "a1=ACTIVE A=Resolved(a1)"},
+			step{at: 6, in: "a1=timeout", want: "a1=UNKNOWN A=Held(a1,21) main=held(a1,21)"},
+			step{at: 9, in: "a1=A", want: "a1=UNKNOWN A=Held(a1,21) main=held(a1,21)"},
+			step{at: 12, want: "a1=ACTIVE A=Resolved(a1) main=dial(a1)"},
+		)
+		if n := f.countLogs("INFO " + MsgSiteResult + "|result=Unresolved"); n != 0 {
+			t.Errorf("the site was refused %d times", n)
+		}
+	})
+	t.Run("requests that alternately time out and answer within 2 s, node ACTIVE", func(t *testing.T) {
+		f := haSteady(t)
+		f.run(
+			// pending, A, pending, A: never a suspect, never two misses in a
+			// row.
 			step{at: 3, in: "a1=pending", want: "a1=ACTIVE"}, step{at: 6, in: "a1=A", want: "a1=ACTIVE"},
 			step{at: 9, in: "a1=pending", want: "a1=ACTIVE"}, step{at: 12, in: "a1=A", want: "a1=ACTIVE main=dial(a1)"},
 		)
 	})
-	t.Run("3 to 5 s, node not yet ACTIVE", func(t *testing.T) {
+	t.Run("requests that alternately time out and answer within 2 s, node not yet ACTIVE", func(t *testing.T) {
 		f := ha(t)
 		f.steady("a1=N a2=N")
 		f.run(
 			step{at: 3, in: "a1=pending", want: "a1=NOT_ACTIVE"}, step{at: 6, in: "a1=A", want: "a1=NOT_ACTIVE"},
-			// The count is kept through pending (R10).
+			// The count is kept through pending: it rises at its second A
+			// (R10).
 			step{at: 9, in: "a1=pending", want: "a1=NOT_ACTIVE"}, step{at: 12, in: "a1=A", want: "a1=ACTIVE main=dial(a1)"},
 		)
 	})
@@ -626,43 +676,47 @@ func TestSC21SempSlow(t *testing.T) {
 			step{at: 9, in: "a1=timeout", want: "a1=ACTIVE*"}, step{at: 12, in: "a1=A", want: "a1=ACTIVE main=dial(a1)"},
 		)
 	})
-	t.Run("a node that dies with answers of 3 to 5 s", func(t *testing.T) {
+	t.Run("a node that dies with answers of 2 to 3 s", func(t *testing.T) {
 		f := haSteady(t)
 		f.run(
-			// pending, U, pending: it leaves ACTIVE at its last A + 9 s (TM2).
-			step{at: 3, in: "a1=pending"}, step{at: 6, in: "a1=timeout", want: "a1=ACTIVE*"},
-			step{at: 9, in: "a1=pending", want: "a1=UNKNOWN"},
+			// The last A counts one round late, at 3. The timeout of the
+			// request that was running at the death counts at 6 and the next
+			// at 9: it leaves ACTIVE at its last A + 6 s (TM2).
+			step{at: 3, want: "a1=ACTIVE"}, step{at: 6, in: "a1=timeout", want: "a1=ACTIVE* A=Resolved(a1)"},
+			step{at: 9, want: "a1=UNKNOWN A=Held(a1,24)"},
 		)
 	})
-	t.Run("controlled failover with answers of 3 to 5 s", func(t *testing.T) {
+	t.Run("controlled failover with answers of 2 to 3 s", func(t *testing.T) {
+		// SC4 with every answer one round late: a1's last A counts at 3,
+		// and a2, which takes over at 4, reads A from the round at 9.
 		f := haSteady(t)
 		f.run(
-			step{at: 3, in: "a1=pending a2=pending"}, step{at: 6, in: "a1=N a2=A", want: "a1=ACTIVE* A=Resolved(a1)"},
-			step{at: 9, in: "a1=pending a2=pending", want: "a1=NOT_ACTIVE a2=NOT_ACTIVE main=refuse(none-active)"},
-			step{at: 12, in: "a1=N a2=A", want: "a2=ACTIVE main=dial(a2)"},
+			step{at: 3, want: "a1=ACTIVE A=Resolved(a1)"}, step{at: 6, in: "a1=N", want: "a1=ACTIVE* A=Resolved(a1)"},
+			step{at: 9, in: "a2=A", want: "a1=NOT_ACTIVE a2=NOT_ACTIVE main=refuse(none-active)"},
+			step{at: 12, want: "a2=ACTIVE main=dial(a2)"},
 		)
 	})
-	t.Run("start with answers of 3 to 5 s", func(t *testing.T) {
+	t.Run("start with answers of 2 to 3 s", func(t *testing.T) {
 		f := ha(t)
 		f.run(
 			step{at: 0, in: "a1=pending a2=pending", want: "main=refuse(starting)"},
-			step{at: 3, in: "a1=A a2=N", want: "main=refuse(starting)"},
-			// Warm-up ends after the round at 6: signal-lost until the
-			// round at 9.
-			step{at: 6, in: "a1=pending a2=pending", want: "warm=false main=refuse(signal-lost)"},
-			step{at: 9, in: "a1=A a2=N", want: "a1=ACTIVE main=dial(a1)"},
+			// Warm-up ends with the round at 3: signal-lost until the round
+			// at 6 is published.
+			step{at: 3, in: "a1=A a2=N", lag: 2, want: "warm=false a1=UNKNOWN main=refuse(signal-lost)"},
+			step{at: 6, lag: 2, want: "a1=ACTIVE main=dial(a1)"},
 		)
 	})
 }
 
 func TestSC22SempSlowerThanTimeout(t *testing.T) {
-	// Every request times out: each occupies 5 s, so rounds alternate
-	// pending and timeout, as SC15.
+	// Every request times out: each occupies 3 s and ends at the next tick,
+	// so the first round is pending and every round after it counts the
+	// timeout of the request before, as SC15.
 	f := haSteady(t)
 	f.run(
-		step{at: 3, in: "a1=pending"}, step{at: 6, in: "a1=timeout"},
-		step{at: 9, in: "a1=pending", want: "a1=UNKNOWN A=Held(a1,24)"},
-		step{at: 21, in: "a1=timeout"}, step{at: 24, in: "a1=pending", want: "main=refuse(signal-lost)"},
+		step{at: 3, in: "a1=pending", want: "a1=ACTIVE"},
+		step{at: 6, in: "a1=timeout", want: "a1=UNKNOWN A=Held(a1,21)"},
+		step{at: 18, want: "main=held(a1,21)"}, step{at: 21, want: "main=refuse(signal-lost)"},
 	)
 }
 
@@ -672,13 +726,13 @@ func TestSC23CredentialsRotated(t *testing.T) {
 		// 401 on every node; the backoff leaves rounds without an attempt,
 		// which count as U (R6).
 		step{at: 3, in: "a1=auth a2=auth", logs: []string{"ERROR " + MsgOutage}},
-		step{at: 6, in: "a1=auth a2=auth"},
-		step{at: 9, in: "a1=backoff a2=backoff", want: "a1=UNKNOWN a2=UNKNOWN A=Held(a1,24) main=held(a1,24)"},
-		step{at: 12, in: "a1=auth a2=auth"}, step{at: 15, in: "a1=backoff a2=backoff"},
-		step{at: 24, want: "main=refuse(signal-lost)"},
+		step{at: 6, in: "a1=auth a2=auth", want: "a1=UNKNOWN a2=UNKNOWN A=Held(a1,21) main=held(a1,21)"},
+		step{at: 9, in: "a1=backoff a2=backoff"},
+		step{at: 12, in: "a1=auth a2=auth"}, step{at: 15, in: "a1=backoff a2=backoff"}, step{at: 18},
+		step{at: 21, want: "main=refuse(signal-lost)"},
 		// The files are fixed: the next round reads, confirmed 3 to 6 s later.
-		step{at: 27, in: "a1=A a2=N", want: "main=refuse(signal-lost)"},
-		step{at: 30, want: "A=Resolved(a1) main=dial(a1)"},
+		step{at: 24, in: "a1=A a2=N", want: "main=refuse(signal-lost)"},
+		step{at: 27, want: "A=Resolved(a1) main=dial(a1)"},
 	)
 }
 
@@ -686,10 +740,10 @@ func TestSC24SempCertificateExpired(t *testing.T) {
 	f := haSteady(t)
 	f.run(
 		// Expiry hits one node first (SC15), then all (SC16).
-		step{at: 3, in: "a1=tls"}, step{at: 6},
-		step{at: 9, want: "a1=UNKNOWN A=Held(a1,24)", nologs: []string{"ERROR"}},
-		step{at: 12, in: "a2=tls", logs: []string{"ERROR " + MsgOutage + "|a/a1=tls|a/a2=tls"}},
-		step{at: 24, want: "main=refuse(signal-lost)"},
+		step{at: 3, in: "a1=tls"},
+		step{at: 6, want: "a1=UNKNOWN A=Held(a1,21)", nologs: []string{"ERROR"}},
+		step{at: 9, in: "a2=tls", logs: []string{"ERROR " + MsgOutage + "|a/a1=tls|a/a2=tls"}},
+		step{at: 21, want: "main=refuse(signal-lost)"},
 	)
 }
 
@@ -699,8 +753,9 @@ func TestSC27TwoNodesReachOneBroker(t *testing.T) {
 		f.run(
 			// Both answers report Primary (R18).
 			step{at: 0, in: "a1=A a2=AP", want: "main=refuse(starting)", logs: []string{"ERROR " + MsgSameRole + "|site=a"}},
-			// Nothing was served before: no held target.
-			step{at: 3, want: "a1=ACTIVE a2=ACTIVE A=Unresolved(ha-conflict) A.ep=3-18:- main=refuse(starting)",
+			// Nothing was served before: no held target. ha-conflict at once,
+			// after the starting of warm-up.
+			step{at: 3, want: "a1=ACTIVE a2=ACTIVE A=Unresolved(ha-conflict) A.ep=3-18:- main=refuse(ha-conflict) mgmt=refuse(ha-conflict) warm=false",
 				logs: []string{"ERROR " + MsgConflict + "|held=\"" + HeldNone + "\""}},
 			step{at: 6, want: "main=refuse(ha-conflict) mgmt=refuse(ha-conflict)"},
 			step{at: 18, want: "main=refuse(ha-conflict)"}, step{at: 21, want: "main=refuse(ha-conflict)"},
@@ -728,12 +783,12 @@ func TestSC27TwoNodesReachOneBroker(t *testing.T) {
 func TestSC28ProxyCutOffFromOneNode(t *testing.T) {
 	f := haSteady(t)
 	f.run(
-		step{at: 3, in: "a1=pending"}, step{at: 6, in: "a1=timeout"},
-		step{at: 9, in: "a1=pending", want: "A=Held(a1,24) main=held(a1,24)"},
-		step{at: 24, in: "a1=timeout", want: "main=refuse(signal-lost)"},
+		step{at: 3, in: "a1=pending"},
+		step{at: 6, in: "a1=timeout", want: "A=Held(a1,21) main=held(a1,21)"},
+		step{at: 21, want: "main=refuse(signal-lost)"},
 		// a2 never takes over: for as long as the path is cut.
-		step{at: 27, in: "a1=pending", want: "a2=NOT_ACTIVE main=refuse(signal-lost)"},
-		step{at: 60, in: "a1=timeout", want: "main=refuse(signal-lost)"},
+		step{at: 24, want: "a2=NOT_ACTIVE main=refuse(signal-lost)"},
+		step{at: 60, want: "main=refuse(signal-lost)"},
 	)
 }
 
@@ -741,21 +796,22 @@ func TestSC29ProxyCutOffFromEveryBroker(t *testing.T) {
 	t.Run("ha", func(t *testing.T) {
 		f := haSteady(t)
 		f.run(
-			step{at: 3, in: "a1=pending a2=pending"}, step{at: 6, in: "a1=timeout a2=timeout"},
-			step{at: 9, in: "a1=pending a2=pending", want: "A=Held(a1,24)"},
-			step{at: 24, want: "main=refuse(signal-lost)"},
+			step{at: 3, in: "a1=pending a2=pending"},
+			step{at: 6, in: "a1=timeout a2=timeout", want: "A=Held(a1,21)"},
+			step{at: 21, want: "main=refuse(signal-lost)"},
 		)
 	})
 	t.Run("dr", func(t *testing.T) {
 		f := newFixture(t, dr11Settings())
 		f.steady(steadyDR11)
 		f.run(
-			step{at: 3, in: "a1=pending b1=pending"}, step{at: 6, in: "a1=timeout b1=timeout"},
+			step{at: 3, in: "a1=pending b1=pending"},
 			// The VPN readings end at the same time as the hold (R29).
-			step{at: 9, in: "a1=pending b1=pending",
-				want: "A=Held(a1,24) B=Held(b1,24) @orders.val=Up~24/Standby~24 orders=held(a1,24) audit=held(b1,24)"},
-			step{at: 24, clock: true, decide: "orders=refuse(signal-lost) audit=refuse(signal-lost)"},
-			step{at: 24, in: "a1=timeout b1=timeout", want: "@orders.val=none/none orders=refuse(signal-lost) audit=refuse(signal-lost)"},
+			step{at: 6, in: "a1=timeout b1=timeout",
+				want: "A=Held(a1,21) B=Held(b1,21) @orders.val=Up~21/Standby~21 orders=held(a1,21) audit=held(b1,21)"},
+			step{at: 18, want: "orders=held(a1,21) audit=held(b1,21)"},
+			step{at: 21, clock: true, decide: "orders=refuse(signal-lost) audit=refuse(signal-lost)"},
+			step{at: 21, want: "@orders.val=none/none orders=refuse(signal-lost) audit=refuse(signal-lost)"},
 		)
 	})
 }
@@ -770,8 +826,8 @@ func TestSC30DNSFailure(t *testing.T) {
 		f.run(
 			// The node has no address: its requests fail and it stays
 			// UNKNOWN; nothing to hold at start.
-			step{at: 0, in: "a1=connect a2=N"}, step{at: 3},
-			step{at: 6, want: "a1=UNKNOWN A=Unresolved(signal-lost) main=refuse(signal-lost)"},
+			step{at: 0, in: "a1=connect a2=N", want: "main=refuse(starting)"},
+			step{at: 3, want: "a1=UNKNOWN A=Unresolved(signal-lost) main=refuse(signal-lost) warm=false"},
 		)
 	})
 }

@@ -23,7 +23,7 @@ const sec = time.Second
 
 // defaultProbes and defaultHold are the defaults of scenarios.md 3.7.
 func defaultProbes() model.ProbeSpec {
-	return model.ProbeSpec{Interval: 3 * sec, Rise: 2, Fall: 3}
+	return model.ProbeSpec{Interval: 3 * sec, Rise: 2, Fall: 2}
 }
 
 func node(site, name string) model.NodeSpec {
@@ -479,16 +479,16 @@ func pairText(a, b model.SiteName) string {
 // facts renders the snapshot as the "key=value" facts a step can assert:
 //
 //	a1=ACTIVE*                  the verdict, * for a suspect
-//	A=Held(a1,24)               the site result (the cause when not signal-lost)
+//	A=Held(a1,21)               the site result (the cause when not signal-lost)
 //	A.sb=a2  A.prev=a1          the standby node and the previous target
 //	A.ep=6-21:a1                the site episode: opened-deadline:held node
 //	@orders=A/B                 the VPN result: active/standby site,
 //	                            held(A/B,27) or refuse(reason)
-//	@orders.val=Up~24/Standby   the values at the sites, ~end when kept
+//	@orders.val=Up~21/Standby   the values at the sites, ~end when kept
 //	@orders.ep=12-27:A/B        the VPN episode
 //	A.open=true @orders.open=.. whether the episode is open
 //	@orders.absent=false        the absent-VPN condition
-//	main=dial(a1,24)            a route by its listener: dial or held (node,
+//	main=dial(a1,21)            a route by its listener: dial or held (node,
 //	                            deadline, cause when not signal-lost), refuse
 //	warm=true                   warming up
 //

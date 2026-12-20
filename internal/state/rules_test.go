@@ -90,25 +90,27 @@ func TestR10Debounce(t *testing.T) {
 		"N is NOT_ACTIVE at once": {NewDebounce(), []model.NodeSample{sampleN()}, []model.Verdict{model.VerdictNotActive}},
 		"N resets the count": {NewDebounce(), []model.NodeSample{sampleA(), sampleN(), sampleA()},
 			[]model.Verdict{model.VerdictUnknown, model.VerdictNotActive, model.VerdictNotActive}},
-		"ACTIVE falls after three N": {active, []model.NodeSample{sampleN(), sampleN(), sampleN()},
-			[]model.Verdict{model.VerdictActive, model.VerdictActive, model.VerdictNotActive}},
-		"ACTIVE falls to UNKNOWN after three U": {active, []model.NodeSample{sampleTimeout(), sampleTimeout(), sampleTimeout()},
-			[]model.Verdict{model.VerdictActive, model.VerdictActive, model.VerdictUnknown}},
-		"pending counts in the fall run": {active, []model.NodeSample{samplePending(), sampleTimeout(), samplePending()},
-			[]model.Verdict{model.VerdictActive, model.VerdictActive, model.VerdictUnknown}},
-		"a fall run with an N ends NOT_ACTIVE": {active, []model.NodeSample{sampleTimeout(), sampleN(), sampleTimeout()},
-			[]model.Verdict{model.VerdictActive, model.VerdictActive, model.VerdictNotActive}},
-		"an A resets the fall run": {active, []model.NodeSample{sampleN(), sampleN(), sampleA(), sampleN(), sampleN()},
+		"ACTIVE falls after two N": {active, []model.NodeSample{sampleN(), sampleN()},
+			[]model.Verdict{model.VerdictActive, model.VerdictNotActive}},
+		"ACTIVE falls to UNKNOWN after two U": {active, []model.NodeSample{sampleTimeout(), sampleTimeout()},
+			[]model.Verdict{model.VerdictActive, model.VerdictUnknown}},
+		"pending counts in the fall run": {active, []model.NodeSample{samplePending(), sampleTimeout()},
+			[]model.Verdict{model.VerdictActive, model.VerdictUnknown}},
+		"a fall run with an N ends NOT_ACTIVE": {active, []model.NodeSample{sampleN(), sampleTimeout()},
+			[]model.Verdict{model.VerdictActive, model.VerdictNotActive}},
+		"a fall run that ends on an N ends NOT_ACTIVE": {active, []model.NodeSample{samplePending(), sampleN()},
+			[]model.Verdict{model.VerdictActive, model.VerdictNotActive}},
+		"an A resets the fall run": {active, []model.NodeSample{sampleN(), sampleA(), sampleTimeout(), sampleA(), sampleN()},
 			[]model.Verdict{model.VerdictActive, model.VerdictActive, model.VerdictActive, model.VerdictActive, model.VerdictActive}},
-		"NOT_ACTIVE turns UNKNOWN after three U": {notActive, []model.NodeSample{sampleTimeout(), samplePending(), sampleTimeout()},
-			[]model.Verdict{model.VerdictNotActive, model.VerdictNotActive, model.VerdictUnknown}},
+		"NOT_ACTIVE turns UNKNOWN after two U": {notActive, []model.NodeSample{samplePending(), sampleTimeout()},
+			[]model.Verdict{model.VerdictNotActive, model.VerdictUnknown}},
 		"NOT_ACTIVE rises on two A": {notActive, []model.NodeSample{sampleA(), sampleA()},
 			[]model.Verdict{model.VerdictNotActive, model.VerdictActive}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := tc.start
 			for i, s := range tc.samples {
-				d = d.Next(s, 2, 3)
+				d = d.Next(s, 2, 2)
 				if d.Verdict != tc.want[i] {
 					t.Errorf("sample %d (%+v): verdict %s, want %s", i, s, d.Verdict, tc.want[i])
 				}
@@ -117,15 +119,15 @@ func TestR10Debounce(t *testing.T) {
 	}
 	t.Run("a fresh UNKNOWN keeps no count", func(t *testing.T) {
 		d := Debounce{Verdict: model.VerdictActive, Rise: 2}
-		for range 3 {
-			d = d.Next(sampleTimeout(), 2, 3)
+		for range 2 {
+			d = d.Next(sampleTimeout(), 2, 2)
 		}
 		if d != NewDebounce() {
 			t.Errorf("after the fall: %+v, want a fresh UNKNOWN", d)
 		}
 	})
 	t.Run("rise 1 confirms at the first A", func(t *testing.T) {
-		if d := NewDebounce().Next(sampleA(), 1, 3); d.Verdict != model.VerdictActive {
+		if d := NewDebounce().Next(sampleA(), 1, 2); d.Verdict != model.VerdictActive {
 			t.Errorf("verdict %s, want ACTIVE", d.Verdict)
 		}
 	})
@@ -142,7 +144,7 @@ func TestR10Debounce(t *testing.T) {
 func TestR11RoleGuard(t *testing.T) {
 	t.Run("X excludes at once from any verdict", func(t *testing.T) {
 		for _, v := range model.AllVerdicts() {
-			if d := (Debounce{Verdict: v, Rise: 1, FallRun: 2}).Next(sampleX(), 2, 3); d != (Debounce{Verdict: model.VerdictExcluded}) {
+			if d := (Debounce{Verdict: v, Rise: 1, FallRun: 2}).Next(sampleX(), 2, 2); d != (Debounce{Verdict: model.VerdictExcluded}) {
 				t.Errorf("from %s: %+v, want EXCLUDED", v, d)
 			}
 		}
@@ -150,21 +152,21 @@ func TestR11RoleGuard(t *testing.T) {
 	t.Run("failures and pending keep EXCLUDED", func(t *testing.T) {
 		d := Debounce{Verdict: model.VerdictExcluded}
 		for _, s := range []model.NodeSample{sampleTimeout(), samplePending(), sampleTimeout(), sampleTimeout()} {
-			if d = d.Next(s, 2, 3); d.Verdict != model.VerdictExcluded {
+			if d = d.Next(s, 2, 2); d.Verdict != model.VerdictExcluded {
 				t.Fatalf("after %+v: %s, want EXCLUDED", s, d.Verdict)
 			}
 		}
 	})
 	t.Run("an answer with a messaging role leaves EXCLUDED", func(t *testing.T) {
 		d := Debounce{Verdict: model.VerdictExcluded}
-		if got := d.Next(sampleN(), 2, 3); got.Verdict != model.VerdictNotActive {
+		if got := d.Next(sampleN(), 2, 2); got.Verdict != model.VerdictNotActive {
 			t.Errorf("N: %s, want NOT_ACTIVE", got.Verdict)
 		}
-		got := d.Next(sampleA(), 2, 3)
+		got := d.Next(sampleA(), 2, 2)
 		if got.Verdict != model.VerdictUnknown || got.Rise != 1 {
 			t.Errorf("first A: %+v, want UNKNOWN with one A", got)
 		}
-		if got = got.Next(sampleA(), 2, 3); got.Verdict != model.VerdictActive {
+		if got = got.Next(sampleA(), 2, 2); got.Verdict != model.VerdictActive {
 			t.Errorf("second A: %s, want ACTIVE", got.Verdict)
 		}
 	})
@@ -183,7 +185,7 @@ func TestR12OneNodeSite(t *testing.T) {
 	one := func(v model.Verdict, latestA bool) SiteInput {
 		return SiteInput{
 			Nodes: []NodeFacts{{Name: "a1", Verdict: v, LatestA: latestA, Sample: sampleA(), Claims: true}},
-			Tick:  ts(0), Hold: 15 * sec, Fall: 3, InRun: true,
+			Tick:  ts(0), Hold: 15 * sec, Fall: 2, InRun: true,
 		}
 	}
 	t.Run("no conflict and no standby", func(t *testing.T) {
@@ -225,7 +227,7 @@ func activeA() NodeFacts {
 
 func TestR13(t *testing.T) {
 	base := func(nodes []NodeFacts) SiteInput {
-		return SiteInput{Nodes: nodes, Tick: ts(6), Hold: 15 * sec, Fall: 3}
+		return SiteInput{Nodes: nodes, Tick: ts(6), Hold: 15 * sec, Fall: 2}
 	}
 	t.Run("rule1", func(t *testing.T) {
 		t.Run("conflict on fresh answers, a target to hold", func(t *testing.T) {
@@ -511,6 +513,14 @@ func TestR13(t *testing.T) {
 		if out := ResolveSite(in); !sameSiteResult(out.Result, model.UnresolvedResult(model.ReasonSignalLost)) || out.Rule != 4 {
 			t.Errorf("outcome %+v, want Unresolved(signal-lost) by rule 4", out)
 		}
+		// Through the store, at the defaults: both nodes of a conflict read N
+		// in one round. The run ends and the previous target is kept for
+		// that round.
+		f := conflictSC12(t)
+		f.run(
+			step{at: 9, in: "a1=N a2=N", want: "a1=ACTIVE* a2=ACTIVE* A=Resolved(a1) A.prev=a1 main=dial(a1)"},
+			step{at: 12, want: "a1=NOT_ACTIVE a2=NOT_ACTIVE A=Unresolved(none-active) main=refuse(none-active)"},
+		)
 	})
 	t.Run("rule5", func(t *testing.T) {
 		unknown := NodeFacts{Verdict: model.VerdictUnknown, Sample: sampleTimeout()}
@@ -548,22 +558,22 @@ func TestR13(t *testing.T) {
 
 func TestR14Hold(t *testing.T) {
 	t.Run("HoldRuns", func(t *testing.T) {
-		if !HoldRuns(ts(9), 15*sec, ts(23)) || HoldRuns(ts(9), 15*sec, ts(24)) || HoldRuns(time.Time{}, 15*sec, ts(0)) || HoldRuns(ts(9), 0, ts(9)) {
+		if !HoldRuns(ts(6), 15*sec, ts(20)) || HoldRuns(ts(6), 15*sec, ts(21)) || HoldRuns(time.Time{}, 15*sec, ts(0)) || HoldRuns(ts(6), 0, ts(6)) {
 			t.Errorf("HoldRuns: wrong edge")
 		}
 	})
 	t.Run("the hold counts from the tick of the verdict, not from publication", func(t *testing.T) {
 		f := haSteady(t)
-		f.run(step{at: 3, in: "a1=connect", lag: 2}, step{at: 6, lag: 2},
-			step{at: 9, lag: 2, want: "A=Held(a1,24) main=held(a1,24)", logs: []string{"INFO " + MsgHoldStart + "|node=a1|cause=signal-lost"}})
+		f.run(step{at: 3, in: "a1=connect", lag: 2},
+			step{at: 6, lag: 2, want: "A=Held(a1,21) main=held(a1,21)", logs: []string{"INFO " + MsgHoldStart + "|node=a1|cause=signal-lost"}})
 		s, _ := f.store.Snapshot().Site("a")
-		if !s.HoldStart.Equal(f.at(9)) || s.Previous != "a1" {
-			t.Errorf("hold start %s, previous %q; want 9, a1", f.secs(s.HoldStart), s.Previous)
+		if !s.HoldStart.Equal(f.at(6)) || s.Previous != "a1" {
+			t.Errorf("hold start %s, previous %q; want 6, a1", f.secs(s.HoldStart), s.Previous)
 		}
-		if got := f.gauge(model.GaugeSiteHoldUntil, "a"); got != float64(f.at(24).Unix()) {
-			t.Errorf("site_hold_until = %v, want the Unix time of 24", got)
+		if got := f.gauge(model.GaugeSiteHoldUntil, "a"); got != float64(f.at(21).Unix()) {
+			t.Errorf("site_hold_until = %v, want the Unix time of 21", got)
 		}
-		f.run(step{at: 24, want: "A=Unresolved(signal-lost)", logs: []string{"INFO " + MsgHoldEnd}})
+		f.run(step{at: 21, want: "A=Unresolved(signal-lost)", logs: []string{"INFO " + MsgHoldEnd}})
 		if got := f.gauge(model.GaugeSiteHoldUntil, "a"); got != 0 {
 			t.Errorf("site_hold_until = %v, want 0", got)
 		}
@@ -573,53 +583,52 @@ func TestR14Hold(t *testing.T) {
 		set.Resolution.Hold = 0
 		f := newFixture(t, set)
 		f.steady("a1=A a2=N")
-		f.run(step{at: 3, in: "a1=connect"}, step{at: 6, want: "main=dial(a1)"},
-			step{at: 9, want: "a1=UNKNOWN A=Unresolved(signal-lost) main=refuse(signal-lost)"})
+		f.run(step{at: 3, in: "a1=connect", want: "main=dial(a1)"},
+			step{at: 6, want: "a1=UNKNOWN A=Unresolved(signal-lost) main=refuse(signal-lost)"})
 		if n := f.countLogs("INFO " + MsgHoldStart); n != 0 {
 			t.Errorf("a hold started with hold 0")
 		}
 	})
 	t.Run("the hold ends when the target answers N", func(t *testing.T) {
 		f := haSteady(t)
-		f.run(step{at: 3, in: "a1=connect"}, step{at: 6}, step{at: 9, want: "A=Held(a1,24)"},
-			step{at: 12, in: "a1=N", want: "a1=NOT_ACTIVE A=Unresolved(none-active) main=refuse(none-active)"},
+		f.run(step{at: 3, in: "a1=connect"}, step{at: 6, want: "A=Held(a1,21)"},
+			step{at: 9, in: "a1=N", want: "a1=NOT_ACTIVE A=Unresolved(none-active) main=refuse(none-active)"},
 			// A later failure does not bring it back.
-			step{at: 15, in: "a1=connect"}, step{at: 18}, step{at: 21, want: "a1=UNKNOWN A=Unresolved(signal-lost)"})
+			step{at: 12, in: "a1=connect"}, step{at: 15, want: "a1=UNKNOWN A=Unresolved(signal-lost)"})
 	})
 	t.Run("the hold is not restarted by a second fall to UNKNOWN", func(t *testing.T) {
 		f := haSteady(t)
-		f.run(step{at: 3, in: "a1=connect"}, step{at: 6}, step{at: 9, want: "A=Held(a1,24)"},
+		f.run(step{at: 3, in: "a1=connect"}, step{at: 6, want: "A=Held(a1,21)"},
 			// One A, then silence again: the node never left UNKNOWN.
-			step{at: 12, in: "a1=A"}, step{at: 15, in: "a1=connect", want: "A=Held(a1,24)"},
-			step{at: 24, want: "A=Unresolved(signal-lost)"})
+			step{at: 9, in: "a1=A"}, step{at: 12, in: "a1=connect", want: "A=Held(a1,21)"},
+			step{at: 21, want: "A=Unresolved(signal-lost)"})
 	})
 	t.Run("a suspect does not end the hold of a silent target", func(t *testing.T) {
-		// The held a1 of a conflict goes silent at 9 and a2 reads N from 12:
-		// a2 is then a suspect that was never the target.
+		// The held a1 of a conflict goes silent after its A at 6 and a2 reads
+		// N from 12: a2 is then a suspect that was never the target.
 		f := conflictSC12(t)
 		f.run(
-			step{at: 9, in: "a1=timeout", want: "a1=ACTIVE* a2=ACTIVE A=Held(a1,21,ha-conflict)"},
-			// Two suspects: the previous target (R13 rule 4).
-			step{at: 12, in: "a2=N", want: "a1=ACTIVE* a2=ACTIVE* A=Resolved(a1) A.prev=a1 main=dial(a1)"},
-			// a1 leaves ACTIVE unread and its hold starts. The lone suspect a2
-			// is not the previous target: R13 rule 3 passes it over and rule 5
-			// holds a1 (E62) ...
-			step{at: 15, want: "a1=UNKNOWN a2=ACTIVE* A=Held(a1,30) A.sb=- main=held(a1,30) mgmt=refuse(standby-unavailable)",
-				logs: []string{"INFO " + MsgHoldStart + "|node=a1|cause=signal-lost"}, nologs: []string{"INFO " + MsgRouteTarget + "|listener=main"}},
+			step{at: 9, in: "a1=pending", want: "a1=ACTIVE a2=ACTIVE A=Held(a1,21,ha-conflict)"},
+			// a1 leaves ACTIVE unread and its hold starts; a2's N ends the
+			// run. The lone suspect a2 is not the previous target: R13 rule 3
+			// passes it over and rule 5 holds a1 (E62) ...
+			step{at: 12, in: "a1=timeout a2=N", want: "a1=UNKNOWN a2=ACTIVE* A=Held(a1,27) A.sb=- main=held(a1,27) mgmt=refuse(standby-unavailable)",
+				logs: []string{"INFO " + MsgHoldStart + "|node=a1|cause=signal-lost"}},
 			// ... and a2, ACTIVE without a latest A, has not ended that hold.
-			step{at: 18, want: "a1=UNKNOWN a2=NOT_ACTIVE A=Held(a1,30) A.sb=a2 main=held(a1,30) mgmt=held(a2,30)"},
+			step{at: 15, want: "a1=UNKNOWN a2=NOT_ACTIVE A=Held(a1,27) A.sb=a2 main=held(a1,27) mgmt=held(a2,27)"},
 		)
-		if got := holdStartOf(f, "a1"); got != "15" {
-			t.Errorf("a1's hold start %s, want 15", got)
+		if got := holdStartOf(f, "a1"); got != "12" {
+			t.Errorf("a1's hold start %s, want 12", got)
 		}
-		f.run(step{at: 27, want: "A=Held(a1,30)"},
-			step{at: 30, want: "A=Unresolved(signal-lost) main=refuse(signal-lost)", logs: []string{"INFO " + MsgHoldEnd}})
+		f.run(step{at: 24, want: "A=Held(a1,27)"},
+			step{at: 27, want: "A=Unresolved(signal-lost) main=refuse(signal-lost)", logs: []string{"INFO " + MsgHoldEnd}})
 	})
 	t.Run("a node that is not the target starts no hold", func(t *testing.T) {
 		f := haSteady(t)
 		f.run(
-			// a2 takes over while a1's SEMP fails: a2 is the target from 6.
-			step{at: 3, in: "a1=connect a2=A"}, step{at: 6, want: "a1=ACTIVE* a2=ACTIVE A=Resolved(a2)"},
+			// a2 takes over and a1's SEMP fails from 6: a2 is the target
+			// from 6.
+			step{at: 3, in: "a2=A"}, step{at: 6, in: "a1=connect", want: "a1=ACTIVE* a2=ACTIVE A=Resolved(a2)"},
 			// a1 leaves ACTIVE unread, but the hold belongs to the target (E62).
 			step{at: 9, want: "a1=UNKNOWN A=Resolved(a2) A.prev=a2", nologs: []string{"INFO " + MsgHoldStart}},
 		)
@@ -627,29 +636,29 @@ func TestR14Hold(t *testing.T) {
 			t.Errorf("a1's hold start %s, want none: a1 is not the target", got)
 		}
 		// When the target a2 goes silent in its turn, the hold is a2's.
-		f.run(step{at: 12, in: "a2=connect", want: "a2=ACTIVE* A=Resolved(a2)"}, step{at: 15},
-			step{at: 18, want: "a1=UNKNOWN a2=UNKNOWN A=Held(a2,33) main=held(a2,33)"})
-		if a1, a2 := holdStartOf(f, "a1"), holdStartOf(f, "a2"); a1 != "-" || a2 != "18" {
-			t.Errorf("hold starts a1 %s, a2 %s; want none and 18", a1, a2)
+		f.run(step{at: 12, in: "a2=connect", want: "a2=ACTIVE* A=Resolved(a2)"},
+			step{at: 15, want: "a1=UNKNOWN a2=UNKNOWN A=Held(a2,30) main=held(a2,30)"})
+		if a1, a2 := holdStartOf(f, "a1"), holdStartOf(f, "a2"); a1 != "-" || a2 != "15" {
+			t.Errorf("hold starts a1 %s, a2 %s; want none and 15", a1, a2)
 		}
 		// Nor does the node that a conflict does not hold: a2 goes silent in
 		// a run of conflict rounds, which its kept claim continues.
 		g := conflictSC12(t)
-		g.run(step{at: 9, in: "a2=timeout"}, step{at: 12},
-			step{at: 15, want: "a2=UNKNOWN A=Held(a1,21,ha-conflict) A.prev=a1", nologs: []string{"INFO " + MsgHoldStart}})
+		g.run(step{at: 9, in: "a2=timeout"},
+			step{at: 12, want: "a2=UNKNOWN A=Held(a1,21,ha-conflict) A.prev=a1", nologs: []string{"INFO " + MsgHoldStart}})
 		if got := holdStartOf(g, "a2"); got != "-" {
 			t.Errorf("a2's hold start %s, want none: the held target is a1", got)
 		}
 	})
 	t.Run("the hold goes with the target", func(t *testing.T) {
-		// The held a1 of a conflict goes silent: its hold starts at 15 and
+		// The held a1 of a conflict goes silent: its hold starts at 12 and
 		// bounds nothing while the conflict lasts (R13 rule 1).
 		silent := func(t *testing.T) *fixture {
 			t.Helper()
 			f := conflictSC12(t)
-			f.run(step{at: 9, in: "a1=timeout"}, step{at: 12}, step{at: 15, want: "a1=UNKNOWN A=Held(a1,21,ha-conflict) A.prev=a1"})
-			if got := holdStartOf(f, "a1"); got != "15" {
-				t.Fatalf("a1's hold start %s, want 15", got)
+			f.run(step{at: 9, in: "a1=timeout"}, step{at: 12, want: "a1=UNKNOWN A=Held(a1,21,ha-conflict) A.prev=a1"})
+			if got := holdStartOf(f, "a1"); got != "12" {
+				t.Fatalf("a1's hold start %s, want 12", got)
 			}
 			return f
 		}
@@ -662,7 +671,7 @@ func TestR14Hold(t *testing.T) {
 		}
 		// ... and at the commit of a reload that puts the deadline behind it.
 		g := silent(t)
-		g.run(step{at: 16, reload: func(s *Settings) { s.Resolution.Hold = 5 * sec }, want: "a1=UNKNOWN A=Unresolved(ha-conflict) A.prev=-"})
+		g.run(step{at: 13, reload: func(s *Settings) { s.Resolution.Hold = 5 * sec }, want: "a1=UNKNOWN A=Unresolved(ha-conflict) A.prev=-"})
 		if got := holdStartOf(g, "a1"); got != "-" {
 			t.Errorf("a1's hold start %s after the reload, want none", got)
 		}
@@ -733,8 +742,8 @@ func TestR17MateView(t *testing.T) {
 			step{at: 3, nologs: []string{"INFO " + MsgMate}})
 		// a2 says its mate is active while a1 is unreadable: a1 is held and
 		// then refused all the same (SC20, SC48).
-		f.run(step{at: 6}, step{at: 9, in: "a1=connect"}, step{at: 12}, step{at: 15, want: "A=Held(a1,30)"},
-			step{at: 30, want: "A=Unresolved(signal-lost) main=refuse(signal-lost)"})
+		f.run(step{at: 6}, step{at: 9, in: "a1=connect"}, step{at: 12, want: "A=Held(a1,27)"},
+			step{at: 27, want: "A=Unresolved(signal-lost) main=refuse(signal-lost)"})
 	})
 }
 
@@ -872,8 +881,8 @@ func TestR18Checks(t *testing.T) {
 		last := "ERROR " + MsgCrossCheckLast + "|check=inactive-vpn-up|site=a|vpn=orders"
 		f.run(
 			step{at: 3, in: "a2=N/Up,Down", want: "orders=dial(a1)", logs: []string{warn, "WARN " + MsgCrossCheck + "|check=site-two-nodes-up"}},
-			step{at: 6, nologs: []string{warn, last}},
-			step{at: 9, logs: []string{last, "ERROR " + MsgCrossCheckLast + "|check=site-two-nodes-up"}},
+			step{at: 6, logs: []string{last, "ERROR " + MsgCrossCheckLast + "|check=site-two-nodes-up"}, nologs: []string{warn}},
+			step{at: 9, nologs: []string{last, warn}},
 			step{at: 12, nologs: []string{last, warn}},
 			// A round without both answers keeps the state.
 			step{at: 15, in: "a2=timeout", nologs: []string{"INFO " + MsgCrossCheckEnd}},
@@ -895,7 +904,7 @@ func TestR18Checks(t *testing.T) {
 	t.Run("store: active-vpn-not-up is one WARN and never an ERROR", func(t *testing.T) {
 		f := dr11(t)
 		warn := "WARN " + MsgCrossCheck + "|check=active-vpn-not-up|site=a|vpn=orders"
-		f.run(step{at: 3, in: "a1=A/Down,Standby", logs: []string{warn}}, step{at: 6, nologs: []string{warn}},
+		f.run(step{at: 3, in: "a1=A/Down,Standby", logs: []string{warn}}, step{at: 6, nologs: []string{"ERROR", warn}},
 			step{at: 9, nologs: []string{"ERROR", warn}}, step{at: 12, nologs: []string{"ERROR"}},
 			step{at: 15, in: "a1=A/Up,Standby", logs: []string{"INFO " + MsgCrossCheckEnd + "|check=active-vpn-not-up"}})
 		if got := f.rec.Counter(model.CounterCrosscheck, "a", "active-vpn-not-up"); got != 4 {
@@ -904,7 +913,7 @@ func TestR18Checks(t *testing.T) {
 	})
 	t.Run("store: a pending round does not end the outage", func(t *testing.T) {
 		f := haSteady(t)
-		f.run(step{at: 3, in: "a1=timeout a2=timeout", logs: []string{"ERROR " + MsgOutage}},
+		f.run(step{at: 3, in: "a1=connect a2=connect", logs: []string{"ERROR " + MsgOutage}},
 			step{at: 6, in: "a1=pending a2=pending", nologs: []string{"INFO " + MsgOutageEnd, "ERROR"}},
 			step{at: 9, in: "a1=A", logs: []string{"INFO " + MsgOutageEnd}})
 	})
@@ -920,7 +929,7 @@ func TestR4VPNList(t *testing.T) {
 		{VPN: "orders", Kind: model.ReadingText, LocalStatus: "Standby"}, // E27: the first entry wins
 		{VPN: "audit", Kind: model.ReadingMalformed},
 	}}
-	got := CurrentReadings(vpns, p2a, ts(3), 24*sec)
+	got := CurrentReadings(vpns, p2a, ts(3), 21*sec)
 	if len(got) != 3 {
 		t.Fatalf("%d readings, want one per configured VPN", len(got))
 	}
@@ -930,12 +939,12 @@ func TestR4VPNList(t *testing.T) {
 	}{{model.ReadingText, model.ValueUp}, {model.ReadingMalformed, model.ValueNotUp}, {model.ReadingAbsent, model.ValueNotUp}} {
 		r := got[i]
 		if r.VPN != vpns[i].Name || r.Kind != want.kind || r.Value != want.value || !r.Current ||
-			!r.LastCurrent.Equal(ts(3)) || !r.KeptUntil.Equal(ts(27)) {
+			!r.LastCurrent.Equal(ts(3)) || !r.KeptUntil.Equal(ts(24)) {
 			t.Errorf("reading %d: %+v", i, r)
 		}
 	}
 	t.Run("an empty list is a complete reply, E34", func(t *testing.T) {
-		for _, r := range CurrentReadings(vpns, model.P2aOutcome{Result: model.ResultOK}, ts(0), 24*sec) {
+		for _, r := range CurrentReadings(vpns, model.P2aOutcome{Result: model.ResultOK}, ts(0), 21*sec) {
 			if r.Kind != model.ReadingAbsent || r.Value != model.ValueNotUp {
 				t.Errorf("reading %+v, want absent", r)
 			}
@@ -943,16 +952,16 @@ func TestR4VPNList(t *testing.T) {
 	})
 	t.Run("kept readings and lookups", func(t *testing.T) {
 		kept := KeptReadings(got)
-		if len(kept) != 3 || kept[0].Current || !got[0].Current || !kept[0].KeptUntil.Equal(ts(27)) {
+		if len(kept) != 3 || kept[0].Current || !got[0].Current || !kept[0].KeptUntil.Equal(ts(24)) {
 			t.Errorf("kept %+v", kept)
 		}
 		if _, ok := FindReading(kept, "nope"); ok {
 			t.Errorf("found a reading of a VPN that is not configured")
 		}
-		if !InForce(kept[0], ts(26)) || InForce(kept[0], ts(27)) || !InForce(got[0], ts(99)) {
+		if !InForce(kept[0], ts(23)) || InForce(kept[0], ts(24)) || !InForce(got[0], ts(99)) {
 			t.Errorf("InForce: wrong edge")
 		}
-		if !ReadsUp(kept, "orders", ts(26)) || ReadsUp(kept, "orders", ts(27)) || ReadsUp(kept, "audit", ts(0)) || ReadsUp(nil, "orders", ts(0)) {
+		if !ReadsUp(kept, "orders", ts(23)) || ReadsUp(kept, "orders", ts(24)) || ReadsUp(kept, "audit", ts(0)) || ReadsUp(nil, "orders", ts(0)) {
 			t.Errorf("ReadsUp: wrong result")
 		}
 	})
@@ -1027,7 +1036,7 @@ func vsite(name string, v model.VPNValue, result model.SiteResult) VPNSite {
 func TestR21(t *testing.T) {
 	resolved := model.ResolvedResult("n")
 	in := func(a, b VPNSite) VPNInput {
-		return VPNInput{Sites: []VPNSite{a, b}, Tick: ts(3), Hold: 15 * sec, Fall: 3}
+		return VPNInput{Sites: []VPNSite{a, b}, Tick: ts(3), Hold: 15 * sec, Fall: 2}
 	}
 	t.Run("rule1", func(t *testing.T) {
 		i := in(vsite("a", model.ValueUp, resolved), vsite("b", model.ValueUp, resolved))
@@ -1143,7 +1152,7 @@ func TestR21(t *testing.T) {
 func TestR22PinnedVPN(t *testing.T) {
 	resolved := model.ResolvedResult("n")
 	pinned := func(a, b VPNSite) VPNOutcome {
-		return ResolveVPN(VPNInput{Pinned: "a", Sites: []VPNSite{a, b}, Tick: ts(3), Hold: 15 * sec, Fall: 3})
+		return ResolveVPN(VPNInput{Pinned: "a", Sites: []VPNSite{a, b}, Tick: ts(3), Hold: 15 * sec, Fall: 2})
 	}
 	t.Run("Up at the pinned site, whatever the other reads", func(t *testing.T) {
 		for _, other := range []model.VPNValue{model.ValueUp, model.ValueStandby, model.ValueNotUp, model.ValueNone} {
@@ -1184,8 +1193,8 @@ func TestR22PinnedVPN(t *testing.T) {
 		f.run(step{at: 3, want: "@orders.val=Up/Up @orders=A/- @orders.open=false orders=dial(a1) orders.as=dial(a2) orders.sa=refuse(standby-unavailable)",
 			nologs: []string{"ERROR", "WARN"}},
 			step{at: 6, in: "a1=A/Down,Standby", want: "@orders=refuse(vpn-not-up) orders=refuse(vpn-not-up)"},
-			step{at: 9, in: "a1=connect a2=connect"}, step{at: 12}, step{at: 15, want: "A=Held(a1,30) orders=refuse(vpn-not-up)"},
-			step{at: 30, want: "@orders=refuse(signal-lost) orders=refuse(signal-lost)"})
+			step{at: 9, in: "a1=connect a2=connect"}, step{at: 12, want: "A=Held(a1,27) orders=refuse(vpn-not-up)"},
+			step{at: 27, want: "@orders=refuse(signal-lost) orders=refuse(signal-lost)"})
 		v, _ := f.store.Snapshot().VPN("orders")
 		if v.PinnedSite != "a" {
 			t.Errorf("pinned site %q in the snapshot", v.PinnedSite)
@@ -1342,9 +1351,9 @@ func TestR23(t *testing.T) {
 			// named-site routes no deadline.
 			step{at: 6, in: "a1=A/Down,Up b1=A/Down,Up", want: "orders=refuse(vpn-not-up) @audit=held(B/A,21) sitea=dial(a1) sitea.sb=dial(a2)"},
 			// Row 6, then rows 8 and 5.
-			step{at: 9, in: "a2=timeout"}, step{at: 12}, step{at: 15, want: "sitea=dial(a1) sitea.sb=refuse(standby-unavailable)"},
-			step{at: 18, in: "a1=timeout"}, step{at: 21}, step{at: 24, want: "sitea=held(a1,39) sitea.sb=refuse(standby-unavailable)"},
-			step{at: 39, want: "sitea=refuse(signal-lost) sitea.sb=refuse(signal-lost)"},
+			step{at: 9, in: "a2=timeout"}, step{at: 12, want: "sitea=dial(a1) sitea.sb=refuse(standby-unavailable)"},
+			step{at: 15, in: "a1=timeout"}, step{at: 18, want: "sitea=held(a1,33) sitea.sb=refuse(standby-unavailable)"},
+			step{at: 33, want: "sitea=refuse(signal-lost) sitea.sb=refuse(signal-lost)"},
 		)
 	})
 	t.Run("SlotsOf and SelectionOf", func(t *testing.T) {
@@ -1415,43 +1424,43 @@ func TestR24Deadlines(t *testing.T) {
 	}
 	t.Run("a connection is judged against the clock", func(t *testing.T) {
 		f := haSteady(t)
-		f.run(step{at: 3, in: "a1=connect"}, step{at: 6}, step{at: 9, want: "main=held(a1,24)"},
-			step{at: 23.9, clock: true, decide: "main=held(a1,24) mgmt=held(a2,24)"},
-			step{at: 24, clock: true, want: "main=held(a1,24)", decide: "main=refuse(signal-lost) mgmt=refuse(signal-lost)"})
+		f.run(step{at: 3, in: "a1=connect"}, step{at: 6, want: "main=held(a1,21)"}, step{at: 18, want: "main=held(a1,21)"},
+			step{at: 20.9, clock: true, decide: "main=held(a1,21) mgmt=held(a2,21)"},
+			step{at: 21, clock: true, want: "main=held(a1,21)", decide: "main=refuse(signal-lost) mgmt=refuse(signal-lost)"})
 	})
 }
 
 func TestR29KeptReadings(t *testing.T) {
-	if KeepFor(3, 3*sec, 15*sec) != 24*sec || KeepFor(5, 2*sec, 0) != 10*sec {
+	if KeepFor(2, 3*sec, 15*sec) != 21*sec || KeepFor(5, 2*sec, 0) != 10*sec {
 		t.Errorf("KeepFor: wrong sum")
 	}
 	// A reload lowers an end, never raises it (E38).
-	if got := LowerEnd(ts(24), ts(0), 12*sec); !got.Equal(ts(12)) {
+	if got := LowerEnd(ts(21), ts(0), 12*sec); !got.Equal(ts(12)) {
 		t.Errorf("lowered end %s, want 12", got)
 	}
-	if got := LowerEnd(ts(24), ts(0), 69*sec); !got.Equal(ts(24)) {
+	if got := LowerEnd(ts(21), ts(0), 66*sec); !got.Equal(ts(21)) {
 		t.Errorf("an end was raised to %s", got)
 	}
 	t.Run("hold 15s to 60s to 30s keeps the first end", func(t *testing.T) {
 		f := dr11(t)
-		f.run(step{at: 3, in: "a1=A/timeout", want: "@orders.val=Up~24/Standby"},
-			step{at: 4, reload: func(s *Settings) { s.Resolution.Hold = 60 * sec }, want: "@orders.val=Up~24/Standby"},
-			step{at: 5, reload: func(s *Settings) { s.Resolution.Hold = 30 * sec }, want: "@orders.val=Up~24/Standby"},
-			step{at: 21, want: "orders=dial(a1,24)"}, step{at: 24, want: "@orders.val=none/Standby orders=refuse(signal-lost)"})
+		f.run(step{at: 3, in: "a1=A/timeout", want: "@orders.val=Up~21/Standby"},
+			step{at: 4, reload: func(s *Settings) { s.Resolution.Hold = 60 * sec }, want: "@orders.val=Up~21/Standby"},
+			step{at: 5, reload: func(s *Settings) { s.Resolution.Hold = 30 * sec }, want: "@orders.val=Up~21/Standby"},
+			step{at: 18, want: "orders=dial(a1,21)"}, step{at: 21, want: "@orders.val=none/Standby orders=refuse(signal-lost)"})
 	})
 	t.Run("the end is set by the values in force at the last current round", func(t *testing.T) {
 		f := dr11(t)
-		f.run(step{at: 3, in: "a1=A/timeout", want: "@orders.val=Up~24/Standby"},
-			// A shorter hold lowers the end to 0 + 9 + 6.
-			step{at: 4, reload: func(s *Settings) { s.Resolution.Hold = 6 * sec }, want: "@orders.val=Up~15/Standby orders=dial(a1,15)"},
+		f.run(step{at: 3, in: "a1=A/timeout", want: "@orders.val=Up~21/Standby"},
+			// A shorter hold lowers the end to 0 + 6 + 6.
+			step{at: 4, reload: func(s *Settings) { s.Resolution.Hold = 6 * sec }, want: "@orders.val=Up~12/Standby orders=dial(a1,12)"},
 			// A longer one does not raise it.
-			step{at: 5, reload: func(s *Settings) { s.Resolution.Hold = 60 * sec }, want: "@orders.val=Up~15/Standby"},
-			step{at: 12, want: "orders=dial(a1,15)"},
-			step{at: 15, want: "@orders.val=none/Standby orders=refuse(signal-lost)"},
-			// A current round stores the end with the new values.
-			step{at: 18, in: "a1=A/Up,Standby"}, step{at: 21, in: "a1=A/timeout", want: "@orders.val=Up~87/Standby"})
+			step{at: 5, reload: func(s *Settings) { s.Resolution.Hold = 60 * sec }, want: "@orders.val=Up~12/Standby"},
+			step{at: 9, want: "orders=dial(a1,12)"},
+			step{at: 12, want: "@orders.val=none/Standby orders=refuse(signal-lost)"},
+			// A current round stores the end with the new values: 15 + 6 + 60.
+			step{at: 15, in: "a1=A/Up,Standby"}, step{at: 18, in: "a1=A/timeout", want: "@orders.val=Up~81/Standby"})
 		n, _ := f.store.Snapshot().Node(model.NodeID{Site: "a", Name: "a1"})
-		if len(n.Readings) != 2 || n.Readings[0].Current || !n.Readings[0].LastCurrent.Equal(f.at(18)) {
+		if len(n.Readings) != 2 || n.Readings[0].Current || !n.Readings[0].LastCurrent.Equal(f.at(15)) {
 			t.Errorf("readings %+v", n.Readings)
 		}
 		if got := f.gauge(model.GaugeVPNSiteValueKept, "orders", "a"); got != 1 {
@@ -1463,12 +1472,12 @@ func TestR29KeptReadings(t *testing.T) {
 		// kept Up it rests on has ended: no slot dials until the next round
 		// gives R21 rule 3 (E59), the standby-site slots included.
 		const refused = "orders=refuse(signal-lost) orders.as=refuse(signal-lost) orders.sa=refuse(signal-lost) orders.ss=refuse(signal-lost)"
-		// The end was 0 + 9 + 15; the tick of the last round is 12.
-		for name, hold := range map[string]time.Duration{"to the tick": 3 * sec, "before the tick": 0} {
+		// The end was 0 + 6 + 15; the tick of the last round is 12.
+		for name, hold := range map[string]time.Duration{"to the tick": 6 * sec, "before the tick": 0} {
 			t.Run(name, func(t *testing.T) {
 				f := dr22(t)
-				f.run(step{at: 3, in: "a1=A/timeout", want: "@orders.val=Up~24/Standby orders=dial(a1,24) orders.as=dial(a2,24) orders.sa=dial(b1,24) orders.ss=dial(b2,24)"},
-					step{at: 6}, step{at: 9}, step{at: 12, want: "orders=dial(a1,24) orders.sa=dial(b1,24)"},
+				f.run(step{at: 3, in: "a1=A/timeout", want: "@orders.val=Up~21/Standby orders=dial(a1,21) orders.as=dial(a2,21) orders.sa=dial(b1,21) orders.ss=dial(b2,21)"},
+					step{at: 6}, step{at: 9}, step{at: 12, want: "orders=dial(a1,21) orders.sa=dial(b1,21)"},
 					step{at: 13, reload: func(s *Settings) { s.Resolution.Hold = hold },
 						want: "A=Resolved(a1) @orders.val=none/Standby @orders=A/B " + refused, decide: refused},
 					step{at: 15, want: "A=Resolved(a1) @orders.val=none/Standby @orders=refuse(signal-lost) " + refused})
@@ -1486,26 +1495,28 @@ func TestR29KeptReadings(t *testing.T) {
 			t.Errorf("EndKept: %+v, from %+v", got, rs)
 		}
 		// a1's VPN list fails from 3 on; its last current round is 0, so its
-		// readings would be kept until 24.
+		// readings would be kept until 21.
 		f := dr21(t)
 		f.run(
 			// A suspect is still the resolved node: its kept Up counts.
-			step{at: 3, in: "a1=N/timeout a2=A/Up,Standby", want: "a1=ACTIVE* A=Resolved(a1) @orders.val=Up~24/Standby orders=dial(a1,24)"},
+			step{at: 3, in: "a1=N/timeout a2=A/Up,Standby", want: "a1=ACTIVE* A=Resolved(a1) @orders.val=Up~21/Standby orders=dial(a1,21)"},
 			// a2 is confirmed: the kept readings of a1 end here ...
-			step{at: 6, want: "A=Resolved(a2) @orders.val=Up/Standby orders=dial(a2)",
+			step{at: 6, want: "a1=NOT_ACTIVE A=Resolved(a2) @orders.val=Up/Standby orders=dial(a2)",
 				logs: []string{"INFO " + MsgKeptEnd + "|site=a|node=a1"}},
+			// The activity goes back: a2 is the suspect target for a round.
+			step{at: 9, in: "a1=A a2=N/Down,Down", want: "a1=NOT_ACTIVE a2=ACTIVE* A=Resolved(a2) @orders.val=not-up/Standby @orders=refuse(vpn-not-up)"},
 			// ... and do not come back when a1 is the resolved node again:
 			// the value is none until its VPN list answers.
-			step{at: 9, in: "a1=A a2=N/Down,Down", want: "A=Resolved(a1) @orders.val=none/Standby @orders=refuse(signal-lost) orders=refuse(signal-lost)",
+			step{at: 12, want: "A=Resolved(a1) @orders.val=none/Standby @orders=refuse(signal-lost) orders=refuse(signal-lost)",
 				nologs: []string{"INFO " + MsgKeptStart, "INFO " + MsgKeptEnd}},
-			step{at: 12, want: "A=Resolved(a1) @orders.val=none/Standby orders=refuse(signal-lost)"},
-			step{at: 15, in: "a1=A/Up,Standby", want: "@orders.val=Up/Standby @orders=A/B orders=dial(a1)"},
+			step{at: 15, want: "A=Resolved(a1) @orders.val=none/Standby orders=refuse(signal-lost)"},
+			step{at: 18, in: "a1=A/Up,Standby", want: "@orders.val=Up/Standby @orders=A/B orders=dial(a1)"},
 		)
 	})
 	t.Run("a node of an HA conflict keeps its readings, R30 point 9", func(t *testing.T) {
 		// a2 claims activity and reads orders Down, so site a counts Up only
 		// through a1, whose VPN list fails from 12 on (last current round 9,
-		// end 33).
+		// end 30).
 		conflict := func(t *testing.T) *fixture {
 			t.Helper()
 			f := dr21(t)
@@ -1514,21 +1525,21 @@ func TestR29KeptReadings(t *testing.T) {
 		}
 		f := conflict(t)
 		f.run(
-			step{at: 12, in: "a1=A/timeout b1=A/Up,Up", want: "@orders.val=Up~33/Up @orders=held(A/B,27) orders=held(a1,21,ha-conflict)"},
+			step{at: 12, in: "a1=A/timeout b1=A/Up,Up", want: "@orders.val=Up~30/Up @orders=held(A/B,27) orders=held(a1,21,ha-conflict)"},
 			// From the deadline a1 is no longer the resolved node, but it is a
 			// node of the conflict: its kept Up keeps the DR conflict alive.
 			step{at: 21, want: "A=Unresolved(ha-conflict) @orders.val=none/Up @orders=held(A/B,27) orders=refuse(ha-conflict)",
 				nologs: []string{"INFO " + MsgKeptEnd}},
 			step{at: 27, want: "A=Unresolved(ha-conflict) @orders=refuse(dr-conflict)"},
-			// The kept Up of a1 ends at 9 + 24.
-			step{at: 33, want: "A=Unresolved(ha-conflict) @orders.val=none/Up @orders=B/- orders=dial(b1)"},
+			// The kept Up of a1 ends at 9 + 21.
+			step{at: 30, want: "A=Unresolved(ha-conflict) @orders.val=none/Up @orders=B/- orders=dial(b1)"},
 		)
 		// The end waits for the first result outside the conflict: a1 reads N
 		// at 24, a2 is the resolved node and a1's kept readings end. They do
 		// not come back with a1 at 27.
 		g := conflict(t)
 		g.run(
-			step{at: 12, in: "a1=A/timeout", want: "@orders.val=Up~33/Standby @orders=A/B orders=held(a1,21,ha-conflict)"},
+			step{at: 12, in: "a1=A/timeout", want: "@orders.val=Up~30/Standby @orders=A/B orders=held(a1,21,ha-conflict)"},
 			step{at: 21, want: "A=Unresolved(ha-conflict) @orders=refuse(ha-conflict)", nologs: []string{"INFO " + MsgKeptEnd}},
 			step{at: 24, in: "a1=N", want: "a1=ACTIVE* A=Resolved(a2) @orders.val=not-up/Standby @orders=refuse(vpn-not-up)",
 				logs: []string{"INFO " + MsgKeptEnd + "|site=a|node=a1"}},
@@ -1545,7 +1556,7 @@ func TestR3PendingSample(t *testing.T) {
 	f := dr11(t)
 	// A request still running gives pending: it neither gives a latest A
 	// nor takes it away (3.1), and the VPN readings are kept.
-	f.run(step{at: 3, in: "a1=pending", want: "a1=ACTIVE A=Resolved(a1) @orders.val=Up~24/Standby orders=dial(a1,24)"})
+	f.run(step{at: 3, in: "a1=pending", want: "a1=ACTIVE A=Resolved(a1) @orders.val=Up~21/Standby orders=dial(a1,21)"})
 	n, _ := f.store.Snapshot().Node(model.NodeID{Site: "a", Name: "a1"})
 	if !IsPending(n.Sample) || n.LatestSettled != model.SampleA || n.Suspect || n.FallRun != 1 || n.P1.Result != model.ResultPending {
 		t.Errorf("node after a pending round: %+v", n)
@@ -1563,7 +1574,7 @@ func TestR5FailureIsNoAnswer(t *testing.T) {
 		// A failure of P1 is a U with its class; of P2a it keeps the
 		// readings and is never an absence.
 		f.run(step{at: 3, in: "a1=" + class + " b1=A/" + class,
-			want: "a1=ACTIVE* b1=ACTIVE @orders.val=Up~24/Standby~24 @orders=A/B @orders.absent=false"})
+			want: "a1=ACTIVE* b1=ACTIVE @orders.val=Up~21/Standby~21 @orders=A/B @orders.absent=false"})
 		a1, _ := f.store.Snapshot().Node(model.NodeID{Site: "a", Name: "a1"})
 		b1, _ := f.store.Snapshot().Node(model.NodeID{Site: "b", Name: "b1"})
 		if a1.Sample.Sample != model.SampleU || string(a1.Sample.Detail) != class || a1.LatestAnswer != model.SampleA ||
@@ -1577,15 +1588,15 @@ func TestR6RejectedCredentials(t *testing.T) {
 	// An auth failure counts like any failure, and the rounds without an
 	// attempt during the backoff count as U.
 	f := haSteady(t)
-	f.run(step{at: 3, in: "a1=auth"}, step{at: 6, in: "a1=backoff", want: "a1=ACTIVE*"},
-		step{at: 9, want: "a1=UNKNOWN A=Held(a1,24)"})
+	f.run(step{at: 3, in: "a1=auth", want: "a1=ACTIVE*"},
+		step{at: 6, in: "a1=backoff", want: "a1=UNKNOWN A=Held(a1,21)"})
 	n, _ := f.store.Snapshot().Node(model.NodeID{Site: "a", Name: "a1"})
 	if n.Sample.Detail != model.ResultBackoff || n.P1.Result != model.ResultBackoff {
 		t.Errorf("node in backoff: %+v", n)
 	}
 	// Backoff on every node is a SEMP outage like a failure on every node.
-	f.run(step{at: 12, in: "a2=auth", logs: []string{"ERROR " + MsgOutage + "|a/a1=backoff|a/a2=auth"}},
-		step{at: 15, in: "a2=backoff", nologs: []string{"ERROR", "INFO " + MsgOutageEnd}})
+	f.run(step{at: 9, in: "a2=auth", logs: []string{"ERROR " + MsgOutage + "|a/a1=backoff|a/a2=auth"}},
+		step{at: 12, in: "a2=backoff", nologs: []string{"ERROR", "INFO " + MsgOutageEnd}})
 	if !f.store.Snapshot().SempOutage().InForce {
 		t.Errorf("no semp-outage while every node is in backoff")
 	}

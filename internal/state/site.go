@@ -36,7 +36,7 @@ func Claims(latestAnswer model.Sample, claimEnd, tick time.Time) bool {
 }
 
 // KeepFor is fall * interval + hold: how long after its tick an A keeps a
-// claim (R30 point 5) and a current round keeps its readings (R29); 24 s at
+// claim (R30 point 5) and a current round keeps its readings (R29); 21 s at
 // defaults.
 func KeepFor(fall int, interval, hold time.Duration) time.Duration {
 	return time.Duration(fall)*interval + hold

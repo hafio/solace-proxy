@@ -81,61 +81,64 @@ func TestSC34ActiveSiteLost(t *testing.T) {
 	lost := func(t *testing.T) *fixture {
 		f := dr11(t)
 		f.run(
-			step{at: 3, in: "a1=pending", want: "a1=ACTIVE @orders.val=Up~24/Standby orders=dial(a1,24)"},
-			step{at: 6, in: "a1=timeout", want: "a1=ACTIVE* @orders.val=Up~24/Standby orders=dial(a1,24)"},
+			step{at: 3, in: "a1=pending", want: "a1=ACTIVE @orders.val=Up~21/Standby orders=dial(a1,21)"},
+			step{at: 6, in: "a1=timeout", want: "a1=UNKNOWN A=Held(a1,21) @orders.val=Up~21/Standby orders=held(a1,21)"},
 		)
 		return f
 	}
-	t.Run("nobody promotes, then P after 24", func(t *testing.T) {
+	t.Run("nobody promotes, then P after 21", func(t *testing.T) {
 		f := lost(t)
 		f.run(
-			step{at: 9, in: "a1=pending", want: "a1=UNKNOWN A=Held(a1,24) @orders.val=Up~24/Standby orders=held(a1,24)"},
-			step{at: 21, in: "a1=timeout", want: "orders=held(a1,24)"},
-			step{at: 24, clock: true, decide: "orders=refuse(signal-lost)"},
-			step{at: 24, in: "a1=pending", want: "A=Unresolved(signal-lost) @orders.val=none/Standby @orders=refuse(signal-lost) orders=refuse(signal-lost)"},
-			step{at: 27, in: "a1=timeout", want: "orders=refuse(signal-lost)"},
-			// P = 28: B reads Up; served from the round after P.
-			step{at: 30, in: "a1=pending b1=A/Up,Up", want: "@orders.val=none/Up @orders=B/- orders=dial(b1)"},
+			step{at: 18, want: "orders=held(a1,21)"},
+			step{at: 21, clock: true, decide: "orders=refuse(signal-lost)"},
+			step{at: 21, want: "A=Unresolved(signal-lost) @orders.val=none/Standby @orders=refuse(signal-lost) orders=refuse(signal-lost)"},
+			step{at: 24, want: "orders=refuse(signal-lost)"},
+			// P = 25: B reads Up; served from the round after P.
+			step{at: 27, in: "b1=A/Up,Up", want: "@orders.val=none/Up @orders=B/- orders=dial(b1)"},
 		)
 	})
 	t.Run("P = 10", func(t *testing.T) {
 		f := lost(t)
 		f.run(
-			step{at: 9, in: "a1=pending", want: "a1=UNKNOWN A=Held(a1,24) orders=held(a1,24)"},
+			step{at: 9, want: "a1=UNKNOWN A=Held(a1,21) orders=held(a1,21)"},
 			// Up kept / Up: conflict, site A held until 27; the route's
 			// deadline is the earlier end of a1's hold and kept reading.
-			step{at: 12, in: "a1=timeout b1=A/Up,Up", want: "@orders.val=Up~24/Up @orders=held(A/B,27) orders=held(a1,24)",
+			step{at: 12, in: "b1=A/Up,Up", want: "@orders.val=Up~21/Up @orders=held(A/B,27) orders=held(a1,21)",
 				logs: []string{"ERROR " + MsgConflict + "|kind=dr-conflict|vpn=orders|held=a"}},
-			step{at: 21, in: "a1=pending", want: "orders=held(a1,24)"},
-			step{at: 24, clock: true, decide: "orders=refuse(signal-lost)"},
-			// The round at 24 ends a1's reading and the conflict with it.
-			step{at: 24, in: "a1=timeout", lag: 2, want: "A=Unresolved(signal-lost) @orders.val=none/Up @orders=B/- orders=dial(b1)",
+			step{at: 18, want: "orders=held(a1,21)"},
+			step{at: 21, clock: true, decide: "orders=refuse(signal-lost)"},
+			// The round at 21 ends a1's reading and the conflict with it.
+			step{at: 21, lag: 2, want: "A=Unresolved(signal-lost) @orders.val=none/Up @orders=B/- orders=dial(b1)",
 				decide: "orders=dial(b1)"},
 		)
 		if n := f.countLogs("WARN " + MsgConflictRefuse); n != 0 {
 			t.Errorf("WARN logged %d times, the conflict deadline never came", n)
 		}
 	})
-	t.Run("B's Up seen in the round at 9: a tie", func(t *testing.T) {
-		f := lost(t)
+	t.Run("B's Up seen in the round at 6: a tie", func(t *testing.T) {
+		f := dr11(t)
 		f.run(
-			// The conflict deadline is 24, as the end of the hold and of the
+			step{at: 3, in: "a1=pending"},
+			// The conflict deadline is 21, as the end of the hold and of the
 			// kept reading: the tie gives the conflict reason (R24).
-			step{at: 9, in: "a1=pending b1=A/Up,Up", want: "A=Held(a1,24) @orders=held(A/B,24) orders=held(a1,24,dr-conflict)"},
-			step{at: 24, clock: true, decide: "orders=refuse(dr-conflict)"},
-			step{at: 24, in: "a1=timeout", want: "@orders=B/- orders=dial(b1)"},
+			step{at: 6, in: "a1=timeout b1=A/Up,Up", want: "A=Held(a1,21) @orders=held(A/B,21) orders=held(a1,21,dr-conflict)"},
+			step{at: 18, want: "orders=held(a1,21,dr-conflict)"},
+			step{at: 21, clock: true, decide: "orders=refuse(dr-conflict)"},
+			step{at: 21, want: "@orders=B/- orders=dial(b1)"},
 		)
 	})
 	t.Run("the conflict deadline comes first", func(t *testing.T) {
 		f := dr11(t)
 		f.run(
-			step{at: 3, in: "a1=pending"},
-			step{at: 6, in: "a1=timeout b1=A/Up,Up", want: "@orders=held(A/B,21) orders=held(a1,21,dr-conflict)"},
-			step{at: 9, in: "a1=pending", want: "A=Held(a1,24) orders=held(a1,21,dr-conflict)"},
-			step{at: 21, clock: true, decide: "orders=refuse(dr-conflict)"},
-			step{at: 21, in: "a1=timeout", want: "@orders=refuse(dr-conflict) orders=refuse(dr-conflict)",
+			// B's Up is seen in a1's pending round: the conflict deadline is
+			// 18, before the end of a1's hold and kept reading (21).
+			step{at: 3, in: "a1=pending b1=A/Up,Up", want: "a1=ACTIVE @orders=held(A/B,18) orders=held(a1,18,dr-conflict)"},
+			step{at: 6, in: "a1=timeout", want: "A=Held(a1,21) orders=held(a1,18,dr-conflict)"},
+			step{at: 15, want: "orders=held(a1,18,dr-conflict)"},
+			step{at: 18, clock: true, decide: "orders=refuse(dr-conflict)"},
+			step{at: 18, want: "@orders=refuse(dr-conflict) orders=refuse(dr-conflict)",
 				logs: []string{"WARN " + MsgConflictRefuse + "|vpn=orders"}},
-			step{at: 24, in: "a1=pending", want: "@orders=B/- orders=dial(b1)"},
+			step{at: 21, want: "@orders=B/- orders=dial(b1)"},
 		)
 	})
 }
@@ -209,7 +212,7 @@ func TestSC38VPNAbsentAtOneSite(t *testing.T) {
 	})
 	t.Run("a failed reply is not absence", func(t *testing.T) {
 		f := dr11(t)
-		f.run(step{at: 3, in: "b1=A/parse", want: "@orders.val=Up/Standby~24 @orders=A/B orders=dial(a1)"})
+		f.run(step{at: 3, in: "b1=A/parse", want: "@orders.val=Up/Standby~21 @orders=A/B orders=dial(a1)"})
 	})
 }
 
@@ -218,8 +221,9 @@ func TestSC39VPNNotReplicatedConfiguredAsReplicated(t *testing.T) {
 		f := newFixture(t, dr11Settings())
 		f.run(
 			step{at: 0, in: "a1=A/Up,Standby b1=A/Up,Up", want: "orders=refuse(starting)"},
-			// Nothing was served before, so nothing is held.
-			step{at: 3, want: "@orders=refuse(dr-conflict) @orders.ep=3-18:- orders=refuse(starting)",
+			// Nothing was served before, so nothing is held: dr-conflict at
+			// once, after the starting of warm-up.
+			step{at: 3, want: "@orders=refuse(dr-conflict) @orders.ep=3-18:- orders=refuse(dr-conflict) warm=false",
 				logs: []string{"ERROR " + MsgConflict + "|vpn=orders|held=\"" + HeldNone + "\""}},
 			step{at: 6, want: "orders=refuse(dr-conflict) orders.sa=refuse(dr-conflict)"},
 			step{at: 30, want: "orders=refuse(dr-conflict)"},
@@ -257,29 +261,29 @@ func TestSC41SempLostOnActiveSiteNode(t *testing.T) {
 	t.Run("a failure at once", func(t *testing.T) {
 		f := dr11(t)
 		f.run(
-			step{at: 3, in: "a1=connect", want: "a1=ACTIVE* @orders.val=Up~24/Standby orders=dial(a1,24) audit=dial(b1)"},
-			step{at: 6, want: "a1=ACTIVE* orders=dial(a1,24)"},
-			step{at: 9, want: "a1=UNKNOWN A=Held(a1,24) @orders.val=Up~24/Standby orders=held(a1,24)",
+			step{at: 3, in: "a1=connect", want: "a1=ACTIVE* @orders.val=Up~21/Standby orders=dial(a1,21) audit=dial(b1)"},
+			step{at: 6, want: "a1=UNKNOWN A=Held(a1,21) @orders.val=Up~21/Standby orders=held(a1,21)",
 				logs: []string{"INFO " + MsgHoldStart}},
-			step{at: 21, want: "orders=held(a1,24) audit=dial(b1)"},
-			step{at: 24, want: "A=Unresolved(signal-lost) @orders.val=none/Standby @orders=refuse(signal-lost) " +
+			step{at: 18, want: "orders=held(a1,21) audit=dial(b1)"},
+			step{at: 21, want: "A=Unresolved(signal-lost) @orders.val=none/Standby @orders=refuse(signal-lost) " +
 				"orders=refuse(signal-lost) @audit=B/- audit=dial(b1)", logs: []string{"INFO " + MsgKeptEnd}},
 			// SEMP readable again: confirmed 3 to 6 s later.
-			step{at: 27, in: "a1=A/Up,Standby", want: "orders=refuse(signal-lost)"},
-			step{at: 30, want: "orders=dial(a1)"},
+			step{at: 24, in: "a1=A/Up,Standby", want: "orders=refuse(signal-lost)"},
+			step{at: 27, want: "orders=dial(a1)"},
 		)
 	})
 	t.Run("a slow VPN list before the fault", func(t *testing.T) {
-		// The list alternated pending and answer: the last current round
-		// is the one at -3, so a1's readings end at 21 (R29, TM11).
+		// The list was pending in the round of a1's last A: the last
+		// current round is the one at -3, so a1's readings end at 18, one
+		// interval before the hold (R29, TM11).
 		f := newFixture(t, dr11Settings())
 		f.run(
 			step{at: -9, in: steadyDR11}, step{at: -6, in: "a1=A/pending"},
-			step{at: -3, in: "a1=A/Up,Standby"}, step{at: 0, in: "a1=A/pending", want: "@orders.val=Up~21/Standby orders=dial(a1,21)"},
-			step{at: 3, in: "a1=connect"}, step{at: 6},
-			step{at: 9, want: "A=Held(a1,24) @orders.val=Up~21/Standby orders=held(a1,21)"},
-			step{at: 18, want: "orders=held(a1,21)"},
-			step{at: 21, want: "A=Held(a1,24) @orders.val=none/Standby @orders=refuse(signal-lost) orders=refuse(signal-lost)"},
+			step{at: -3, in: "a1=A/Up,Standby"}, step{at: 0, in: "a1=A/pending", want: "@orders.val=Up~18/Standby orders=dial(a1,18)"},
+			step{at: 3, in: "a1=connect"},
+			step{at: 6, want: "A=Held(a1,21) @orders.val=Up~18/Standby orders=held(a1,18)"},
+			step{at: 15, want: "orders=held(a1,18)"},
+			step{at: 18, want: "A=Held(a1,21) @orders.val=none/Standby @orders=refuse(signal-lost) orders=refuse(signal-lost)"},
 		)
 	})
 }
@@ -288,21 +292,20 @@ func TestSC42SempLostOnStandbySiteNode(t *testing.T) {
 	t.Run("orders stays on site A", func(t *testing.T) {
 		f := dr11(t)
 		f.run(
-			step{at: 3, in: "b1=connect", want: "@orders.val=Up/Standby~24 @orders=A/B orders=dial(a1) orders.sa=dial(b1,24) audit=dial(b1,24)"},
-			step{at: 6},
-			step{at: 9, want: "B=Held(b1,24) orders=dial(a1) orders.sa=held(b1,24) audit=held(b1,24)"},
+			step{at: 3, in: "b1=connect", want: "@orders.val=Up/Standby~21 @orders=A/B orders=dial(a1) orders.sa=dial(b1,21) audit=dial(b1,21)"},
+			step{at: 6, want: "B=Held(b1,21) orders=dial(a1) orders.sa=held(b1,21) audit=held(b1,21)"},
 			// B's Standby ends: Up at exactly one site either way.
-			step{at: 24, want: "B=Unresolved(signal-lost) @orders.val=Up/none @orders=A/- orders=dial(a1) " +
+			step{at: 21, want: "B=Unresolved(signal-lost) @orders.val=Up/none @orders=A/- orders=dial(a1) " +
 				"orders.sa=refuse(standby-unavailable) audit=refuse(signal-lost)"},
 		)
 	})
 	t.Run("a controlled switchover is not seen", func(t *testing.T) {
 		f := dr11(t)
 		f.run(
-			step{at: 3, in: "b1=connect"}, step{at: 6}, step{at: 9},
+			step{at: 3, in: "b1=connect"}, step{at: 6},
 			// A set standby, B set active: Standby / Standby kept.
-			step{at: 12, in: "a1=A/Standby,Standby", want: "@orders.val=Standby/Standby~24 @orders=refuse(none-active) orders=refuse(none-active)"},
-			step{at: 24, want: "@orders.val=Standby/none @orders=refuse(signal-lost) orders=refuse(signal-lost)"},
+			step{at: 9, in: "a1=A/Standby,Standby", want: "@orders.val=Standby/Standby~21 @orders=refuse(none-active) orders=refuse(none-active)"},
+			step{at: 21, want: "@orders.val=Standby/none @orders=refuse(signal-lost) orders=refuse(signal-lost)"},
 		)
 	})
 }
@@ -311,12 +314,11 @@ func TestSC43SempLostOnBothSitesNodes(t *testing.T) {
 	f := dr11(t)
 	f.run(
 		step{at: 3, in: "a1=connect b1=connect", logs: []string{"ERROR " + MsgOutage}},
-		step{at: 6},
-		step{at: 9, want: "A=Held(a1,24) B=Held(b1,24) orders=held(a1,24) audit=held(b1,24)"},
-		step{at: 21, want: "orders=held(a1,24)"},
-		step{at: 24, want: "orders=refuse(signal-lost) audit=refuse(signal-lost) orders.sa=refuse(signal-lost)"},
-		step{at: 27, in: steadyDR11, want: "orders=refuse(signal-lost)", logs: []string{"INFO " + MsgOutageEnd}},
-		step{at: 30, want: "orders=dial(a1) audit=dial(b1)"},
+		step{at: 6, want: "A=Held(a1,21) B=Held(b1,21) orders=held(a1,21) audit=held(b1,21)"},
+		step{at: 18, want: "orders=held(a1,21)"},
+		step{at: 21, want: "orders=refuse(signal-lost) audit=refuse(signal-lost) orders.sa=refuse(signal-lost)"},
+		step{at: 24, in: steadyDR11, want: "orders=refuse(signal-lost)", logs: []string{"INFO " + MsgOutageEnd}},
+		step{at: 27, want: "orders=dial(a1) audit=dial(b1)"},
 	)
 }
 
@@ -324,10 +326,25 @@ func TestSC44ControlledHAFailoverOnActiveSite(t *testing.T) {
 	t.Run("a1 reads Down from the release", func(t *testing.T) {
 		f := dr22(t)
 		f.run(
+			// vpn-not-up while a1 is the suspect target (one round) ...
 			step{at: 3, in: "a1=N/Down,Down", want: "a1=ACTIVE* a2=NOT_ACTIVE A=Resolved(a1) @orders.val=not-up/Standby orders=refuse(vpn-not-up)"},
-			step{at: 6, in: "a2=A/Up,Standby", want: "a1=ACTIVE* a2=NOT_ACTIVE A=Resolved(a1) @orders.val=not-up/Standby orders=refuse(vpn-not-up)"},
+			// ... then none-active from the round in which a1 leaves ACTIVE
+			// until a2 is confirmed.
+			step{at: 6, in: "a2=A/Up,Standby", want: "a1=NOT_ACTIVE a2=NOT_ACTIVE A=Unresolved(none-active) @orders.val=none/Standby orders=refuse(none-active)"},
 			step{at: 9, want: "a1=NOT_ACTIVE a2=ACTIVE A=Resolved(a2) @orders.val=Up/Standby orders=dial(a2) orders.as=dial(a1)"},
 		)
+	})
+	t.Run("a takeover before the first round after the release", func(t *testing.T) {
+		f := dr22(t)
+		f.run(
+			step{at: 3, in: "a1=N/Down,Down a2=A/Up,Standby", want: "a1=ACTIVE* a2=NOT_ACTIVE A=Resolved(a1) orders=refuse(vpn-not-up)"},
+			// a2 is confirmed in the round in which a1 leaves: no
+			// none-active round.
+			step{at: 6, want: "a1=NOT_ACTIVE a2=ACTIVE A=Resolved(a2) @orders.val=Up/Standby orders=dial(a2) orders.as=dial(a1)"},
+		)
+		if n := f.countLogs("INFO " + MsgSiteResult + "|result=Unresolved"); n != 0 {
+			t.Errorf("site A was unresolved %d times", n)
+		}
 	})
 	t.Run("a1 still reads Up in the round at 3", func(t *testing.T) {
 		f := dr22(t)
@@ -339,28 +356,27 @@ func TestSC45UncontrolledHAFailoverOnActiveSite(t *testing.T) {
 	crash := func(t *testing.T) *fixture {
 		f := dr22(t)
 		f.run(
-			step{at: 3, in: "a1=pending", want: "orders=dial(a1,24)"},
-			step{at: 6, in: "a1=timeout", want: "a1=ACTIVE* orders=dial(a1,24)"},
+			step{at: 3, in: "a1=pending", want: "orders=dial(a1,21)"},
 			// a1's Up is kept while a1 is the resolved node.
-			step{at: 9, in: "a1=pending", want: "A=Held(a1,24) @orders.val=Up~24/Standby orders=held(a1,24)"},
+			step{at: 6, in: "a1=timeout", want: "A=Held(a1,21) @orders.val=Up~21/Standby orders=held(a1,21)"},
 		)
 		return f
 	}
 	t.Run("a2 confirmed within the hold", func(t *testing.T) {
 		f := crash(t)
 		f.run(
-			step{at: 12, in: "a1=timeout a2=A/Up,Standby", want: "a2=NOT_ACTIVE A=Held(a1,24) orders=held(a1,24)"},
+			step{at: 9, in: "a2=A/Up,Standby", want: "a2=NOT_ACTIVE A=Held(a1,21) orders=held(a1,21)"},
 			// From its confirmation a2's own reading is used.
-			step{at: 15, in: "a1=pending", want: "a2=ACTIVE A=Resolved(a2) @orders.val=Up/Standby orders=dial(a2)"},
+			step{at: 12, want: "a2=ACTIVE A=Resolved(a2) @orders.val=Up/Standby orders=dial(a2)"},
 		)
 	})
 	t.Run("a2 not confirmed by the end of the hold", func(t *testing.T) {
 		f := crash(t)
 		f.run(
-			step{at: 21, in: "a1=timeout", want: "orders=held(a1,24)"},
-			step{at: 24, in: "a1=pending", want: "A=Unresolved(signal-lost) orders=refuse(signal-lost)"},
-			step{at: 27, in: "a1=timeout a2=A/Up,Standby", want: "orders=refuse(signal-lost)"},
-			step{at: 30, in: "a1=pending", want: "A=Resolved(a2) orders=dial(a2)"},
+			step{at: 18, want: "orders=held(a1,21)"},
+			step{at: 21, want: "A=Unresolved(signal-lost) orders=refuse(signal-lost)"},
+			step{at: 24, in: "a2=A/Up,Standby", want: "orders=refuse(signal-lost)"},
+			step{at: 27, want: "A=Resolved(a2) orders=dial(a2)"},
 		)
 	})
 }
@@ -372,7 +388,9 @@ func TestSC46HAFailoverOnStandbySite(t *testing.T) {
 		// node: B's value is not-up and there is no standby site.
 		step{at: 3, in: "b1=N/Down,Down", want: "b1=ACTIVE* B=Resolved(b1) @orders.val=Up/not-up @orders=A/- orders=dial(a1) " +
 			"orders.sa=refuse(standby-unavailable) orders.ss=refuse(standby-unavailable)"},
-		step{at: 6, in: "b2=A/Standby,Up", want: "orders=dial(a1) orders.sa=refuse(standby-unavailable)"},
+		// none once b1 has left ACTIVE.
+		step{at: 6, in: "b2=A/Standby,Up", want: "b1=NOT_ACTIVE B=Unresolved(none-active) @orders.val=Up/none orders=dial(a1) " +
+			"orders.sa=refuse(standby-unavailable)"},
 		step{at: 9, want: "B=Resolved(b2) B.sb=b1 @orders=A/B orders=dial(a1) orders.sa=dial(b2) orders.ss=dial(b1) audit=dial(b2)"},
 	)
 }
@@ -381,34 +399,36 @@ func TestSC47HAFailoverAndDRSwitchTogether(t *testing.T) {
 	t.Run("a1 dies and B is promoted while a1 is held, then A returns still active", func(t *testing.T) {
 		f := dr22(t)
 		f.run(
-			step{at: 3, in: "a1=pending"}, step{at: 6, in: "a1=timeout"},
-			step{at: 9, in: "a1=pending", want: "A=Held(a1,24) orders=held(a1,24)"},
-			step{at: 12, in: "a1=timeout b1=A/Up,Up", want: "@orders=held(A/B,27) orders=held(a1,24)"},
-			step{at: 21, want: "orders=held(a1,24)"},
-			step{at: 24, want: "A=Unresolved(signal-lost) @orders=B/- orders=dial(b1) @orders.open=true"},
-			step{at: 27}, step{at: 30}, step{at: 33, want: "@orders.open=true"},
-			// No round has seen the conflict since 21, for `hold`.
-			step{at: 36, want: "@orders.open=false orders=dial(b1)", logs: []string{"INFO " + MsgEpisodeClosed + "|vpn=orders"}},
+			step{at: 3, in: "a1=pending"},
+			step{at: 6, in: "a1=timeout", want: "A=Held(a1,21) orders=held(a1,21)"},
+			step{at: 9, in: "b1=A/Up,Up", want: "@orders=held(A/B,24) orders=held(a1,21)"},
+			step{at: 18, want: "orders=held(a1,21)"},
+			step{at: 21, want: "A=Unresolved(signal-lost) @orders=B/- orders=dial(b1) @orders.open=true"},
+			step{at: 24}, step{at: 27}, step{at: 30, want: "@orders.open=true"},
+			// No round has seen the conflict since 18, for `hold`.
+			step{at: 33, want: "@orders.open=false orders=dial(b1)", logs: []string{"INFO " + MsgEpisodeClosed + "|vpn=orders"}},
 			// A returns still active: SC35, a new conflict that holds B.
-			step{at: 39, in: "a1=A/Up,Standby", want: "a1=UNKNOWN orders=dial(b1)"},
-			step{at: 42, want: "a1=ACTIVE @orders=held(B/-,57) orders=held(b1,57,dr-conflict)"},
-			step{at: 57, want: "orders=refuse(dr-conflict)"},
+			step{at: 36, in: "a1=A/Up,Standby", want: "a1=UNKNOWN orders=dial(b1)"},
+			step{at: 39, want: "a1=ACTIVE @orders=held(B/-,54) orders=held(b1,54,dr-conflict)"},
+			step{at: 54, want: "orders=refuse(dr-conflict)"},
 		)
 	})
 	t.Run("A set standby and B active while B's own HA failover runs", func(t *testing.T) {
 		f := dr22(t)
 		f.run(
-			// B's resolved node does not read Up.
+			// B's resolved node does not read Up ...
 			step{at: 3, in: "a1=A/Standby,Standby b1=N/Down,Down", want: "b1=ACTIVE* @orders.val=Standby/not-up orders=refuse(vpn-not-up)"},
-			step{at: 6, in: "b2=A/Up,Up", want: "orders=refuse(vpn-not-up)"},
+			// ... then B is unresolved: B's reason.
+			step{at: 6, in: "b2=A/Up,Up", want: "B=Unresolved(none-active) @orders=refuse(none-active) orders=refuse(none-active)"},
 			step{at: 9, want: "B=Resolved(b2) @orders=B/A orders=dial(b2)"},
 		)
 	})
 	t.Run("B unresolved meanwhile", func(t *testing.T) {
 		f := dr22(t)
 		f.run(
-			step{at: 3, in: "a1=A/Standby,Standby b1=N/Down,Down"}, step{at: 6},
-			// B's reason.
+			step{at: 3, in: "a1=A/Standby,Standby b1=N/Down,Down"},
+			// B's reason, for as long as no node of B is confirmed.
+			step{at: 6, want: "B=Unresolved(none-active) @orders=refuse(none-active) orders=refuse(none-active)"},
 			step{at: 9, want: "B=Unresolved(none-active) @orders=refuse(none-active) orders=refuse(none-active)"},
 		)
 	})
@@ -418,12 +438,12 @@ func TestSC48SempLostOnHAActiveNodeOfActiveSite(t *testing.T) {
 	t.Run("no HA event", func(t *testing.T) {
 		f := dr22(t)
 		f.run(
-			step{at: 3, in: "a1=connect"}, step{at: 6},
-			step{at: 9, want: "A=Held(a1,24) a2=NOT_ACTIVE orders=held(a1,24)"},
+			step{at: 3, in: "a1=connect"},
+			step{at: 6, want: "A=Held(a1,21) a2=NOT_ACTIVE orders=held(a1,21)"},
 			// a2's reading is not used for routing (R19).
-			step{at: 24, want: "A=Unresolved(signal-lost) @orders.val=none/Standby orders=refuse(signal-lost)"},
-			step{at: 27, in: "a1=A/Up,Standby", want: "orders=refuse(signal-lost)"},
-			step{at: 30, want: "orders=dial(a1)"},
+			step{at: 21, want: "A=Unresolved(signal-lost) @orders.val=none/Standby orders=refuse(signal-lost)"},
+			step{at: 24, in: "a1=A/Up,Standby", want: "orders=refuse(signal-lost)"},
+			step{at: 27, want: "orders=dial(a1)"},
 		)
 		// What a2's P1 says about its mate is shown only (R17).
 		n, _ := f.store.Snapshot().Node(model.NodeID{Site: "a", Name: "a2"})
@@ -434,9 +454,9 @@ func TestSC48SempLostOnHAActiveNodeOfActiveSite(t *testing.T) {
 	t.Run("HA failover meanwhile", func(t *testing.T) {
 		f := dr22(t)
 		f.run(
-			step{at: 3, in: "a1=connect"}, step{at: 6}, step{at: 9},
-			step{at: 12, in: "a2=A/Up,Standby", want: "orders=held(a1,24)"},
-			step{at: 15, want: "A=Resolved(a2) @orders.val=Up/Standby orders=dial(a2)"},
+			step{at: 3, in: "a1=connect"}, step{at: 6},
+			step{at: 9, in: "a2=A/Up,Standby", want: "orders=held(a1,21)"},
+			step{at: 12, want: "A=Resolved(a2) @orders.val=Up/Standby orders=dial(a2)"},
 		)
 	})
 }
@@ -444,9 +464,9 @@ func TestSC48SempLostOnHAActiveNodeOfActiveSite(t *testing.T) {
 func TestSC49SempLostOnBothNodesOfOneSite(t *testing.T) {
 	f := dr22(t)
 	f.run(
-		step{at: 3, in: "a1=connect a2=connect", nologs: []string{"ERROR"}}, step{at: 6},
-		step{at: 9, want: "a1=UNKNOWN a2=UNKNOWN A=Held(a1,24) orders=held(a1,24) audit=dial(b1)"},
-		step{at: 24, want: "A=Unresolved(signal-lost) orders=refuse(signal-lost) @audit=B/- audit=dial(b1)"},
+		step{at: 3, in: "a1=connect a2=connect", nologs: []string{"ERROR"}},
+		step{at: 6, want: "a1=UNKNOWN a2=UNKNOWN A=Held(a1,21) orders=held(a1,21) audit=dial(b1)"},
+		step{at: 21, want: "A=Unresolved(signal-lost) orders=refuse(signal-lost) @audit=B/- audit=dial(b1)"},
 	)
 }
 
@@ -454,18 +474,25 @@ func TestSC50NoHAActiveNodeAtSite(t *testing.T) {
 	t.Run("both nodes read N", func(t *testing.T) {
 		f := dr22(t)
 		f.run(
+			// The suspect is dialled while its own VPN reads Up.
 			step{at: 3, in: "a1=N/Up,Standby", want: "a1=ACTIVE* orders=dial(a1)"},
-			step{at: 6, in: "a1=N/Down,Down", want: "a1=ACTIVE* orders=refuse(vpn-not-up)"},
-			step{at: 9, want: "A=Unresolved(none-active) @orders.val=none/Standby @orders=refuse(none-active) " +
+			step{at: 6, in: "a1=N/Down,Down", want: "A=Unresolved(none-active) @orders.val=none/Standby @orders=refuse(none-active) " +
 				"orders=refuse(none-active) audit=dial(b1)"},
+		)
+	})
+	t.Run("both nodes read N, the suspect's VPN is not Up", func(t *testing.T) {
+		f := dr22(t)
+		f.run(
+			step{at: 3, in: "a1=N/Down,Down", want: "a1=ACTIVE* orders=refuse(vpn-not-up) audit=dial(b1)"},
+			step{at: 6, want: "A=Unresolved(none-active) orders=refuse(none-active) audit=dial(b1)"},
 		)
 	})
 	t.Run("both nodes silent", func(t *testing.T) {
 		f := dr22(t)
 		f.run(
-			step{at: 3, in: "a1=timeout a2=timeout"}, step{at: 6},
-			step{at: 9, want: "A=Held(a1,24) orders=held(a1,24)"},
-			step{at: 24, want: "orders=refuse(signal-lost) audit=dial(b1)"},
+			step{at: 3, in: "a1=timeout a2=timeout"},
+			step{at: 6, want: "A=Held(a1,21) orders=held(a1,21)"},
+			step{at: 21, want: "orders=refuse(signal-lost) audit=dial(b1)"},
 		)
 	})
 }
@@ -479,26 +506,29 @@ func TestSC51ProxyCutOffFromOneSite(t *testing.T) {
 	t.Run("no promotion", func(t *testing.T) {
 		f := cut(t)
 		f.run(
-			step{at: 6}, step{at: 9, want: "A=Held(a1,24) orders=held(a1,24)"},
-			step{at: 24, want: "@orders.val=none/Standby orders=refuse(signal-lost) audit=dial(b1)"},
+			step{at: 6, want: "A=Held(a1,21) orders=held(a1,21)"},
+			step{at: 21, want: "@orders.val=none/Standby orders=refuse(signal-lost) audit=dial(b1)"},
 		)
 	})
 	t.Run("a promotion while A is held", func(t *testing.T) {
 		f := cut(t)
 		f.run(
-			step{at: 6}, step{at: 9},
+			step{at: 6},
 			// A, the site served before, is held.
-			step{at: 12, in: "b1=A/Up,Up", want: "@orders=held(A/B,27) orders=held(a1,24)"},
-			step{at: 24, clock: true, decide: "orders=refuse(signal-lost)"},
-			step{at: 24, want: "@orders=B/- orders=dial(b1)"},
+			step{at: 9, in: "b1=A/Up,Up", want: "@orders=held(A/B,24) orders=held(a1,21)"},
+			step{at: 18, want: "orders=held(a1,21)"},
+			step{at: 21, clock: true, decide: "orders=refuse(signal-lost)"},
+			step{at: 21, want: "@orders=B/- orders=dial(b1)"},
 		)
 	})
 	t.Run("the conflict deadline comes first", func(t *testing.T) {
-		f := cut(t)
+		f := dr22(t)
 		f.run(
-			step{at: 6, in: "b1=A/Up,Up", want: "@orders=held(A/B,21) orders=held(a1,21,dr-conflict)"},
-			step{at: 21, want: "orders=refuse(dr-conflict)"},
-			step{at: 24, want: "orders=dial(b1)"},
+			// The promotion is seen in the round of a1's first failure.
+			step{at: 3, in: "a1=timeout a2=timeout b1=A/Up,Up", want: "a1=ACTIVE* @orders=held(A/B,18) orders=held(a1,18,dr-conflict)"},
+			step{at: 6, want: "A=Held(a1,21) orders=held(a1,18,dr-conflict)"},
+			step{at: 18, want: "orders=refuse(dr-conflict)"},
+			step{at: 21, want: "orders=dial(b1)"},
 		)
 	})
 }
@@ -513,24 +543,25 @@ func TestSC53VPNActiveOnOneNodeSiteLost(t *testing.T) {
 	lost := func(t *testing.T) *fixture {
 		f := dr21(t)
 		f.run(
-			step{at: 3, in: "b1=pending"}, step{at: 6, in: "b1=timeout"},
-			step{at: 9, in: "b1=pending", want: "B=Held(b1,24) audit=held(b1,24)"},
+			step{at: 3, in: "b1=pending"},
+			step{at: 6, in: "b1=timeout", want: "B=Held(b1,21) audit=held(b1,21)"},
 		)
 		return f
 	}
 	t.Run("promoted after the hold", func(t *testing.T) {
 		f := lost(t)
 		f.run(
-			step{at: 24, in: "b1=timeout", want: "audit=refuse(signal-lost)"},
-			step{at: 27, in: "a1=A/Up,Up b1=pending", want: "@audit=A/- audit=dial(a1) audit.as=dial(a2)"},
+			step{at: 21, want: "audit=refuse(signal-lost)"},
+			step{at: 24, in: "a1=A/Up,Up", want: "@audit=A/- audit=dial(a1) audit.as=dial(a2)"},
 		)
 	})
 	t.Run("promoted while b1 is held", func(t *testing.T) {
 		f := lost(t)
 		f.run(
-			step{at: 12, in: "a1=A/Up,Up b1=timeout", want: "@audit=held(B/A,27) audit=held(b1,24)"},
-			step{at: 24, clock: true, decide: "audit=refuse(signal-lost)"},
-			step{at: 24, in: "b1=pending", want: "@audit=A/- audit=dial(a1) audit.as=dial(a2)"},
+			step{at: 9, in: "a1=A/Up,Up", want: "@audit=held(B/A,24) audit=held(b1,21)"},
+			step{at: 18, want: "audit=held(b1,21)"},
+			step{at: 21, clock: true, decide: "audit=refuse(signal-lost)"},
+			step{at: 21, want: "@audit=A/- audit=dial(a1) audit.as=dial(a2)"},
 		)
 	})
 }
