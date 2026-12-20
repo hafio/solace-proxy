@@ -536,5 +536,7 @@ func TestRequestEndAfterShutdown(t *testing.T) {
 	}
 	e.p.cancel()
 	now := e.clock.Now()
-	e.p.request(context.Background(), ns, e.client(spec), model.ProbeRedundancy, 1, now, now.Add(e.probes().Semp.Timeout))
+	limit := now.Add(e.probes().Semp.Timeout)
+	fl := &flight{id: 1, start: now, limit: limit, st: newReqState(limit)}
+	e.p.request(context.Background(), ns, e.client(spec), model.ProbeRedundancy, fl)
 }

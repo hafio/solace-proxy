@@ -24,19 +24,29 @@ import (
 	"github.com/hafio/solace-proxy/internal/model"
 )
 
-// reqState tracks the step a request has reached, for the `timeout` log line
-// (design 4.1: resolve, connect, TLS, send, reply). It is shared between the
-// request goroutine, the dial functions and the trace hooks.
+// reqState tracks the step and the page a request has reached, for the
+// `timeout` log line (design 4.1: resolve, connect, TLS, send, reply). It is
+// shared between the request goroutine, the dial functions, the trace hooks
+// and the runner, which reads it when it ends the request at its limit
+// (runner.expire).
 type reqState struct {
 	mu   sync.Mutex
 	step string
+	page int // the page being fetched: 1 for P1 and for the first page of P2a
 
 	// req is the request's own context and deadline its end on the injected
 	// clock. net/http hands the dial functions a context that keeps only the
 	// values of the request context, so these travel in the state; both are
-	// set before the request is made and never change.
+	// set before the request is made and never change. Only the request's
+	// side reads them.
 	req      context.Context
 	deadline time.Time
+}
+
+// newReqState returns the state of a request whose time limit is limit and
+// that has reached nothing yet: it resolves first.
+func newReqState(limit time.Time) *reqState {
+	return &reqState{step: "resolve", page: 1, deadline: limit}
 }
 
 // join returns a context that ends when ctx ends or when the request's own
@@ -65,6 +75,20 @@ func (s *reqState) get() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.step
+}
+
+// at records the page the request is fetching.
+func (s *reqState) at(page int) {
+	s.mu.Lock()
+	s.page = page
+	s.mu.Unlock()
+}
+
+// reached returns the step and the page the request has come to.
+func (s *reqState) reached() (string, int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.step, s.page
 }
 
 type stateKey struct{}
@@ -295,11 +319,9 @@ func lookup(ctx context.Context, r model.Resolver, host string) ([]netip.Addr, e
 
 // classify turns an error of client.Do or of reading the reply into a
 // failure of R5.
-func (nc *nodeClient) classify(ctx context.Context, st *reqState, page int, err error) *failure {
+func (nc *nodeClient) classify(ctx context.Context, st *reqState, err error) *failure {
 	if timedOut(ctx) {
-		return newFailure(model.ResultTimeout,
-			"the request timed out at step "+st.get(),
-			slog.String("step", st.get()), slog.Int("page", page))
+		return timeoutFailure(st)
 	}
 	var te *tlsError
 	var re *resolveError
@@ -347,6 +369,7 @@ func xmlWhere(err error) string {
 // fetch posts one body and decodes the reply into doc, after the checks of
 // design 4.1 steps 1 and 2 (status, execute-result).
 func (nc *nodeClient) fetch(ctx context.Context, st *reqState, body string, page int, doc replyDoc) *failure {
+	st.at(page)
 	user, pass := nc.creds.get()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, nc.url, strings.NewReader(body))
 	if err != nil { // the URL is built from validated parts: not reachable
@@ -361,7 +384,7 @@ func (nc *nodeClient) fetch(ctx context.Context, st *reqState, body string, page
 	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 	resp, err := nc.client.Do(req)
 	if err != nil {
-		return nc.classify(ctx, st, page, err)
+		return nc.classify(ctx, st, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	switch code := resp.StatusCode; {
@@ -379,7 +402,7 @@ func (nc *nodeClient) fetch(ctx context.Context, st *reqState, body string, page
 	if err != nil {
 		// uncovered: a body read error needs a connection cut inside a reply body, which the fake broker cannot script
 		if timedOut(ctx) {
-			return nc.classify(ctx, st, page, err)
+			return nc.classify(ctx, st, err)
 		}
 		return parseFailure("the reply could not be read: " + err.Error())
 	}

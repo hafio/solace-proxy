@@ -307,7 +307,11 @@ func (e *env) clientWith(spec model.NodeSpec, mutate func(*model.ProbeSpec), vpn
 	return e.p.buildClient(cfg, &nodeState{spec: spec, addrs: &addrCache{}})
 }
 
-// waitBeat spins, without sleeping, until the runner has beaten n times.
+// waitBeat spins, without sleeping, until the runner has beaten n times. The
+// runner beats before it handles the event, so the beat shows that the event
+// was seen, not that it was handled: a test that reads what the handling
+// writes (an observation, a WARN, the malformed counter) waits for that with
+// until, or for a round that counts the result.
 func (e *env) waitBeat(n int64) {
 	e.t.Helper()
 	deadline := time.Now().Add(testkit.Wait)
@@ -349,7 +353,48 @@ func (e *env) run(nc *nodeClient, kind model.ProbeKind) requestResult {
 	ctx, cancel := context.WithTimeout(context.Background(), testkit.Wait)
 	defer cancel()
 	now := e.clock.Now()
-	return nc.run(ctx, kind, now, now.Add(e.probes().Semp.Timeout))
+	return nc.run(ctx, kind, newReqState(now.Add(e.probes().Semp.Timeout)), now)
+}
+
+// heldTimerClock is the fake clock with every new timer set an hour out,
+// whatever was asked for. A request's own timer then never fires, as a timer
+// that is delivered late on a loaded machine, so only the runner, or the
+// request's own end time, finds the limit: the order of the two on the fake
+// clock is otherwise not defined. The runner's close timer is armed by Reset
+// and tickers are untouched, so rounds run as ever; the DNS task and the
+// watchdog, which wait on new timers, stay silent.
+type heldTimerClock struct{ *testkit.FakeClock }
+
+func (c heldTimerClock) NewTimer(time.Duration) model.Timer { return c.FakeClock.NewTimer(time.Hour) }
+
+// holdRequestTimers puts the prober on a heldTimerClock. Call it before the
+// prober, or a runner driven by hand, is started.
+func (e *env) holdRequestTimers() { e.p.d.Clock = heldTimerClock{e.clock} }
+
+// takeReport takes the next report of an ended request off the event queue
+// and does not hand it to the runner. A test that drives the runner by hand
+// holds a report back with it, as when the request's goroutine is descheduled
+// between its result and its report.
+func (e *env) takeReport() endEvent {
+	e.t.Helper()
+	select {
+	case ev := <-e.p.events:
+		return ev
+	case <-time.After(testkit.Wait):
+		e.t.Fatal("no request reported within the deadline")
+		return endEvent{}
+	}
+}
+
+// quiet waits 100 ms of real time, so that a duplicate log line, observation
+// or request from a goroutine that is still on its way has arrived before the
+// test reads again (the absence of an event cannot be waited for on the fake
+// clock).
+func quiet() { time.Sleep(100 * time.Millisecond) }
+
+// durations returns the request durations observed for a node of site a.
+func (e *env) durations(node string, kind model.ProbeKind) []float64 {
+	return e.rec.Observations(model.HistogramProbeDuration, "a", node, kind.String())
 }
 
 // settle waits, without sleeping, until the fake clock holds n timers and

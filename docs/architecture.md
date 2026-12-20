@@ -125,7 +125,11 @@ What exists so far, and what each package must not do:
   `model.RoundResult` per round to the sink. A request's time limit is
   counted from its round's tick, and at a tick or a round close the runner
   first ends every request whose limit has been reached, so with the
-  timeout equal to the interval a request starts at every tick. A rejected credential starts
+  timeout equal to the interval a request starts at every tick. The
+  runner books every request exactly once and alone observes its duration
+  and logs its failure; a result that ended after the limit is the
+  timeout, and a report that arrives after the runner ended the request
+  is dropped. A rejected credential starts
   a per-node backoff shared by both request kinds; a reload ends it. A
   DNS task refreshes addresses (the last good answer is kept) and a
   watchdog emits synthetic results when nothing was published for

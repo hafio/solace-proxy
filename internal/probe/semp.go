@@ -42,18 +42,40 @@ func (r requestResult) p2aOutcome() model.P2aOutcome {
 	return model.P2aOutcome{Result: r.result, Duration: r.duration(), End: r.end}
 }
 
+// timeoutResult is the result of a request that had not ended at its limit:
+// `timeout`, ended at the limit (R3). It carries no reading: what a P2a
+// request had read of its pages is dropped with it (R4). It is the same
+// value whoever found the limit -- the request's own timer, its end time, or
+// the runner at a tick or a round close (runner.expire). A start after the
+// limit is clamped to it, so that no duration is negative (E36).
+func timeoutResult(kind model.ProbeKind, start, limit time.Time, f *failure) requestResult {
+	if start.After(limit) {
+		start = limit
+	}
+	return requestResult{kind: kind, result: model.ResultTimeout, start: start, end: limit, fail: f}
+}
+
 // run makes one request of the given kind under one deadline: name
 // resolution, connect, handshake, send, reply, and for P2a every page (R3,
-// R4). The deadline is limit, a time on the injected clock that the runner
-// counts from the request's tick (R3); start is when the runner started the
-// request. A request that times out has ended at its limit, whenever its
-// timer fired and whoever saw it first: the runner gives an expired request
-// the same result (runner.expire).
-func (nc *nodeClient) run(parent context.Context, kind model.ProbeKind, start, limit time.Time) requestResult {
+// R4). The deadline is the limit of st, a time on the injected clock that the
+// runner counts from the request's tick (R3); start is when the runner
+// started the request.
+//
+// The result is judged by the request's own times, not by which timer or
+// goroutine ran first: a request that has not ended at its limit, by an
+// answer or by a failure, is a `timeout` ended at the limit, also when its
+// timer was late and the answer came in after it. A request whose limit has
+// passed when it gets to run sends nothing (its tick was handled late, E36).
+func (nc *nodeClient) run(parent context.Context, kind model.ProbeKind, st *reqState, start time.Time) requestResult {
+	clock, limit := nc.p.d.Clock, st.deadline
+	left := limit.Sub(clock.Now())
+	if left <= 0 {
+		return timeoutResult(kind, start, limit, unsentFailure(-left))
+	}
 	res := requestResult{kind: kind, start: start}
-	ctx, stop := withDeadline(parent, nc.p.d.Clock, limit.Sub(nc.p.d.Clock.Now()))
+	ctx, stop := withDeadline(parent, clock, left)
 	defer stop()
-	st := &reqState{step: "resolve", req: ctx, deadline: limit}
+	st.req = ctx
 	ctx = context.WithValue(ctx, stateKey{}, st)
 	var f *failure
 	switch kind {
@@ -62,20 +84,19 @@ func (nc *nodeClient) run(parent context.Context, kind model.ProbeKind, start, l
 	default:
 		res.p1, f = nc.p1(ctx, st)
 	}
-	res.end = nc.p.d.Clock.Now()
+	res.end = clock.Now()
 	switch {
-	case f == nil:
-		res.result = model.ResultOK
-	case ctx.Err() != nil && !timedOut(ctx):
+	case f != nil && ctx.Err() != nil && !timedOut(ctx):
 		res.cancelled = true
 		res.result = f.class
 		res.fail = f
+	case res.end.After(limit) || (f != nil && f.class == model.ResultTimeout):
+		return timeoutResult(kind, start, limit, timeoutFailure(st))
+	case f == nil:
+		res.result = model.ResultOK
 	default:
 		res.result = f.class
 		res.fail = f
-		if f.class == model.ResultTimeout {
-			res.end = limit
-		}
 	}
 	return res
 }

@@ -8,11 +8,14 @@ import (
 	"github.com/hafio/solace-proxy/internal/model"
 )
 
-// nodeChanged is the cancel cause of a request whose node was removed or
-// whose identity changed on reload (R27).
+// nodeChanged is the cancel cause of a request that a reload ended: its node
+// was removed, its identity changed, or the new mode does not ask its kind
+// (R27). The request reports nothing and its result is dropped.
 type nodeChanged struct{}
 
-func (nodeChanged) Error() string { return "the node was removed or its identity changed on reload" }
+func (nodeChanged) Error() string {
+	return "a reload removed the node, changed its identity or no longer asks this request"
+}
 
 // flight is one request in flight. Its time limit is counted from its tick
 // and not from the send, so that with the timeout equal to the interval (the
@@ -20,8 +23,9 @@ func (nodeChanged) Error() string { return "the node was removed or its identity
 type flight struct {
 	id     uint64
 	tick   time.Time // the tick it was started at
-	start  time.Time // when the runner started it, at or just after its tick
+	start  time.Time // when the runner started it, at or just after its tick and before its limit
 	limit  time.Time // tick + semp.timeout: at or after it the request has ended
+	st     *reqState // how far it has come, for the WARN when the runner ends it at its limit
 	cancel context.CancelCauseFunc
 }
 
@@ -130,11 +134,7 @@ func (r *runner) loop(ctx context.Context) {
 			r.tick()
 		case <-r.closeTimer.C():
 			r.p.d.RunnerBeat.Beat()
-			r.drain()
-			if r.round != nil {
-				r.expire(r.round.closeAt)
-				r.closeRound()
-			}
+			r.atClose()
 		case ev := <-r.p.events:
 			r.p.d.RunnerBeat.Beat()
 			r.ended(ev)
@@ -175,6 +175,17 @@ func (r *runner) drain() {
 	}
 }
 
+// atClose closes the open round when its close time has come (R2): what was
+// reported by then is taken in, and a request whose limit is the close has
+// ended, before the round is built.
+func (r *runner) atClose() {
+	r.drain()
+	if r.round != nil {
+		r.expire(r.round.closeAt)
+		r.closeRound()
+	}
+}
+
 // expire ends every request whose time limit is at or before at, the tick or
 // the round close the runner is at: the request is cancelled and its result
 // is the timeout, counted as ended at the limit (R3: a request that ends
@@ -183,19 +194,23 @@ func (r *runner) drain() {
 // own timer: that timer and the ticker (or the close timer) fall due at the
 // same instant when the timeout is a whole number of intervals, or one second
 // less, and whichever goroutine ran first would decide whether a new request
-// starts at the tick and which round the timeout counts in. The goroutine of
-// an expired request ends on the cancel; what it reports is dropped by ended,
-// as it is no longer the request in flight. The caller closes the round.
+// starts at the tick and which round the timeout counts in. The timeout is
+// booked here like any result (book), with the step the request had reached.
+// The goroutine of an expired request ends on the cancel; what it reports is
+// dropped by ended, as it is no longer the request in flight, and leaves no
+// trace. The caller closes the round.
 func (r *runner) expire(at time.Time) {
 	for _, ns := range r.order {
-		for _, kind := range kinds(model.ModeDR) { // both kinds, whatever the mode is now
+		// A slot of a kind the mode does not ask is empty (dropUnusedKinds).
+		for _, kind := range kinds(r.cfg.s.Mode) {
 			sl := &ns.slots[kindIndex(kind)]
 			fl := sl.inflight
 			if fl == nil || fl.limit.After(at) {
 				continue
 			}
+			res := timeoutResult(kind, fl.start, fl.limit, timeoutFailure(fl.st))
 			fl.cancel(deadlineError{})
-			r.finish(ns, kind, sl, requestResult{kind: kind, result: model.ResultTimeout, start: fl.start, end: fl.limit})
+			r.finish(ns, kind, sl, res)
 		}
 	}
 }
@@ -247,8 +262,9 @@ func (r *runner) tick() {
 			case ns.bo.active && tick.Before(ns.bo.until):
 				// no attempt this round (R6): the result is `backoff`
 			default:
-				r.start(ns, kind, tick, now, sl)
-				rd.waiting[sl] = ns
+				if r.start(ns, kind, tick, now, sl) {
+					rd.waiting[sl] = ns
+				}
 			}
 		}
 	}
@@ -260,40 +276,48 @@ func (r *runner) tick() {
 	r.closeTimer.Reset(rd.closeAt.Sub(clock.Now()))
 }
 
-// start launches one request in a goroutine of its own. Its time limit is
-// tick + semp.timeout with the timeout in force now (R3; a reload changes it
-// for the next request only, R27).
-func (r *runner) start(ns *nodeState, kind model.ProbeKind, tick, now time.Time, sl *slot) {
+// start launches one request in a goroutine of its own and reports whether
+// it did. Its time limit is tick + semp.timeout with the timeout in force now
+// (R3; a reload changes it for the next request only, R27, E38).
+//
+// A tick is handled less than one interval after its scheduled time, however
+// long the runner stalled, because the missed ticks are skipped (E36). With a
+// timeout below the interval that can be after the limit. Such a request is
+// not sent: the node's result is a `timeout` of no duration, ended at the
+// limit, booked at once and logged as a request that was not sent.
+func (r *runner) start(ns *nodeState, kind model.ProbeKind, tick, now time.Time, sl *slot) bool {
 	r.nextFlight++
+	limit := tick.Add(r.cfg.s.Probes.Semp.Timeout)
+	fl := &flight{id: r.nextFlight, tick: tick, start: now, limit: limit, st: newReqState(limit)}
+	if !limit.After(now) {
+		r.book(ns, kind, sl, fl, timeoutResult(kind, now, limit, unsentFailure(now.Sub(limit))))
+		return false
+	}
 	ctx, cancel := context.WithCancelCause(r.p.root)
-	fl := &flight{id: r.nextFlight, tick: tick, start: now, limit: tick.Add(r.cfg.s.Probes.Semp.Timeout), cancel: cancel}
+	fl.cancel = cancel
 	sl.inflight = fl
 	nc := ns.client
 	r.p.wg.Add(1)
 	go func() {
 		defer r.p.wg.Done()
 		defer cancel(nil)
-		r.p.request(ctx, ns, nc, kind, fl.id, fl.start, fl.limit)
+		r.p.request(ctx, ns, nc, kind, fl)
 	}()
+	return true
 }
 
-// request runs one request and reports it. A cancelled request reports
-// nothing: its result is dropped (R27).
-func (p *Prober) request(ctx context.Context, ns *nodeState, nc *nodeClient, kind model.ProbeKind, id uint64, start, limit time.Time) {
-	res := nc.run(ctx, kind, start, limit)
+// request runs one request and reports its result to the runner. It measures
+// and logs nothing itself: the runner does that when it books the result
+// (runner.book), so a report that comes after the runner ended the request at
+// its limit leaves no trace. A cancelled request reports nothing: its result
+// is dropped (R27).
+func (p *Prober) request(ctx context.Context, ns *nodeState, nc *nodeClient, kind model.ProbeKind, fl *flight) {
+	res := nc.run(ctx, kind, fl.st, fl.start)
 	if res.cancelled {
 		return
 	}
-	site, node := string(ns.spec.Site), string(ns.spec.Name)
-	p.d.Recorder.Observe(model.HistogramProbeDuration, res.duration().Seconds(), site, node, kind.String())
-	if res.malformed > 0 {
-		p.d.Recorder.Add(model.CounterProbeMalformedItems, float64(res.malformed), site, node)
-	}
-	if res.fail != nil && res.fail.class != model.ResultAuth {
-		p.logFailure(ns.spec, kind, res.fail, res.duration())
-	}
 	select {
-	case p.events <- endEvent{ns: ns, kind: kind, id: id, res: res}:
+	case p.events <- endEvent{ns: ns, kind: kind, id: fl.id, res: res}:
 	case <-p.root.Done(): // shutdown: the runner no longer reads events
 	}
 }
@@ -301,7 +325,8 @@ func (p *Prober) request(ctx context.Context, ns *nodeState, nc *nodeClient, kin
 // ended takes in a request that reported its end, and the round closes early
 // when every request it waits for has ended (R2). The report of a request
 // that is no longer the one in flight -- its node was dropped, or the runner
-// had it expire at its limit -- changes nothing.
+// had it expire at its limit -- changes nothing and is not measured or
+// logged: the request was booked already, as the timeout (E63).
 func (r *runner) ended(ev endEvent) {
 	ns := ev.ns
 	if ns.removed {
@@ -316,20 +341,39 @@ func (r *runner) ended(ev endEvent) {
 	}
 }
 
-// finish ends the slot's request in flight with res: it becomes the slot's
-// uncounted result, the auth backoff is updated and the open round no longer
-// waits for it. It reports whether that round now waits for nothing.
+// finish ends the slot's request in flight with res: the result is booked
+// and the open round no longer waits for the request. It reports whether
+// that round now waits for nothing.
 func (r *runner) finish(ns *nodeState, kind model.ProbeKind, sl *slot, res requestResult) bool {
 	fl := sl.inflight
 	sl.inflight = nil
-	sl.uncounted = &res
-	r.updateBackoff(ns, fl, kind, res)
+	r.book(ns, kind, sl, fl, res)
 	if r.round == nil {
 		return false
 	}
 	_, waited := r.round.waiting[sl]
 	delete(r.round.waiting, sl)
 	return waited && len(r.round.waiting) == 0
+}
+
+// book makes res, the result of the request fl, the slot's uncounted result.
+// It is the one place where a request that ended is measured and logged, and
+// it runs once per request, whoever found the end -- the request's own report
+// or the runner at the limit: one duration observation, the malformed items
+// of an answer, and for a failure its one WARN; for `auth` the ERROR or WARN
+// of reject, with the backoff (R6). So the histogram, the log and the backoff
+// always agree with the result that a round counts (E63).
+func (r *runner) book(ns *nodeState, kind model.ProbeKind, sl *slot, fl *flight, res requestResult) {
+	sl.uncounted = &res
+	site, node := string(ns.spec.Site), string(ns.spec.Name)
+	r.p.d.Recorder.Observe(model.HistogramProbeDuration, res.duration().Seconds(), site, node, kind.String())
+	if res.malformed > 0 {
+		r.p.d.Recorder.Add(model.CounterProbeMalformedItems, float64(res.malformed), site, node)
+	}
+	if res.fail != nil && res.fail.class != model.ResultAuth {
+		r.p.logFailure(ns.spec, kind, res.fail, res.duration())
+	}
+	r.updateBackoff(ns, fl, kind, res)
 }
 
 // closeRound builds the round result and hands it over (design 4.2). The
@@ -510,6 +554,33 @@ func (r *runner) applyNodes(cfg *config) {
 	r.states, r.order = next, order
 }
 
+// dropUnusedKinds empties the slots of the request kind that mode does not
+// ask (P2a, in ha mode): a request in flight is cancelled and its result
+// dropped, as for a changed node (R27), a result not yet counted is
+// forgotten, and the open round neither waits for the kind nor reports it.
+// `mode` needs a restart (design 7, E13) and the state store refuses a reload
+// that changes it, but the prober takes the settings it is given: without
+// this a P2a result left from dr mode would be booked in ha mode, and counted
+// as a fresh one in the first round after a change back.
+func (r *runner) dropUnusedKinds(mode model.Mode) {
+	if mode == model.ModeDR {
+		return
+	}
+	for _, ns := range r.order {
+		sl := &ns.slots[kindIndex(model.ProbeMessageVPN)]
+		if sl.inflight != nil {
+			sl.inflight.cancel(nodeChanged{})
+		}
+		*sl = slot{}
+		if r.round != nil {
+			delete(r.round.waiting, sl)
+		}
+	}
+	if r.round != nil {
+		r.round.mode = mode
+	}
+}
+
 // dropNode cancels a node's requests and forgets its results.
 func (r *runner) dropNode(ns *nodeState) {
 	ns.removed = true
@@ -528,6 +599,7 @@ func (r *runner) reload(rq reloadReq) {
 	old := r.cfg
 	r.cfg = rq.cfg
 	r.applyNodes(rq.cfg)
+	r.dropUnusedKinds(rq.cfg.s.Mode)
 	for _, ns := range r.order {
 		if ns.bo.active { // any reload ends every backoff, file changed or not (R6, R27)
 			r.endBackoff(ns, "the configuration was reloaded")
@@ -553,7 +625,7 @@ func (r *runner) reload(rq reloadReq) {
 		r.tick()
 		return
 	}
-	// uncovered: needs a reload that lands between a round open and its last waiting slot
+	// A round that waited only for what the reload dropped closes now.
 	if r.round != nil && len(r.round.waiting) == 0 {
 		r.closeRound()
 	}
