@@ -3,9 +3,11 @@
 Status: decided logic, 2026-12-17, written by the agent for the human;
 revised after two independent reviews; the conflict hold of H34 was
 added on 2026-12-18 (R30) and revised the same day after an independent
-review of R30. `design.md` was rewritten from this document
-on 2026-12-17 and cites its rule ids; this document is normative for the
-decision logic.
+review of R30; the defaults of H39 (`semp.timeout` 3 s, `fall` 2) and the
+rule of H40 (R13 rule 1) were applied on 2026-12-20, with every figure
+and scenario recomputed at them. `design.md` was rewritten from this
+document on 2026-12-17 and cites its rule ids; this document is normative
+for the decision logic.
 
 ## 1. Purpose and how to read it
 
@@ -22,8 +24,12 @@ D3 (the signal) and D11 (the grace) are answered (H30 to H33). H34
 (2026-12-18) changed how a conflict is refused: the originally active
 target is held for `resolution.hold` first (R30). H38 (2026-12-19) changed
 how an HA conflict starts: only on fresh answers (R13 rule 1; its detail
-is O5 item 38, its cost is in 5.2). No decision is open; the agent
-defaults of O5 (6.1) can still be overruled.
+is O5 item 38, its cost is in 5.2). H39 (2026-12-20) changed two
+defaults: `semp.timeout` 3 s and `fall` 2. H40 (2026-12-20) changed what
+a round gives in which one node answers active while the other's answer
+is still running: the node that answers is served at once (R13 rule 1).
+No decision is open; the agent defaults of O5 (6.1) can still be
+overruled.
 
 | Item | Status | Rules |
 | --- | --- | --- |
@@ -36,11 +42,13 @@ defaults of O5 (6.1) can still be overruled.
 | Readiness (`/health-check/readiness`) is dropped, with the health-check port: the agent's choice within the human's "secondary check or not at all" (H31), on the evidence kept in 6.1; the human may restore it as a diagnostic | Agent choice (O5) | P3, R7, R9 removed |
 | The measurements M1 to M11 and the human's statements are the design basis; every capture is a confirmation during the build, never a blocker | Decided (H30, H33) | 2.5, 6.2 |
 | Two actives (H22) are judged on the observed status: two sites whose resolved nodes read `Up`. While a returning or newly promoted site is configured active but does not read `Up` yet, the proxy serves the site that reads `Up`; from the round in which both read `Up` the conflict hold applies (H34, R30): the site that was served keeps new connections for `hold`, then new connections are refused (SC35, SC36). Replaced by H34: "refuses from the round in which both read `Up`" | Agent default (O5); the hold decided by the human (H34) | R21, R30 |
-| The hold of a silent target (R14) applies only to a target that went silent. A target that reads `N` is not held: it stays the target as a suspect for up to `fall` - 1 rounds, leaves `ACTIVE` after `fall` samples (6 to 9 s), then gives `none-active` at once when every node of the site is `NOT_ACTIVE` or `EXCLUDED`, else `signal-lost` (R13 rule 5). A VPN other than `Up` and both sites `Standby` refuse at once; two sites `Up` (and two active nodes) are held by the conflict hold, then refused (H34, R30). When only the VPN list is unreadable, the last readings are kept for up to 24 s (R29), which is not the hold | Agent default (O5) | R13, R14, R21, R29 |
+| The hold of a silent target (R14) applies only to a target that went silent. A target that reads `N` is not held: it stays the target as a suspect for up to `fall` - 1 rounds (one round at defaults), leaves `ACTIVE` after `fall` samples (3 to 6 s), then gives `none-active` at once when every node of the site is `NOT_ACTIVE` or `EXCLUDED`, else `signal-lost` (R13 rule 5). A VPN other than `Up` and both sites `Standby` refuse at once; two sites `Up` (and two active nodes) are held by the conflict hold, then refused (H34, R30). When only the VPN list is unreadable, the last readings are kept for up to 21 s (R29), which is not the hold | Agent default (O5) | R13, R14, R21, R29 |
 | The mate's view (what a node's `show redundancy` says about its mate) is shown in `/status` and logged, not used for routing in v0.1.0 | Agent default (O5) | R17 |
 | A conflict (two active nodes of one site, or two sites reading a VPN `Up`) is not refused at once: the originally active target, the target of the last round published before the conflict, keeps new connections for `resolution.hold` (15 s), then new connections are refused; established connections are left alone. Both for the HA pair and for two DR sites. With no originally active target (a start or restart during the conflict, a refusal before it) the conflict is refused at once. Replaces the "at once" of H22 for conflicts and the "conflicts never hold" of O5 item 7 | Decided by the human (H34, 2026-12-18) | R13, R21, R23, R24, R30 |
-| The detail of R30 after its independent review (2026-12-18): an unread node of an HA conflict still counts for 24 s after its last `A` (the kept claim, the mirror of a kept `Up`); an episode closes only after `hold` without the conflict; an HA conflict at a DR site keeps the DR conflict; after the deadline a conflict that ends on an answer is served at once (no hysteresis); a reload can shorten a conflict hold, never lengthen it or open one | Agent defaults (O5 items 30, 31 and 34 to 37; the main session) | R13, R21, R23, R27, R30 |
-| Only fresh answers start an HA conflict or bring one back: both nodes answered `A` in the round; a node whose answer is still running cannot. The detail is the agent's: the inconclusive round, in which the site's last result stands; slow answers out of step (in the round after an inconclusive one); a running answer that ends in a failure declares nothing (5.2) | Decided by the human (H38); its detail is O5 item 38 | R13 rule 1, R30 points 1 and 5 |
+| The detail of R30 after its independent review (2026-12-18): an unread node of an HA conflict still counts for 21 s after its last `A` (the kept claim, the mirror of a kept `Up`); an episode closes only after `hold` without the conflict; an HA conflict at a DR site keeps the DR conflict; after the deadline a conflict that ends on an answer is served at once (no hysteresis); a reload can shorten a conflict hold, never lengthen it or open one | Agent defaults (O5 items 30, 31 and 34 to 37; the main session) | R13, R21, R23, R27, R30 |
+| Only fresh answers start an HA conflict or bring one back: both nodes answered `A` in the round; a node whose answer is still running cannot. The detail is the agent's: the inconclusive round, which is not a conflict round and never closes an episode (what it gives is H40, next row); slow answers out of step (in the round after an inconclusive one); a running answer that ends in a failure declares nothing (5.2) | Decided by the human (H38); its detail is O5 item 38 | R13 rule 1, R30 points 1 and 5 |
+| Positive confirmation wins over an answer that is still running: in an inconclusive round -- two nodes `ACTIVE`, each with a latest `A`, one answer still running -- the node that gave a fresh `A` is served at once; when both answers are running the last result stands. The brokers decide among themselves who serves; two active nodes at once is not a situation the proxy is designed to arbitrate, and the conflict hold stays as the fail-closed net, not as a designed operating mode | Decided by the human (H40, 2026-12-20). Agent readings (`design.md` E62): the conflict hold kept unchanged; rule 3 limited to the previous target; the hold of R14 for the target only and not ended by a suspect | R13 rules 1, 3 and 5, R14, R30 |
+| Defaults: `probes.semp.timeout` 3 s (was 5 s) and `probes.fall` 2 (was 3). Both stay config keys with their ranges, and the bound of R3 stays; every figure and scenario of this document is recomputed at them | Decided by the human (H39, 2026-12-20) | R3, R10, 3.7, 3.9 |
 | Established connections are never closed by a routing change (H6, H22); a route with no target accepts and resets (H23); per-VPN DR decision (H3); four shapes, at least two brokers (H16, H24); replicas stateless and all active (H25) | Decided earlier | R13, R21, R23, R25 |
 
 Considered and not chosen (2026-12-17):
@@ -56,11 +64,14 @@ Considered and not chosen (2026-12-17):
   configurable secondary: ruled out by the human (H32).
 - Refusing a conflict at once, the reading of H22 until 2026-12-18:
   replaced by the conflict hold (H34, R30).
+- Keeping the node served before through an inconclusive round, the
+  agent's detail of H38 until 2026-12-20: replaced by H40 (the node that
+  answers active is served at once, R13 rule 1).
 
 Reading order: section 2 describes each request, the measurements and what
 each request can and cannot tell; section 3 numbers every rule (R1 to R30)
 and timing figure (TM1 to TM12); section 4 holds the scenarios (SC1 to
-SC70), each citing the rules that decide it; section 5 sums up what the
+SC71), each citing the rules that decide it; section 5 sums up what the
 proxy does, what the 15 s hold costs, and what is left; section 6 lists
 the open point and the confirmation captures.
 
@@ -90,7 +101,20 @@ becomes active/active, it will continue to serve existing traffic and new
 traffic to the originally active node, only after the hold off period, it
 will stop serving new traffic."; asked whether that holds for the HA pair
 only or also for two DR sites reading `Up`: "apply to both"; told the
-five issues of 5.2: "the new issues are ok".
+five issues of 5.2: "the new issues are ok". On 2026-12-20 (H39, H40):
+"each semp call should timeout at 3s. also make action to act after miss
+2 instead. in this case, when a2 already answers active state (at 6), it
+should dial to a2 already since there is positive confirmation from
+another node. only if a2 remains answered but not active, then we try
+again on a1. note that if beginning state both a1&a2 are active, this
+should be refused."; on the round at 12 of SC71: "i would like to change
+12 onwards to refuse since both sites are not active already."; after
+the agent's assessment of the conflicts this could introduce: "note
+that the broker nodes are managing state internally already - when vpn =
+up by any specific node, it means they have determined internally who is
+supposed to serve traffic and there after enabled the vpn. solace nodes
+are not active/active (at least this app is not meant to address that
+scenario)".
 
 ## 2. The signals
 
@@ -98,7 +122,7 @@ five issues of 5.2: "the new issues are ok".
 
 | Id | Request | Asked of | Timeout | Reads |
 | --- | --- | --- | --- | --- |
-| P1 | SEMP v1 `POST /SEMP`, body `<rpc><show><redundancy/></show></rpc>`, management port, Basic auth (F-H7) | every node, every round, every mode | `semp.timeout`, 5 s | `active-standby-role`; activity of the node's own-role virtual router (F-H7, F-H8) |
+| P1 | SEMP v1 `POST /SEMP`, body `<rpc><show><redundancy/></show></rpc>`, management port, Basic auth (F-H7) | every node, every round, every mode | `semp.timeout`, 3 s | `active-standby-role`; activity of the node's own-role virtual router (F-H7, F-H8) |
 | P2a | SEMP v1, body `<rpc><show><message-vpn><vpn-name>*</vpn-name></message-vpn></show></rpc>` (F-R5; one reply with every VPN, M1) | every node, every round, `dr` mode | `semp.timeout`, all pages together | per configured VPN: `name`, `local-status`; `down-reason` logged when present, never parsed; `enabled`, `operational`, `locally-configured` recorded, not used |
 | P2b | removed 2026-12-17: the `replication` form is not asked (H31) | | | |
 | P3 | removed 2026-12-17: readiness is dropped (section 1, 6.1) | | | |
@@ -217,18 +241,18 @@ Does P1 change an outcome of the default route in `dr` mode, compared with
 | --- | --- | --- |
 | steady state; DR switches between confirmed nodes (SC1, SC31 to SC33, SC36 to SC40) | same | same |
 | start, reload, a returning site (SC2, SC3, SC35) | target from the second `A` sample (3 to 5 s at start, TM7); a returning site counts from its node's confirmation | target from the first `Up` reading, one round earlier |
-| SC44 controlled HA failover | a2 dialled from its second `A` sample, 3 to 6 s after it takes over (TM1); `vpn-not-up` before | a2 dialled from its first round reading `Up`, one round earlier, if it reads `Up` at once (C4) |
+| SC44 controlled HA failover | a2 dialled from its second `A` sample, 3 to 6 s after it takes over (TM1); `vpn-not-up`, then `none-active` once a1 has left `ACTIVE`, before | a2 dialled from its first round reading `Up`, one round earlier, if it reads `Up` at once (C4) |
 | SC45 crash | as SC6: failures until a2's second `A` sample | the same, one round shorter |
-| both nodes `N` (SC13, SC50) | the suspect is dialled while it reads `Up`, `vpn-not-up` once it does not, `none-active` from 6 to 9 s | `vpn-not-up` from the first round in which neither reads `Up` |
-| P1 fails while the VPN list answers (the mirror of SC61) | held, then `signal-lost` from 21 to 24 s although the readings are current | served |
+| both nodes `N` (SC13, SC50) | the suspect is dialled while it reads `Up`, `vpn-not-up` once it does not, `none-active` from 3 to 6 s | `vpn-not-up` from the first round in which neither reads `Up` |
+| P1 fails while the VPN list answers (the mirror of SC61) | held, then `signal-lost` from 18 to 21 s although the readings are current | served |
 | SC12, SC59: two nodes of a site report active | the node served before stays the target for `hold`, then `ha-conflict` (R30) | if both read `Up`: no defined target |
 | SC27: two configured nodes reach one broker | `ha-conflict` at once from a start (nothing served before, R30); every new connection reset | both entries return the one broker's `Up`: no defined target, and a pick of the wrong entry dials the wrong data address |
 | a node that P1 calls standby reads `Up` (cross-check row 2) | not dialled | dialled |
 | SC14: monitor node configured | excluded by the role guard (R11) | excluded only if its VPN list does not read `Up` |
 
 So P1 delays a node that turns active by one answered round (its `rise`
-confirmation: 3 s, 6 s with slow SEMP, SC21), and turns a lost P1 into a
-refusal after 21 to 24 s even while the VPN list answers. In exchange it
+confirmation: 3 s, also with slow SEMP, SC21), and turns a lost P1 into a
+refusal after 18 to 21 s even while the VPN list answers. In exchange it
 gives a defined, safe result where the VPN readings contradict the HA
 state (SC12, SC27, SC59, the cross-checks) and keeps a monitor node out
 (SC14). In `ha` mode, and for the standby slots of role-targeted routes,
@@ -290,14 +314,17 @@ completeness; the proxy asks none of them (H31, H32, section 1).
   answered `A` in the round (both samples `A`); or, in the round after an
   inconclusive round (R13 rule 1), the node whose answer was then still
   running answered `A` and the other, which answered `A` then, is now
-  `pending` (answers slower than one round and out of step, R3: the first
+  `pending` (slow answers out of step, R3: the first
   node answered `A` before and after the other's `A`, with only `pending`
   between; agent default). A `pending` sample, a failure or no attempt is
-  never a fresh answer.
+  never a fresh answer. One node's fresh `A` -- its sample in the round
+  is `A` -- beside a node that is `pending` is not fresh answers: it
+  starts no conflict, and it decides an inconclusive round (R13 rule 1,
+  H40).
 - Claim (the kept claim): in an unbroken run of conflict rounds of its
   site (R30 point 5), a node claims activity while its latest answer (`A`,
   `N` or `X`) is `A`, until its claim end, the tick of that `A` + `fall *
-  interval + hold` (24 s), which a reload can lower but never raise (R30
+  interval + hold` (21 s), which a reload can lower but never raise (R30
   point 6), whatever its verdict; the HA mirror of a kept `Up` (R29). It
   sustains a run; it never starts a conflict or brings one back.
 - Site result: `Resolved(n)` (node n is the site's active node),
@@ -363,7 +390,7 @@ completeness; the proxy asks none of them (H31, H32, section 1).
   before that moment counts in the round (R3). The bound is derived, not
   a config key (agent default, O5). The result carries the tick time and
   is published at close.
-- R3 SEMP in flight. A SEMP request times out after `semp.timeout` (5 s).
+- R3 SEMP in flight. A SEMP request times out after `semp.timeout` (3 s).
   The timeout may not exceed 2 x `interval` - 1 s (5 s at the 3 s
   default): `check-config` and load refuse a larger value, naming both
   keys (agent default, O5). At most one request of each kind per node
@@ -381,9 +408,15 @@ completeness; the proxy asks none of them (H31, H32, section 1).
   default, O5). With the timeout bound a node never has two `pending`
   rounds in a row: a request still running at one close has ended by the
   next, except across a ticker restart on reload (`design.md` E38), where
-  a request in flight can leave a node `pending` until its timeout. For
+  a request in flight can leave a node `pending` until its timeout. At
+  the defaults the timeout equals `interval`: every request has ended by
+  the next tick, a new one starts at every tick, and `pending` comes only
+  in a round whose own request is still running at its close while the
+  request of the round before was counted in time (R10). For
   the debounce a `pending` sample counts toward the fall run but does not
-  break the rise run (R10). An answer used is at most `semp.timeout` old.
+  break the rise run (R10). An answer used is at most 2 x `interval` -
+  1 s old (5 s at defaults) at the close of the round that uses it,
+  counted from the start of its request.
 - R4 VPN replies. P2a is read to its last page by following `more-cookie`
   (F-R4), names de-duplicated across pages; all pages run under one
   `semp.timeout`. A reply that stops before its last page is a failure
@@ -427,7 +460,7 @@ completeness; the proxy asks none of them (H31, H32, section 1).
   changed (agent default, O5). A changed credential file is noticed without
   a reload: during backoff the two credential files are hashed at each tick,
   and a changed hash ends the backoff at once (`design.md` E22). Why 60 s:
-  while SEMP is rejected the routes are already refused (after 21 to 24 s),
+  while SEMP is rejected the routes are already refused (after 18 to 21 s),
   so after the operator has fixed the account on the broker the outage would
   otherwise last until the next attempt, up to 5 minutes with a 5-minute
   cap; with a 60 s cap it lasts at most 60 s plus the confirmation, and a
@@ -452,24 +485,46 @@ completeness; the proxy asks none of them (H31, H32, section 1).
   - Rise: `rise` (2) samples `A`, with nothing between them but `pending`
     samples (R3), set `ACTIVE`. An `N`, an `X`, or any other `U` (a
     failure, or no attempt) resets the count (agent default, O5).
-  - Fall: from `ACTIVE`, `fall` (3) consecutive samples that are `N` or
+  - Fall: from `ACTIVE`, `fall` (2) consecutive samples that are `N` or
     `U`, `pending` included, leave it: to `NOT_ACTIVE` when any of them
     was `N`, else to `UNKNOWN`.
   - Outside `ACTIVE`, an `N` sets `NOT_ACTIVE` at once, and `fall`
     consecutive `U` samples, `pending` included, set `UNKNOWN`.
   - A node leaving `EXCLUDED` (R11) becomes `UNKNOWN`, and the answer
     that ends the exclusion counts as its first sample.
-  - Slow SEMP (SC21): answers taking 2 to 3 s (exactly 3 s included,
-    R3) count one round late, every round; answers taking more than 3 s
-    up to 5 s alternate `pending` and `A`. A confirmed node stays
-    `ACTIVE` in both. A node that turns active is confirmed after 6 to
-    9 s, or 9 to 15 s (TM1). In every case a node that stops answering
-    `A` leaves `ACTIVE` at the tick of its last `A` + `fall` x `interval`
-    (9 s) (TM2).
+  - Slow SEMP (SC21). At the defaults a round closes 2 s after its tick
+    (R2) and a request ends within the 3 s timeout, at or before the next
+    tick, so a request starts at every tick (R3). A round's sample is
+    then the result of its own request when that ended within 2 s; else
+    the result of the request of the round before, when that one took
+    more than 2 s and so was not counted yet (one round late); else
+    `pending`. So `pending` comes only in the first slow round, after a
+    round whose request was counted in time, and never twice in a row.
+    Answers that take more than 2 s, under the 3 s timeout, give that one
+    `pending` and then count one round late, every round: a confirmed
+    node stays `ACTIVE` (one miss of two), and a node that turns active
+    is confirmed after 6 to 9 s (TM1). A request that times out is a
+    failed `U` in the next round, unless that round's own request answers
+    within 2 s: that answer is then the latest result, and the timeout is
+    not counted as a sample. After answers counted in time, the round of
+    the timed-out request is `pending`, so one timed-out request is one
+    miss when the next request answers within 2 s, and two misses -- the
+    node leaves `ACTIVE` -- when the next one is slow or times out too. A
+    node whose requests all time out reads `pending` once, then `timeout`
+    every round. An answer cannot take more than 3 s, so the alternation
+    of `pending` and `A` that answers slower than one round gave no
+    longer occurs at the defaults; it needs a `semp.timeout` set above
+    `interval`, which the bound of R3 allows. In every case a node that
+    stops answering `A` leaves `ACTIVE` at the tick of its last `A` +
+    `fall` x `interval` (6 s) (TM2).
   - SEMP that alternates failure and `A`: a confirmed node stays `ACTIVE`
-    (never three non-`A` samples in a row); a node not yet `ACTIVE` never
-    rises, and a route that needs it stays `signal-lost`. This is defined
-    behaviour and accepted (agent default, O5).
+    (never two non-`A` samples in a row); a node not yet `ACTIVE` never
+    rises, and a route that needs it stays `signal-lost`. Requests that
+    alternately time out and answer within 2 s are not this case: they
+    read `pending`, `A`, `pending`, `A` (the timeouts are not counted as
+    samples), and `pending` does not break the rise run, so such a node
+    rises at its second `A`. This is defined behaviour and accepted
+    (agent default, O5).
 - R11 Role guard. An `X` sample marks the node `EXCLUDED` until an answer
   shows `Primary` or `Backup`. An excluded node is never a target and never
   a standby. A standalone broker reports `Primary` (M4, M9) and passes.
@@ -492,49 +547,81 @@ completeness; the proxy asks none of them (H31, H32, section 1).
      nodes `ACTIVE`, each with a latest `A`, outside a run and without
      fresh answers -- an inconclusive round: a node's answer is still
      running, as only `pending` leaves a latest `A` without an `A` in the
-     round -> the site result published last stands for this round,
-     deadlines included (a `Held` keeps its `until`, E35). In practice it
-     is `Resolved` of the node whose answer is running: in the round before
-     it was the site's only `ACTIVE` node with a latest `A` (rule 2). Under
-     H34 the node served before keeps new connections until the picture is
-     definite; resolving the fresh answerer here would make it the
-     originally active side if the silent node turns out to be alive. An
+     round -> positive confirmation wins over an answer that is still
+     running (H40). When exactly one of the two gave a fresh `A` in this
+     round (its sample is `A`; the other is `pending`), the site result is
+     `Resolved` of the node with the fresh `A`, at once. When neither did
+     (both are `pending`), the site result published last stands for this
+     round, deadlines included (a `Held` keeps its `until`, E35); that
+     takes two `pending` rounds in a row for one of the nodes, so it
+     occurs only across a ticker restart on reload and with a `fall` of 3
+     or more (R3, R10). In practice the node with the fresh `A` is the
+     newcomer, confirmed in this round or back from a suspect, and the
+     node whose answer is running is the node served before: in the round
+     before it was the site's only `ACTIVE` node with a latest `A` (rule
+     2). So new connections switch to the newcomer in the round that
+     confirms it, without waiting for the silent node's answer (SC71;
+     SC12, SC64, SC68). The reason (H40): the brokers decide among
+     themselves who serves, and a node that answers active has been given
+     activity; two active nodes at once is not a situation the proxy is
+     designed to arbitrate, and R30 stays as the fail-closed net for it,
+     not as a designed operating mode. The accepted consequence: if the
+     silent node's answer then arrives as `A`, the conflict is declared
+     in the next round, and the held target of R30 is the node served
+     last, which is now the fresh answerer and no longer the node served
+     before the switch (SC12). An
      inconclusive round is not a conflict round: it opens, continues and
      re-times no episode, and it counts as a round without the conflict
      but never closes an episode; the close waits for the next round (R30
      point 1). The next round decides (except across a ticker restart on
-     reload, where a request in flight can leave a node `pending` until
-     its timeout, R3): the running answer has ended, so either both nodes
+     reload with a `fall` of 3 or more, where a request in flight can
+     leave a node `pending` until its timeout and still `ACTIVE`, R3): the
+     running answer has ended, so either both nodes
      give fresh answers or one of them no longer has a latest `A`. So a
      real conflict is declared one round later when the running answer is
-     `A` (unless the other node's request fails then); when it ends in a
-     failure no conflict is declared and rule 2 serves the other node (5.2;
-     O5 item 38). This rule is first match:
+     `A`: on both samples `A`, or, when the node that answered before is
+     itself `pending` then, by the out-of-step test of 3.1, so two slow
+     nodes out of step end in a declared conflict, not in a flip between
+     them; when the other node's request fails then, rule 2 serves the
+     node that answers. When the running answer ends in a
+     failure no conflict is declared and rule 2 keeps the node that
+     answered (5.2; O5 item 38). This rule is first match:
      every case of two nodes `ACTIVE` with a latest `A` ends here, and
      while it matches, rules 2 to 5 are not consulted and the hold of R14
      bounds nothing (R14).
   2. One node `ACTIVE` with a latest `A` (the only one; two end in rule 1)
      -> `Resolved(it)`. A second node `ACTIVE` without a latest `A` beside
-     it is a suspect on its way out and does not count (SC4, SC19, SC56;
+     it is a suspect on its way out and does not count (SC12, SC56, SC63;
      agent default, O5); in an unbroken run of conflict rounds, a node that
      claims activity is never passed over this way (rule 1, R30).
-  3. One node `ACTIVE` without a latest `A` (a suspect), no other `ACTIVE`
-     -> `Resolved(it)`. This is the fall tolerance: a target that reads
-     `N` is still dialled for up to `fall` - 1 rounds (agent default, O5).
+  3. One node `ACTIVE` without a latest `A` (a suspect), no other `ACTIVE`,
+     and it is the previous target -> `Resolved(it)`. This is the fall
+     tolerance: a target that reads `N` is still dialled for up to `fall`
+     - 1 rounds, one round at defaults (agent default, O5). A lone suspect
+     that is not the previous target is passed over, and the result falls
+     to rule 5 (agent default, `design.md` E62).
   4. Two nodes `ACTIVE`, neither with a latest `A` -> the previous target
      if it is one of them, else `Unresolved(signal-lost)` (agent default,
      O5).
-  5. No node `ACTIVE`: if the previous target is `UNKNOWN` and its hold
-     runs (R14) -> `Held(it, end of hold)`; else if every node is
-     `NOT_ACTIVE` or `EXCLUDED` -> `Unresolved(none-active)`, at once, no
-     hold; else `Unresolved(signal-lost)`.
+  5. No node `ACTIVE`, or only a suspect that rule 3 passed over: if the
+     previous target is `UNKNOWN` and its hold runs (R14) -> `Held(it, end
+     of hold)`; else if every node is `NOT_ACTIVE` or `EXCLUDED` ->
+     `Unresolved(none-active)`, at once, no hold; else
+     `Unresolved(signal-lost)`. A suspect that was passed over is still
+     `ACTIVE`, so with it the result is `Held` or `signal-lost`, never
+     `none-active`.
 - R14 The hold of a silent target (`resolution.hold`, 15 s; the one grace of
   H31, whose key also times the conflict hold of R30). It starts when the
   target leaves `ACTIVE` to `UNKNOWN` (every sample of the fall window was
   `U`), and is counted from the tick of the round that carried that verdict:
-  it ends at that tick + `hold`, whenever the round is published. It ends
+  it ends at that tick + `hold`, whenever the round is published. It
+  belongs to the target only: a node that is not the target (the previous
+  target of R13, the node of the site's last `Resolved` or `Held` result,
+  `design.md` E33) when it leaves `ACTIVE` for `UNKNOWN` starts no hold
+  (SC71: a1 at 9; agent default, `design.md` E62). It ends
   earlier when the target answers `N` (it becomes `NOT_ACTIVE`), when
-  another node of the site is confirmed `ACTIVE`, or when the target is
+  another node of the site is confirmed `ACTIVE`, that is `ACTIVE` with a
+  latest `A` (a suspect does not end it; E62), or when the target is
   confirmed `ACTIVE` again; while its site is in a run of conflict rounds
   (R30 point 5), another node's being `ACTIVE` does not end it. At its end:
   `Unresolved(signal-lost)`, in force for new connections from the deadline
@@ -557,7 +644,7 @@ completeness; the proxy asks none of them (H31, H32, section 1).
   answered in that round. Otherwise its last readings stay in force while
   the node is its site's resolved node (Resolved, a suspect included, or
   Held), and until their end: the tick of the last round in which they
-  were current + `fall * interval + hold` (24 s), stored in that round
+  were current + `fall * interval + hold` (21 s), stored in that round
   with the values in force then, which a reload can lower to the new
   formula but never raise (R27, `design.md` E38); then, or when the node
   stops being the resolved node, the site's value is `none`; its kept
@@ -566,11 +653,12 @@ completeness; the proxy asks none of them (H31, H32, section 1).
   for the first result outside the conflict. With a silent
   node they end with the hold (TM3; a reload that raises `hold` lengthens
   that hold, R27, but not the readings, SC70) when P1's last `A` and the
-  last good VPN list fell in the same round; with a slow VPN list that
-  alternated `pending` and answer, its last good round can be one interval
-  earlier, so the readings, and the VPN route with them, end up to one
-  interval before the hold: 18 to 21 s after the event instead of 21 to
-  24 s. With only the VPN list unreadable they end at TM11. A kept `Up`
+  last good VPN list fell in the same round; when the VPN list had no
+  answer in the round of P1's last `A` (it was `pending` there, in its
+  first slow round, or failed), its last good round is one interval
+  earlier, so the readings, and the VPN route with them, end one
+  interval before the hold: 15 to 18 s after the event instead of 18 to
+  21 s. With only the VPN list unreadable they end at TM11. A kept `Up`
   counts as `Up` in R21 for as long as it is kept (agent default, O5). A
   node of an HA conflict keeps its readings in the same way for R21 rule 1,
   whether or not it is the resolved node (R30 point 9).
@@ -612,7 +700,7 @@ completeness; the proxy asks none of them (H31, H32, section 1).
   1. `Up` at both sites, current or kept. A site whose result is
      `Unresolved(ha-conflict)`, or `Held` by R30, while its conflict episode
      is open, counts as `Up` here when a node of its conflict reads the VPN
-     `Up`, current or kept for at most 24 s after the tick of its last
+     `Up`, current or kept for at most 21 s after the tick of its last
      current round (R29; R30 point 9) -> the conflict hold of R30: while the
      VPN has a held picture and the round's tick is before the episode's
      deadline, the held active site and standby site, marked conflict-held,
@@ -707,7 +795,7 @@ completeness; the proxy asks none of them (H31, H32, section 1).
   routing change or a conflict, during the conflict hold or after it (H6,
   H22, H34). A broker may close it (F-D5, U14); a dead peer is closed by
   keepalive and the user timeout (H21).
-- R26 Warm-up. For the first `max(rise, fall)` rounds (three) a route whose
+- R26 Warm-up. For the first `max(rise, fall)` rounds (two) a route whose
   outcome is not a dial resets with `starting` (R23 row 1); the proxy
   reports ready (`/readyz`) when warm-up ends (agent default, O5). Before
   the first round is published every route resets with `starting`; the
@@ -741,8 +829,8 @@ completeness; the proxy asks none of them (H31, H32, section 1).
   round takes effect in full, `pinned_site` included. A changed `interval`, `rise`,
   `fall` or `semp.timeout` is applied as `design.md` 7 states (E38).
 - R28 Backstops. If no round result arrives within `(fall + 1) * interval`
-  (12 s), a watchdog feeds rounds in which every node is `U`; every
-  published state is valid for `(fall + 2) * interval` (15 s), after which
+  (9 s), a watchdog feeds rounds in which every node is `U`; every
+  published state is valid for `(fall + 2) * interval` (12 s), after which
   every route resets with `signal-lost` (`design.md` 4.2, 4.9; agent
   default, O5). The sample the watchdog sets for a node whose round did
   not complete counts as a failed `U`: it resets a rise run and counts
@@ -753,7 +841,14 @@ completeness; the proxy asks none of them (H31, H32, section 1).
   `Up` (R21 rule 1, `dr-conflict`) -- is not refused at once: the
   originally active target keeps new connections for `resolution.hold`
   (15 s), then new connections are refused (H34). Established connections
-  are never closed (R25). It is judged per site for an HA conflict and per
+  are never closed (R25). This rule is a safety net, not a designed
+  operating mode (H40): the brokers decide among themselves who serves, a
+  node that answers active has been given activity, and two active nodes
+  at once is not a situation the proxy is designed to arbitrate. When two
+  nodes give fresh `A` answers all the same, the proxy fails closed: the
+  node served last is held for `hold`, then `ha-conflict`; with nothing
+  served before, as at a start, the conflict is refused at once (SC65).
+  It is judged per site for an HA conflict and per
   VPN for a DR conflict:
   1. Episode. An episode opens at the tick of the first conflict round when
      none is open; its deadline is that tick + `hold`. It closes in the
@@ -786,7 +881,7 @@ completeness; the proxy asks none of them (H31, H32, section 1).
      that computes the site or VPN again and refuses the conflict clears
      the held target of an open episode; one that publishes a kept hold
      past its lowered deadline as `Unresolved` does not (point 6). This is
-     deliberately narrower than the previous target of R13 rules 4 and 5
+     deliberately narrower than the previous target of R13 rules 3 to 5
      (`design.md` E33), which survives `Unresolved` results: a conflict is
      held only for a target that was being served when it began.
   3. Result. In a conflict round whose tick is before the deadline, with a
@@ -817,7 +912,7 @@ completeness; the proxy asks none of them (H31, H32, section 1).
      conflict round (a reload's re-evaluation is not a round, point 6) -- a
      node claims activity while its latest answer (`A`, `N` or `X`;
      failures, rounds without an attempt and `pending` are passed over) is
-     `A` and its claim end, that `A`'s tick + `fall * interval + hold` (24
+     `A` and its claim end, that `A`'s tick + `fall * interval + hold` (21
      s; point 6 for a reload), is after the round's tick, whatever its
      verdict (`ACTIVE`, `UNKNOWN`, or not confirmed again after a reload):
      the HA mirror of a kept `Up` (R29). Two claiming nodes keep the run
@@ -828,7 +923,7 @@ completeness; the proxy asks none of them (H31, H32, section 1).
      identity changed on a reload during the run keeps the claim it had
      until its first answer, never beyond its claim end. An
      `Unresolved(ha-conflict)` result clears the site's previous target
-     until the next `Resolved`, so R13 rules 4 and 5 cannot hand the old
+     until the next `Resolved`, so R13 rules 3 to 5 cannot hand the old
      node out again (`design.md` E33; conservative, intended). So after the
      deadline no rule dials a node of the conflict while both claim; an
      unread node keeps the run going until its claim end, and an SEMP
@@ -841,10 +936,11 @@ completeness; the proxy asks none of them (H31, H32, section 1).
      R3, except across a ticker restart on reload, `design.md` E38, where
      a request in flight can leave a node `pending` until its timeout), so
      it gives no fresh answer again (R13 rule 1, H38). A takeover answered
-     while its request is `pending` makes an inconclusive round, in which
-     the result of the round before stands (the failed node stays the
-     target for that round, and dials to it fail); once its request has
-     failed, R13 rule 2 resolves the other node (SC6, SC64). Two fresh `A`
+     by a node that is `ACTIVE` while the failed node's request is
+     `pending` makes an inconclusive round, in which the node that
+     answered `A` is served at once (R13 rule 1, H40); once the failed
+     node's request has failed, R13 rule 2 keeps the node that answered
+     (SC64, SC71). Two fresh `A`
      in one round mean that each node was active when its request started
      (TM1). With answers counted one round late (R3) the two starts can be
      one interval apart, so a node still `ACTIVE` that takes over between
@@ -855,13 +951,13 @@ completeness; the proxy asks none of them (H31, H32, section 1).
      than its request's start, a node that turns active would still not be
      confirmed by an `A` in the round of the failed node's last `A`
      (`rise` >= 2, 3.9). The cost: if the original node dies during an
-     overlap, the survivor is served only from 24 s after the dead node's
+     overlap, the survivor is served only from 21 s after the dead node's
      last `A` (SC68; O5 item 34); a real conflict whose running answer
      ends in a failure is not declared (5.2; O5 item 38).
   6. One key and reload. `resolution.hold` times this hold and the hold of
      R14; `hold: 0s` turns both off: a conflict is then refused in the round
      that declares it, its episode closes after `fall` rounds without it,
-     and the kept claim (point 5) still lasts `fall * interval` (9 s) after
+     and the kept claim (point 5) still lasts `fall * interval` (6 s) after
      a node's last `A`, where before H34 an unread node ended the conflict
      in the next round. A reload keeps episode state while the site or VPN
      exists. A changed `hold` can shorten an open episode's deadline, never
@@ -923,9 +1019,10 @@ completeness; the proxy asks none of them (H31, H32, section 1).
 
 ### 3.7 Timing defaults and derived figures
 
-Defaults: `interval` 3 s (at least 2 s); `rise` 2 (at least 2); `fall` 3; `hold`
-15 s; `semp.timeout` 5 s (at most 2 x `interval` - 1 s); `limits.dial_timeout`
-5 s; round close `interval` - 1 s = 2 s (R2).
+Defaults: `interval` 3 s (at least 2 s); `rise` 2 (at least 2); `fall` 2; `hold`
+15 s; `semp.timeout` 3 s (at most 2 x `interval` - 1 s); `limits.dial_timeout`
+5 s; round close `interval` - 1 s = 2 s (R2). `fall` 2 and `semp.timeout`
+3 s are the human's (H39, 2026-12-20; they were 3 and 5 s).
 
 Convention: t = 0 is the event, taken just after a round, so rounds fall at
 3, 6, 9 and so on. An event just before a round shortens each figure by up
@@ -935,18 +1032,18 @@ they say otherwise.
 
 | Id | Figure | Value | Derivation |
 | --- | --- | --- | --- |
-| TM1 | A node that turns active is confirmed | 3 to 6 s after it turns active with fast SEMP; 6 to 9 s with answers of 2 to 3 s (exactly 3 s included); 9 to 15 s with answers of more than 3 s up to 5 s | two `A` samples: rounds at 3 and 6; with 2 to 3 s every answer counts one round late; with 3 to 5 s every other round is `pending` and the second `A` comes two rounds after the first (R3, R10, SC21). The 9 to 15 s assume that a reply reflects the broker's state when the request started; if it reflects the state at reply time, the minimum is about 5 to 6 s |
-| TM2 | A node that stops answering `A` leaves `ACTIVE` | always at the tick of its last `A` + `fall` x `interval` (9 s); from the event 6 to 9 s with fast SEMP, about 2 to 8 s with answers of 3 to 5 s (death shortly before an answer is due gives `pending`, `U`, `pending`) | three `N` or `U` samples after the last `A` (`pending` included): rounds at 3, 6, 9 |
-| TM3 | The hold ends (R14) | always at the tick of the target's last `A` + 24 s; from the event 21 to 24 s with fast SEMP, about 17 to 23 s with answers of 3 to 5 s | the tick of the verdict (TM2) plus 15 s |
+| TM1 | A node that turns active is confirmed | 3 to 6 s after it turns active with fast SEMP; 6 to 9 s with answers of 2 to 3 s (more than 2 s, under the 3 s timeout) | two `A` samples: rounds at 3 and 6; with 2 to 3 s every answer counts one round late (R3, R10, SC21). The 6 to 9 s assume that a reply reflects the broker's state when the request started; if it reflects the state at reply time, about 3 to 7 s |
+| TM2 | A node that stops answering `A` leaves `ACTIVE` | always at the tick of its last `A` + `fall` x `interval` (6 s); from the event 3 to 6 s with fast SEMP; with answers of 2 to 3 s about 3 to 7 s for a node that dies and 6 to 9 s for one that answers `N` (each answer counts one round late) | two `N` or `U` samples after the last `A` (`pending` included): rounds at 3 and 6 |
+| TM3 | The hold ends (R14) | always at the tick of the target's last `A` + 21 s; from the event 18 to 21 s with fast SEMP, about 18 to 22 s with answers of 2 to 3 s | the tick of the verdict (TM2) plus 15 s |
 | TM4 | removed 2026-12-17: the role grace ends (one grace, H31) | | |
-| TM5 | A VPN status change is seen | 0 to 3 s; up to about 11 s while SEMP takes 3 to 5 s | next round; with slow SEMP the request running at the change may report the old status, the next starts at the following tick and may take 5 s (R3) |
-| TM6 | Conflict declared | `ha-conflict` 3 to 6 s after the second node claims activity (TM1; from its first `A` for a node still `ACTIVE`, which needs no confirmation); when an answer in that round is still running the round is inconclusive and the next decides (R13 rule 1, R3; SC12): one round (3 s) later when the running answer is `A`; when it ends in a failure no conflict is declared and R13 rule 2 serves the other node (5.2); `dr-conflict` 0 to 3 s after the second site's resolved node reads `Up`, or, for a returning node, from its confirmation: at the earliest 3 to 6 s after it can first answer (SC35) | TM1 for the second node, plus one round when the other node's answer is `pending` then and ends in `A` (fresh answers, H38); one round for a VPN reading |
-| TM7 | Start | first route resolved after the round at 3 s (3 to 5 s); warm-up ends after the round at 6 s (6 to 8 s); `starting` lasts 3 to 8 s; with answers of 2 to 3 s the first route resolves after the round at 6 s; with answers of more than 3 s up to 5 s after the round at 9 s, and routes reset with `signal-lost` from the end of warm-up until then (SC21) | rounds at 0 and 3 give two `A`; three warm-up rounds at 0, 3, 6; each round closes at most 2 s after its tick (TM8) |
+| TM5 | A VPN status change is seen | 0 to 3 s; 3 to 6 s while SEMP takes 2 to 3 s | next round; with slow SEMP the request running at the change may report the old status, and the next one, started at the following tick, counts one round late (R3) |
+| TM6 | Conflict declared | `ha-conflict` 3 to 6 s after the second node claims activity (TM1; from its first `A` for a node still `ACTIVE`, which needs no confirmation); when one node's answer in that round is still running the round is inconclusive: the node that answered `A` is served at once (H40) and the next round decides (R13 rule 1, R3; SC12): the conflict is declared one round (3 s) later when the running answer is `A`, with the node served last as the held target; when it ends in a failure no conflict is declared and R13 rule 2 keeps the node that answered (SC71, 5.2); `dr-conflict` 0 to 3 s after the second site's resolved node reads `Up`, or, for a returning node, from its confirmation: at the earliest 3 to 6 s after it can first answer (SC35) | TM1 for the second node, plus one round when the other node's answer is `pending` then and ends in `A` (fresh answers, H38); one round for a VPN reading |
+| TM7 | Start | first route resolved after the round at 3 s (3 to 5 s); warm-up ends with the same round (3 to 5 s); `starting` lasts 3 to 5 s; with answers of 2 to 3 s the first route resolves after the round at 6 s (about 8 s), and routes reset with `signal-lost` from the end of warm-up (about 5 s) until then (SC21) | rounds at 0 and 3 give two `A`; two warm-up rounds at 0 and 3; each round closes at most 2 s after its tick (TM8) |
 | TM8 | Publication lag | up to 2 s after the tick | a round with a silent node closes at tick + 2 s (R2); the hold and kept-reading deadlines are absolute (R24) |
-| TM9 | Backstops | 12 s, 15 s | R28 |
-| TM10 | Failure window of new connections in a crash (5.2) | from the crash until the new node is confirmed, K + 3 to K + 6 s, for any K: dial failures until the new node is confirmed or the hold ends (21 to 24 s), whichever is first; immediate resets (`signal-lost`) from the end of the hold if the new node is not confirmed by then | TM3 for the change of mode; TM1 counted from the takeover |
-| TM11 | A kept VPN reading ends (R29) | 24 s after the tick of the last round with a good reply; 21 to 24 s after the list stops answering; 18 to 21 s when a slow list alternated `pending` and answer before (R29) | last good round 0 to 3 s before the event (3 to 6 s with a slow list), plus `fall * interval + hold` = 24 s |
-| TM12 | Conflict refused (R30) | `ha-conflict` `hold` after the declaration (TM6): 18 to 21 s after the second node claims activity with fast SEMP; with slow SEMP, TM1's confirmation time plus at most one round (when the running answer is `A`), plus `hold`; when the running answer ends in a failure no conflict is declared and R13 rule 2 serves the other node (5.2); `dr-conflict` 15 to 18 s after the second site's resolved node reads `Up`, or, for a returning node, `hold` after its confirmation (at the earliest 18 to 21 s after it can first answer); at once (TM6) when there is no held target; at TM6 with `hold: 0s`; an unread node of the conflict keeps it refused until its last `A` + 24 s (SC66 to SC68) | the tick of the declaring round (TM6) plus `hold`, in force from the deadline itself (R24); one hold per episode, which closes `hold` after its last conflict round (R30 points 1 and 5) |
+| TM9 | Backstops | 9 s, 12 s | R28 |
+| TM10 | Failure window of new connections in a crash (5.2) | from the crash until the new node is confirmed, K + 3 to K + 6 s, for any K: dial failures until the new node is confirmed or the hold ends (18 to 21 s), whichever is first; immediate resets (`signal-lost`) from the end of the hold if the new node is not confirmed by then | TM3 for the change of mode; TM1 counted from the takeover |
+| TM11 | A kept VPN reading ends (R29) | 21 s after the tick of the last round with a good reply; 18 to 21 s after the list stops answering; 15 to 18 s when the list had no answer in its last round before that (`pending`, its first slow round) (R29) | last good round 0 to 3 s before the event (3 to 6 s when the round before the event had no answer), plus `fall * interval + hold` = 21 s |
+| TM12 | Conflict refused (R30) | `ha-conflict` `hold` after the declaration (TM6): 18 to 21 s after the second node claims activity with fast SEMP; with slow SEMP, TM1's confirmation time plus at most one round (when the running answer is `A`), plus `hold`; when the running answer ends in a failure no conflict is declared and R13 rule 2 keeps the node that answered (5.2); `dr-conflict` 15 to 18 s after the second site's resolved node reads `Up`, or, for a returning node, `hold` after its confirmation (at the earliest 18 to 21 s after it can first answer); at once (TM6) when there is no held target; at TM6 with `hold: 0s`; an unread node of the conflict keeps it refused until its last `A` + 21 s (SC66 to SC68) | the tick of the declaring round (TM6) plus `hold`, in force from the deadline itself (R24); one hold per episode, which closes `hold` after its last conflict round (R30 points 1 and 5) |
 
 K is the real HA takeover time after a crash. It is documented at about
 30 s (F-H10); the human states it is "much shorter in practice" (H31); it
@@ -970,15 +1067,16 @@ well inside 3 s; that is an expectation, not a measurement.
   confirmed only in a round after its first `A`, so even a reply that
   reflected a state later than its request (TM1) cannot put a dead node's
   last `A` and a new node's confirmation in one round (R30 point 5). `1`
-  is refused by `check-config` and load, naming the key. `probes.fall` 3,
-  range 1..10 (R10).
+  is refused by `check-config` and load, naming the key. `probes.fall` 2,
+  range 1..10 (R10; the default was 3, H39).
 - `probes.semp` is required in every mode with both credential files
-  (H30); its `enabled` key goes. New `probes.semp.timeout` (5s, 1s..30s,
+  (H30); its `enabled` key goes. New `probes.semp.timeout` (3s, 1s..30s,
   and at most 2 x `probes.interval` - 1 s; may be above `interval`;
-  `check-config` and load refuse a larger value, naming both keys, R3).
-  With `interval: 2s` the default timeout of 5s violates the bound and is
-  refused at load with an error naming both keys and both values; the
-  operator sets `timeout` to 3s or less.
+  `check-config` and load refuse a larger value, naming both keys, R3;
+  the default was 5s, H39).
+  With `interval: 2s` the bound is 3 s, which the default timeout of 3s
+  meets; a larger timeout is refused at load with an error naming both
+  keys and both values.
 - `resolution.hold` 15s (range 0..10m): the hold of a silent target
   (R14) and the conflict hold (R30); `0s` turns both off. A reload can
   shorten an open conflict episode's deadline, never lengthen it (R30
@@ -1035,14 +1133,13 @@ SC2 Proxy start, no memory.
 | --- | --- | --- | --- | --- |
 | before round 0 closes | - | - | none | reset: starting |
 | 0 | A : UNKNOWN (one `A` of two) | N : NOT_ACTIVE (an `N` sets it at once) | none | reset: starting |
-| 3 (to 5) | A : ACTIVE | NOT_ACTIVE | Resolved(a1) | -> a1 |
-| 6 (to 8) | | | | warm-up over, proxy ready |
+| 3 (to 5) | A : ACTIVE | NOT_ACTIVE | Resolved(a1) | -> a1; warm-up over, proxy ready |
 
 - Active node dead at start: nothing to hold -> reset: `signal-lost` after
   warm-up until a node is confirmed.
 - SEMP failing at start: both nodes stay `UNKNOWN` -> reset: `signal-lost`
   after warm-up until SEMP answers; then TM1.
-- SEMP taking 3 to 5 s at start: SC21.
+- SEMP taking 2 to 3 s at start: SC21.
 - Rules: R10, R13, R26; TM7.
 
 SC3 Config reload.
@@ -1070,15 +1167,18 @@ redundancy switch); a2 takes over at T (not stated in the facts; capture
 | --- | --- | --- | --- | --- |
 | 0 | release | | Resolved(a1) | -> a1 |
 | 3 | N : ACTIVE* | N : NOT_ACTIVE | Resolved(a1) (fall tolerance) | -> a1, rejected |
-| 6 | N : ACTIVE* | A : NOT_ACTIVE (one `A` of two) | Resolved(a1) | -> a1, rejected |
-| 9 | N : NOT_ACTIVE | A : ACTIVE | Resolved(a2) | -> a2 |
+| 6 | N : NOT_ACTIVE | A : NOT_ACTIVE (one `A` of two) | Unresolved(none-active) | reset: none-active |
+| 9 | NOT_ACTIVE | A : ACTIVE | Resolved(a2) | -> a2 |
 
 - a2 is confirmed 3 to 6 s after it takes over (TM1), that is T + 3 to
   T + 6 s after the release.
-- a1 reads `N`, so it is not held: it stays the target as a suspect for up
-  to 6 to 9 s (R13 rule 3) and rejects new connections as a standby
-  (F-H10). If a2 is not confirmed when a1 leaves `ACTIVE`, the route
-  resets with `none-active` from then until a2 is confirmed (R13 rule 5).
+- a1 reads `N`, so it is not held: it stays the target as a suspect for
+  one round, until 3 to 6 s after the release (R13 rule 3), and rejects
+  new connections as a standby (F-H10). If a2 is not confirmed when a1
+  leaves `ACTIVE`, the route resets with `none-active` from then until a2
+  is confirmed (R13 rule 5), here from 6 to 9. Only with a takeover
+  before the first round after the release is a2 confirmed in the round
+  in which a1 leaves, and nothing is refused.
 - Established on a1: whether the broker closes them on release is U14.
 - Operator: INFO lines for verdicts, site result and target change.
 - Rules: R10, R13 rules 2, 3 and 5; TM1, TM2. Unverified: U3, U14.
@@ -1091,9 +1191,8 @@ SC6 Active node crashes; its host gives no TCP answer. a2 takes over at K.
 | t | a1 | a2 | Site A | New connection |
 | --- | --- | --- | --- | --- |
 | 3 | -- (pending) : ACTIVE | N : NOT_ACTIVE | Resolved(a1) | -> a1, dial fails (from the crash at 0) |
-| 6 | -- (timeout) : ACTIVE* | N : NOT_ACTIVE | Resolved(a1) | -> a1, dial fails |
-| 9 | -- : UNKNOWN | N | Held(a1, until 24) | -> a1 (held), dial fails |
-| 24 | | | Unresolved(signal-lost) | reset: signal-lost |
+| 6 | -- (timeout) : UNKNOWN | N | Held(a1, until 21) | -> a1 (held), dial fails |
+| 21 | | | Unresolved(signal-lost) | reset: signal-lost |
 | K + 3 | | A : NOT_ACTIVE (one `A` of two) | | as the row before |
 | K + 6 | | A : ACTIVE | Resolved(a2) | -> a2 |
 
@@ -1101,15 +1200,16 @@ SC6 Active node crashes; its host gives no TCP answer. a2 takes over at K.
   K + 6 s), for any K (TM10). Until the hold ends each dial goes to the
   dead a1, stalls for `dial_timeout` (5 s) and ends with `dial-failed`;
   after it the proxy resets at once with `signal-lost`. When a2 is
-  confirmed before 21 to 24 s it ends the hold, and the `signal-lost` row
+  confirmed before 18 to 21 s it ends the hold, and the `signal-lost` row
   does not occur. The hold changes only how a connection fails (5.2).
-- a1's SEMP requests to a dead host run to the 5 s timeout: rounds
-  alternate `pending` and `timeout`, both `U` (R3, R8), so a1 still leaves
-  `ACTIVE` at 9 (R10). The `pending` round at 3 keeps a1's latest `A`
-  (3.1), so a1 is a suspect only from the timeout at 6. Rounds with a
+- a1's SEMP requests to a dead host run to the 3 s timeout: the round at
+  3 is `pending`, and every round after it counts the timeout of the
+  request before, both `U` (R3, R8), so a1 leaves `ACTIVE` at 6 (R10).
+  The `pending` round at 3 keeps a1's latest `A` (3.1) and the timeout at
+  6 is the second miss, so a1 is never a suspect. Rounds with a
   silent node close 2 s after their tick (TM8).
 - Host up but broker process dead: SEMP gets `connect` refused at once, so
-  a1 is a suspect from 3; same verdict times; dials fail at once instead
+  a1 is a suspect at 3; same verdict times; dials fail at once instead
   of after 5 s.
 - Established on a1: closed by keepalive and the user timeout (H21; U21).
 - Operator: WARN probe failures; INFO hold start, target change; metric
@@ -1122,7 +1222,7 @@ broker still accepts TCP connects, and whether its established connections
 stay open at TCP level, is not known; the client APIs' keepalive (F-T7)
 finds a dead session. Whether the broker's HA takes over a hung node is not
 stated in the facts `[LAB]`; if it does not, new connections reach the
-hung node until 21 to 24 s and reset with `signal-lost` after, until the
+hung node until 18 to 21 s and reset with `signal-lost` after, until the
 operator acts. Rules: R10, R13, R14; TM2, TM3.
 
 SC8 Message spool down on the active node: P1 carries no spool field
@@ -1133,7 +1233,7 @@ messaging on a1 fails at the broker; what still works is not stated.
 Whether the broker fails over on a spool fault is not stated. Operator:
 broker alarms; the proxy does not report the spool. Rules: R8.
 
-SC9 Standby node down: a2 `--` -> `UNKNOWN` after three rounds (6 to 9 s).
+SC9 Standby node down: a2 `--` -> `UNKNOWN` after two rounds (3 to 6 s).
 The default route is unaffected; `active/standby` routes reset with
 `standby-unavailable` (SC56). Operator: WARN, INFO. Rules: R10, R15.
 
@@ -1147,9 +1247,8 @@ SC11 Both nodes down.
 | t | a1 | a2 | Site A | New connection |
 | --- | --- | --- | --- | --- |
 | 3 | -- (pending) : ACTIVE | -- (pending) : NOT_ACTIVE | Resolved(a1) | -> a1, dial fails |
-| 6 | -- (timeout) : ACTIVE* | -- (timeout) : NOT_ACTIVE | Resolved(a1) | -> a1, dial fails |
-| 9 | UNKNOWN | UNKNOWN | Held(a1, until 24) | -> a1 (held), dial fails |
-| 24 | | | Unresolved(signal-lost) | reset: signal-lost |
+| 6 | -- (timeout) : UNKNOWN | -- (timeout) : UNKNOWN | Held(a1, until 21) | -> a1 (held), dial fails |
+| 21 | | | Unresolved(signal-lost) | reset: signal-lost |
 
 - A node that returns active is confirmed after two `A` samples (TM1).
 - Rules: R13 rule 5, R14; TM3.
@@ -1170,38 +1269,45 @@ quorum rule is designed to prevent this, F-H10).
   (TM12), then reset with `ha-conflict`. If a2 reports `N` before the
   deadline, nothing is refused (SC63); a conflict that returns before the
   episode closes keeps the deadline (SC64). If a2's SEMP fails instead of
-  reporting `N`, a2 still counts for 24 s after its last `A` (SC67).
+  reporting `N`, a2 still counts for 21 s after its last `A` (SC67).
 - `active/standby` routes: an HA conflict round has no standby node, so from
   6 they reset with `standby-unavailable` during the hold, then
   `ha-conflict` (R15, R30).
-- One node slow (SC21): with a1's answers taking more than 3 s up to 5 s,
-  a1 is `pending` in the round at 6, in which a2 is confirmed. Only fresh
-  answers declare a conflict (R13 rule 1, H38), so the round is
-  inconclusive and the result of the round at 3 stands.
+- One node slow (SC21): when the round at 6, in which a2 is confirmed, is
+  a1's first slow round (its answer takes more than 2 s for the first
+  time), a1 is `pending` in it. Only fresh answers declare a conflict
+  (R13 rule 1, H38), so the round is inconclusive, and the node that
+  answered `A` is served at once (H40).
 
   | t | a1 | a2 | Site A | New connection |
   | --- | --- | --- | --- | --- |
-  | 6 | -- (pending) : ACTIVE | A : ACTIVE | inconclusive: Resolved(a1) stands | -> a1 |
-  | 9 | A : ACTIVE | A : ACTIVE | conflict declared: Held(a1, until 24) | -> a1 (held) |
+  | 6 | -- (pending) : ACTIVE | A : ACTIVE | inconclusive: Resolved(a2) (R13 rule 1, H40) | -> a2 |
+  | 9 | A : ACTIVE | A : ACTIVE | conflict declared: Held(a2, until 24) | -> a2 (held) |
   | 24 | | | Unresolved(ha-conflict) | reset: ha-conflict |
 
-  One round later than with fast SEMP (TM6, TM12). With both nodes that
-  slow and out of step, for example a2 confirmed at 12 while a1 is
-  `pending` and a1 answering `A` at 15 while a2 is `pending`, the round
-  at 15 follows the inconclusive round at 12 and has fresh answers (a1
-  answered `A` at 9 and 15, around a2's `A` at 12; 3.1): conflict
-  declared at 15, Held(a1, until 30). One round after the inconclusive
-  round when the running answer is `A`; when it ends in a failure no
-  conflict is declared and R13 rule 2 serves the other node (5.2; SC68).
+  Declared one round later than with fast SEMP (TM6, TM12), and the held
+  target is a2, the node served last, no longer a1 (the accepted
+  consequence of H40, R13 rule 1). A node that is steadily slow (every
+  answer 2 to 3 s) is `pending` only in its first slow round and counts
+  one round late after it, so with a steadily slow a1 the conflict is
+  declared at 6 as in the table above, with a1 held. Out of step: when
+  the round at 9 is a2's own first slow round, a2 is `pending` in it
+  while a1 answers `A`; the round at 9 follows the inconclusive round at
+  6 and has fresh answers (a1 answered `A` at 3 and 9, around a2's `A`
+  at 6; 3.1): conflict declared at 9, Held(a2, until 24), not a flip
+  back to a1. When the running answer ends in a failure no conflict is
+  declared and R13 rule 2 keeps the node that answered (5.2; SC68,
+  SC71).
 - Established connections on both nodes: untouched (H7, H22, H34).
 - Operator: ERROR at 6 naming the held a1 and the deadline 21; a WARN at
   21 when the refusal starts (R30); fix the HA pair.
 - Rules: R13 rules 1 and 2, R30; TM6, TM12. Unverified: U11.
 
 SC13 Neither node reports active (activity released and no takeover, or
-redundancy shut on both): a1 reads `N` at 3 and 6 and stays the target
-as a suspect (R13 rule 3: new connections go to a1 and are rejected); it
-is not held; it becomes `NOT_ACTIVE` at 9, and from then the route resets
+redundancy shut on both): a1 reads `N` at 3 and stays the target for
+that round as a suspect (R13 rule 3: new connections go to a1 and are
+rejected); it is not held; it becomes `NOT_ACTIVE` at 6, and from then
+the route resets
 with `none-active`. In `dr` mode the suspect is dialled while its own VPN
 reads `Up` and gives `vpn-not-up` once it does not (as SC44); when it
 leaves, its readings end (R29) and the VPN result takes the site's
@@ -1214,7 +1320,7 @@ monitor m; the real backup is not configured).
 | t | a1 | m | Site A | New connection |
 | --- | --- | --- | --- | --- |
 | first round | A : ACTIVE | X : EXCLUDED | Resolved(a1), no standby | -> a1 |
-| after a1 fails over to the unconfigured backup | N : NOT_ACTIVE after three rounds | EXCLUDED | Unresolved(none-active) | reset: none-active |
+| after a1 fails over to the unconfigured backup | N : NOT_ACTIVE after two rounds | EXCLUDED | Unresolved(none-active) | reset: none-active |
 
 - The `X` row of R8 comes first, so a monitor never counts as active.
 - Operator: ERROR at m's first P1 answer: "not a messaging node; remove it
@@ -1230,30 +1336,32 @@ management port blocked, its credentials or certificate wrong).
 
 | t | a1 | a2 | Site A | New connection |
 | --- | --- | --- | --- | --- |
-| 3, 6 | -- (a failure at once) : ACTIVE* | N : NOT_ACTIVE | Resolved(a1) | -> a1 |
-| 9 | -- : UNKNOWN | | Held(a1, until 24) | -> a1 (held) |
-| 24 | | | Unresolved(signal-lost) | reset: signal-lost |
+| 3 | -- (a failure at once) : ACTIVE* | N : NOT_ACTIVE | Resolved(a1) | -> a1 |
+| 6 | -- : UNKNOWN | | Held(a1, until 21) | -> a1 (held) |
+| 21 | | | Unresolved(signal-lost) | reset: signal-lost |
 | SEMP back at E | A at the rounds after E; ACTIVE at E + 3 to E + 6 | | Resolved(a1) | -> a1 |
 
-- The hold keeps the live a1 in service until 21 to 24 s. After that,
+- The hold keeps the live a1 in service until 18 to 21 s. After that,
   new connections are refused until SEMP is readable and a1 is confirmed
   again, 3 to 6 s after SEMP returns. This is the real cost of the 15 s
   (5.2).
 - The table shows a failure at once (`connect` refused, `auth`, `tls`). A
   port that drops packets gives timeouts instead: the round at 3 is
-  `pending`, a1 keeps its latest `A` there (`ACTIVE`, not a suspect) and is
-  a suspect from 6; same verdict times and routes (R3, R10).
-- SEMP back at E (t = 0 just after a round): with E up to 18 s, a1's
-  second `A` falls in the round at 21 at the latest and ends the hold:
-  no refusal is seen. With E between 18 and 21 s the second `A` falls in
-  the round at 24: refused from the deadline (24) until that round is
-  published, at most 2 s; 3 to 5 s if a request was still hanging when
-  SEMP returned (the first `A` then comes one round later). With E
-  between 21 and 24 s: refused from 24 until the round at 27 is
-  published, 3 to 5 s. Later: refused from 24 until E + 3 to E + 6 s.
-- In `dr` mode the VPN routes of a1 may end up to one interval earlier,
-  18 to 21 s, when its VPN list was slow (R29, SC41).
-- SEMP down on the standby a2 only: a2 `UNKNOWN` after 6 to 9 s; the
+  `pending`, a1 keeps its latest `A` there (`ACTIVE`, not a suspect), and
+  the timeout counted at 6 is its second miss; same verdict times and
+  routes (R3, R10).
+- SEMP back at E (t = 0 just after a round): with E up to 15 s, a1's
+  second `A` falls in the round at 18 at the latest and ends the hold:
+  no refusal is seen. With E between 15 and 18 s the second `A` falls in
+  the round at 21: refused from the deadline (21) until that round is
+  published, at most 2 s (a request has always ended by the next tick,
+  so no request still hanging delays the first `A`, R3). With E
+  between 18 and 21 s: refused from 21 until the round at 24 is
+  published, 3 to 5 s. Later: refused from 21 until E + 3 to E + 6 s.
+- In `dr` mode the VPN routes of a1 end one interval earlier, 15 to
+  18 s, when its VPN list had no answer in the round of the last `A`
+  (R29, SC41).
+- SEMP down on the standby a2 only: a2 `UNKNOWN` after 3 to 6 s; the
   default route is unaffected; `active/standby` resets with
   `standby-unavailable`.
 - Operator: WARN probe failures with their class.
@@ -1262,16 +1370,17 @@ management port blocked, its credentials or certificate wrong).
 SC16 SEMP down on both nodes, no broker event (management network to the
 site cut, SEMP password rotated on the brokers, both certificates
 expired): as SC15 for a1, with a2 also `UNKNOWN`. Reset: `signal-lost`
-from 21 to 24 s (VPN routes in `dr` mode from 18 to 21 s with a slow
-VPN list, R29) until SEMP is readable again and the active node is
-confirmed, 3 to 6 s after SEMP returns (SEMP back between 18 and 24 s:
+from 18 to 21 s (VPN routes in `dr` mode from 15 to 18 s when the VPN
+list had no answer in the round of the last `A`, R29) until SEMP is
+readable again and the active node is confirmed, 3 to 6 s after SEMP
+returns (SEMP back between 15 and 21 s:
 as SC15). This is the cost of 5.2 for the whole group, `ha` mode
 included. Operator: ERROR `semp-outage` (R18) with the failure classes.
 Rules: R10, R13, R14, R18; TM3.
 
 SC17 Controlled failover while SEMP is down on both nodes (SEMP lost at 0,
 release at F, takeover soon after, SEMP back at E): the proxy cannot see
-the failover. a1 is held from 9 until 24, then the route resets with
+the failover. a1 is held from 6 until 21, then the route resets with
 `signal-lost`; new connections after F that reach the held a1 are
 rejected. When SEMP returns before the hold ends, the held a1 reads `N`:
 it becomes `NOT_ACTIVE` and the hold ends at once (R14); a2 has one `A`
@@ -1282,14 +1391,14 @@ E. Rules: R10, R13 rule 5, R14; TM1, TM3.
 
 SC18 Active node crashes while SEMP is down on both nodes (SEMP lost at 0,
 crash at C): a1 was already `U` (SEMP failing); its samples stay `U`, so
-the verdict times do not change: `UNKNOWN` at 9, held until 24, then
+the verdict times do not change: `UNKNOWN` at 6, held until 21, then
 `signal-lost` until SEMP returns at E; the survivor is confirmed at E + 3
-to E + 6. Between C and 24 new connections fail on the dead a1. A
+to E + 6. Between C and 21 new connections fail on the dead a1. A
 survivor whose SEMP is down is `U` (R8). Rules: R8, R10, R14; TM3.
 
 SC19 Failover while SEMP is down on the active node only (a1 `--`, a2's
-SEMP answers): before the event, as SC15 (held, then refusing from 21 to
-24 s).
+SEMP answers): before the event, as SC15 (held, then refusing from 18 to
+21 s).
 
 | Event | Outcome |
 | --- | --- |
@@ -1304,60 +1413,70 @@ SEMP answers).
 | Event | New connection |
 | --- | --- |
 | steady | -> a1 |
-| controlled: a1 releases, a2 takes over | a1 reads `N`: dialled as a suspect and rejected until it is `NOT_ACTIVE` at 6 to 9 s; a2 is `UNKNOWN`, a1 read `N` and is not held -> reset: `signal-lost` until a2's SEMP returns and a2 is confirmed 3 to 6 s later |
-| a1 crashes | dial fails from the crash until a1's hold ends (21 to 24 s); then `signal-lost` until a2's SEMP returns and a2 is confirmed |
+| controlled: a1 releases, a2 takes over | a1 reads `N`: dialled as a suspect and rejected until it is `NOT_ACTIVE` at 3 to 6 s; a2 is `UNKNOWN`, a1 read `N` and is not held -> reset: `signal-lost` until a2's SEMP returns and a2 is confirmed 3 to 6 s later |
+| a1 crashes | dial fails from the crash until a1's hold ends (18 to 21 s); then `signal-lost` until a2's SEMP returns and a2 is confirmed |
 
 - `/status` shows what a1's P1 says about its mate (R17); it does not
   route.
 - Rules: R13 rule 5, R14, R17.
 
-SC21 SEMP slow: answers take 2 to 3 s (exactly 3 s included), or more
-than 3 s up to 5 s. A round without a result while a node's request still
-runs is `pending` for it (R3): sample `U`, not a failure.
+SC21 SEMP slow: answers take 2 to 3 s (more than 2 s, under the 3 s
+timeout), or a request times out. A round without a result while a
+node's request still runs is `pending` for it (R3): sample `U`, not a
+failure. At the defaults a request has ended by the next tick, so
+`pending` comes only in the first slow round (R3, R10).
 
-| SEMP duration | round t | t + 3 | t + 6 | t + 9 | Effect |
+| SEMP | round t | t + 3 | t + 6 | t + 9 | Effect |
 | --- | --- | --- | --- | --- | --- |
-| 2 to 3 s, node `ACTIVE` | pending: `U` (first round only) | `A` (answer of t) | `A` | `A` | one `U`, then `A` every round, one round late |
-| 2 to 3 s, node not yet `ACTIVE` (it turns active just before t) | `N` (answer of t - 3) | `A` (answer of t) | `A`: `ACTIVE` | | confirmed 6 to 9 s after it turns active (TM1) |
-| more than 3 s up to 5 s, node `ACTIVE` | pending: `U` | `A` (the round waits for the request of t until t + 5) | pending: `U` (request started at t + 6) | `A` | `A` every other round; never three non-`A` samples in a row: stays `ACTIVE` |
-| more than 3 s up to 5 s, node not yet `ACTIVE` (failover, start, recovery) | pending | `A` (rise count 1) | pending (count kept, R10) | `A`: `ACTIVE` | confirmed at its second `A`, 9 to 15 s after it turns active (TM1) |
+| answers of 2 to 3 s from t on, node `ACTIVE` | pending: `U` (first slow round only) | `A` (answer of t) | `A` (answer of t + 3) | `A` | one `U`, then `A` every round, one round late: stays `ACTIVE` |
+| answers of 2 to 3 s, node not yet `ACTIVE` (it turns active just before t) | `N` (answer of t - 3) | `A` (answer of t) | `A`: `ACTIVE` | | confirmed 6 to 9 s after it turns active (TM1) |
+| the request of t times out, the next answers within 2 s, node `ACTIVE` | pending: `U` | `A` (its own answer; the timeout is not counted) | `A` | `A` | one miss: stays `ACTIVE` |
+| the request of t times out, the next answers in 2 to 3 s, node `ACTIVE` | pending: `U` | timeout: `U`, `UNKNOWN` | `A` (answer of t + 3; one `A` of two) | `A`: `ACTIVE` | two misses: `UNKNOWN` for two rounds; a target is held meanwhile (R14), so nothing is refused |
+| every request times out, node `ACTIVE` | pending: `U` | timeout: `U`, `UNKNOWN` | timeout | timeout | as SC15 with a port that drops packets; SC22 |
 
 - An `ACTIVE` node keeps a latest `A` (3.1) through its `pending`
-  rounds, so it is never a suspect for them and two active nodes give a
+  round, so it is not a suspect for it, and two active nodes give a
   steady conflict (SC12: held, then `ha-conflict`), not a flap. A
-  `pending` round is no fresh answer (R13 rule 1; SC12), so a conflict is
-  declared one round later when the running answer is `A`; when it ends
-  in a failure no conflict is declared and R13 rule 2 serves the other
-  node (5.2). Inside a run of conflict rounds a `pending` round is a
+  `pending` round is no fresh answer (R13 rule 1; SC12): beside a node
+  that answers `A` it makes an inconclusive round, in which the node
+  that answered is served at once (H40), and a conflict is declared one
+  round later when the running answer is `A`; when it ends in a failure
+  no conflict is declared and R13 rule 2 keeps the node that answered
+  (5.2; SC71). Inside a run of conflict rounds a `pending` round is a
   conflict round like any other, and a failed request does not break the
   run either: the node's claim is kept (R30 point 5).
-- A request that fails (a timeout after 5 s) is a `U` that resets the
+- A request that fails (a timeout after 3 s) is a `U` that resets the
   rise count. A node that dies leaves `ACTIVE` at the tick of its last
-  `A` + 9 s (TM2): with answers of 3 to 5 s, death shortly before an
-  answer is due gives `pending`, `U`, `pending` and a verdict about 2 s
-  after the death; at most about 8 s.
+  `A` + 6 s (TM2): with answers of 2 to 3 s the last `A` counts one
+  round late, the timeout of the request that was running at the death
+  counts in the round after it (the node is a suspect for that round)
+  and the next timeout is the second miss: a verdict about 3 to 7 s
+  after the death.
 - SEMP that alternates failure and `A`: a confirmed node stays `ACTIVE`;
   a node not yet `ACTIVE` never rises and its route stays `signal-lost`
-  (R10; accepted).
-- Controlled failover with answers of 3 to 5 s (SC4): a1 leaves `ACTIVE`
-  9 s after the tick of its last `A`; a2 is confirmed 9 to 15 s after it
-  takes over; in between the route resets with `none-active`.
-- Start with answers of more than 3 s up to 5 s (SC2): the first `A`
-  counts in the round at 3, the second in the round at 9; warm-up ends
-  after the round at 6, so routes reset with `signal-lost` from about 8 s
-  until the round at 9 is published (about 9 to 11 s).
+  (R10; accepted). Requests that alternately time out and answer within
+  2 s read `pending`, `A`: such a node does rise (R10).
+- Controlled failover with answers of 2 to 3 s (SC4): a1 leaves `ACTIVE`
+  6 s after the tick of its last `A`, 6 to 9 s after the release; a2 is
+  confirmed 6 to 9 s after it takes over; in between the route resets
+  with `none-active`.
+- Start with answers of 2 to 3 s (SC2): the round at 0 is `pending`, the
+  first `A` counts in the round at 3 and the second in the round at 6;
+  warm-up ends with the round at 3, so routes reset with `signal-lost`
+  from about 5 s until the round at 6 is published (about 8 s).
 - The probe duration metric and the `pending` count show it.
 - Rules: R2, R3, R8, R10; TM1, TM7.
 
-SC22 SEMP slower than 5 s: every request times out, as in SC15 (one
-node) or SC16 (all). Each request occupies 5 s; a new one starts at the
-next tick after it ends. Rules: R3, R5.
+SC22 SEMP slower than 3 s: every request times out, as in SC15 (one
+node) or SC16 (all): `pending` in the first round, then the timeout of
+the request before in every round. Each request occupies 3 s and ends at
+the next tick, where a new one starts. Rules: R3, R5.
 
 SC23 SEMP credentials rotated on the brokers, or the account locked: every
 node answers 401 or 403 -> SC16, plus: ERROR on the first rejection
 naming the credential file paths; re-read once; backoff 3, 6, 12, 24, 48,
 60 s, then every 60 s (the cap is reached after 3 + 6 + 12 + 24 + 48 =
-93 s). The routes are refused from 21 to 24 s. Fix: write the new
+93 s). The routes are refused from 18 to 21 s. Fix: write the new
 credentials into the files, or fix the account on the broker. A changed
 file, or a reload, ends the backoff at once; after a broker-side fix the
 next attempt comes within 60 s. The next round reads, and the active node
@@ -1391,14 +1510,14 @@ preflight backlog item `OPT-1` could be extended to compare
 
 SC28 Proxy cut off from one node (a1 healthy and serving; the network
 between the proxy and a1 fails): a1 `--`, verdicts as SC6, but a2 never
-takes over: held from 9 s, reset: `signal-lost` from 21 to 24 s for as
+takes over: held from 6 s, reset: `signal-lost` from 18 to 21 s for as
 long as the path is cut. If only the probe path is cut and the data path
-works, new connections are served until 21 to 24 s and the refusal after
+works, new connections are served until 18 to 21 s and the refusal after
 it is an outage the proxy causes (the cost of 5.2); with the data path
 cut as well, dials fail from the cut. Rules: R13, R14.
 
 SC29 Proxy cut off from every broker: SC11 for every site: reset:
-`signal-lost` from 21 to 24 s; in `dr` mode the VPN readings end at the
+`signal-lost` from 18 to 21 s; in `dr` mode the VPN readings end at the
 same time (R29). Rules: R14, R29.
 
 SC30 DNS failure for a node name: the last good addresses stay in use
@@ -1442,8 +1561,8 @@ to standby at A, then active at B at P.
 | P | B set to active | | |
 | P + 3 | `Standby` / `Standby` or `Down`, then `Up` (U10) | none-active or vpn-not-up, then site B | reset, then -> b1 from B's first `Up` round |
 
-- Each step is seen 0 to 3 s after it, up to about 11 s while SEMP is
-  slow (TM5).
+- Each step is seen 0 to 3 s after it, 3 to 6 s while SEMP takes 2 to
+  3 s (TM5).
 - Operator: INFO status and target changes.
 - Rules: R20, R21 rules 2 and 4; TM5.
 
@@ -1456,28 +1575,27 @@ promotes B at P.
 | t | a1 | b1 | orders | New orders |
 | --- | --- | --- | --- | --- |
 | 3 | -- (pending) : ACTIVE | A : ACTIVE | `Up` kept from a1 / `Standby` | -> a1, dial fails |
-| 6 | -- (timeout) : ACTIVE* | A : ACTIVE | `Up` kept from a1 / `Standby` | -> a1, dial fails |
-| 9 | UNKNOWN; site A Held(a1, until 24) | | `Up` kept / `Standby` | -> a1 (held), dial fails |
-| 24 | site A Unresolved(signal-lost); a1's readings end | | `none` / `Standby` -> signal-lost | reset: signal-lost |
-| P, after 24 | | B reads `Up` | `none` / `Up` -> site B | -> b1 from the round after P |
+| 6 | -- (timeout) : UNKNOWN; site A Held(a1, until 21) | A : ACTIVE | `Up` kept / `Standby` | -> a1 (held), dial fails |
+| 21 | site A Unresolved(signal-lost); a1's readings end | | `none` / `Standby` -> signal-lost | reset: signal-lost |
+| P, after 21 | | B reads `Up` | `none` / `Up` -> site B | -> b1 from the round after P |
 
-- Promotion while a1 is held (P before 21 to 24 s): a1's `Up` is kept and
+- Promotion while a1 is held (P before 18 to 21 s): a1's `Up` is kept and
   B's `Up` is current -> a conflict from the round after P (TM6). Site A
   was served before it, so A is held (R30): new orders still go to the
   dead a1 and fail, until the earlier of the conflict deadline (that
-  round + 15 s, TM12) and the end of a1's hold and kept reading (24). If
-  the conflict deadline comes first, or at 24 itself (B's `Up` seen in
-  the round at 9; a tie gives the conflict reason, R24), reset:
-  `dr-conflict` from it until the round at 24 is published; if it comes
-  later, reset: `signal-lost` from 24 (R24). The round at 24 ends a1's
+  round + 15 s, TM12) and the end of a1's hold and kept reading (21). If
+  the conflict deadline comes first, or at 21 itself (B's `Up` seen in
+  the round at 6; a tie gives the conflict reason, R24), reset:
+  `dr-conflict` from it until the round at 21 is published; if it comes
+  later, reset: `signal-lost` from 21 (R24). The round at 21 ends a1's
   reading and the conflict with it: -> b1 once it is published.
   With P = 10:
 
   | t | a1 | b1 | orders | New orders |
   | --- | --- | --- | --- | --- |
-  | 9 | UNKNOWN; site A Held(a1, until 24) | | `Up` kept / `Standby` | -> a1 (held), dial fails |
+  | 6 | UNKNOWN; site A Held(a1, until 21) | | `Up` kept / `Standby` | -> a1 (held), dial fails |
   | 12 | | reads `Up` | `Up` kept / `Up`: conflict, site A held until 27 | -> a1 (held), dial fails |
-  | 24 | site A Unresolved(signal-lost); a1's readings end | | `none` / `Up` -> site B | reset: signal-lost until the round is published, then -> b1 |
+  | 21 | site A Unresolved(signal-lost); a1's readings end | | `none` / `Up` -> site B | reset: signal-lost until the round is published, then -> b1 |
 
   b1 is served from the same moment as before H34; before it, new orders
   fail on a1 instead of being reset (H34, 5.2).
@@ -1564,20 +1682,21 @@ SC41 SEMP lost on the active site's node (a1 `--`; b1 answers).
 
 | t | a1 | orders | New orders |
 | --- | --- | --- | --- |
-| 3, 6 | -- (a failure at once, as SC15) : ACTIVE* | `Up` kept / `Standby` | -> a1 |
-| 9 | UNKNOWN; Held(a1, until 24) | `Up` kept / `Standby` | -> a1 (held) |
-| 24 | Unresolved(signal-lost); readings end | `none` / `Standby` -> signal-lost | reset: signal-lost |
+| 3 | -- (a failure at once, as SC15) : ACTIVE* | `Up` kept / `Standby` | -> a1 |
+| 6 | UNKNOWN; Held(a1, until 21) | `Up` kept / `Standby` | -> a1 (held) |
+| 21 | Unresolved(signal-lost); readings end | `none` / `Standby` -> signal-lost | reset: signal-lost |
 
 - The cost of 5.2 for the VPNs active at A: refused until SEMP is
   readable and a1 is confirmed again, 3 to 6 s later (SEMP back between
-  18 and 24 s: as SC15). `audit` (active at B) is unaffected.
-- With a slow VPN list that alternated `pending` and answer before the
-  fault, a1's readings end one interval before the hold: the refusal
-  starts at 18 to 21 s (R29, TM11).
+  15 and 21 s: as SC15). `audit` (active at B) is unaffected.
+- When the VPN list had no answer in the round of a1's last `A` (it was
+  `pending` there, in its first slow round, or failed), a1's readings
+  end one interval before the hold: the refusal starts at 15 to 18 s
+  (R29, TM11).
 - Rules: R14, R19, R21 rule 3, R29; TM3.
 
 SC42 SEMP lost on the standby site's node (b1 `--`): `orders` stays on
-site A (A reads `Up`; B's `Standby` is kept, then `none` at 21 to 24 s;
+site A (A reads `Up`; B's `Standby` is kept, then `none` at 18 to 21 s;
 `Up` at exactly one site either way). `audit` (active at B) behaves as
 SC41. Blind spot: a switch at B cannot be seen. A controlled switchover (A
 set standby, B set active) gives `Standby` / `Standby` kept ->
@@ -1586,7 +1705,7 @@ readable. A promotion of B without demoting A is not seen, and new
 connections keep going to A. Rules: R21 rules 2 to 4, R29.
 
 SC43 SEMP lost on both sites' nodes: every VPN route resets with
-`signal-lost` from 21 to 24 s until SEMP is readable and the nodes are
+`signal-lost` from 18 to 21 s until SEMP is readable and the nodes are
 confirmed again (5.2). A DR switch during the outage changes nothing the
 proxy can see. Operator: ERROR `semp-outage`. Rules: R14, R18, R21 rule
 3, R29.
@@ -1616,21 +1735,26 @@ as SC4 for site A, with a2 taking over at T = 4 s.
 | --- | --- | --- | --- | --- | --- |
 | 0 | release | | Resolved(a1) | `Up` (a1) | -> a1 |
 | 3 | N / `Down` (assumed) : ACTIVE* | N / `Down` (assumed) : NOT_ACTIVE | Resolved(a1) | `not-up` (a1's own reading) | reset: vpn-not-up |
-| 6 | N / `Down` (assumed) : ACTIVE* | A / `Up` : NOT_ACTIVE (one `A` of two) | Resolved(a1) | `not-up` | reset: vpn-not-up |
-| 9 | N : NOT_ACTIVE | A / `Up` : ACTIVE | Resolved(a2) | `Up` (a2) | -> a2 |
+| 6 | N / `Down` (assumed) : NOT_ACTIVE | A / `Up` : NOT_ACTIVE (one `A` of two) | Unresolved(none-active) | `none` | reset: none-active |
+| 9 | NOT_ACTIVE | A / `Up` : ACTIVE | Resolved(a2) | `Up` (a2) | -> a2 |
 
-- `vpn-not-up` from the first round after the release until a2 is
-  confirmed. If a1 still reads `Up` in the round at 3, it is dialled and
+- `vpn-not-up` from the first round after the release while a1 is the
+  suspect target (one round); then `none-active` from the round in which
+  a1 leaves `ACTIVE` until a2 is confirmed (its readings end with it,
+  R29, R21 rule 3). Only with a takeover before the first round after
+  the release is a2 confirmed in the round in which a1 leaves, and the
+  `none-active` rounds do not occur. If a1 still reads `Up` in the round
+  at 3, it is dialled and
   rejects as a standby (F-H10); whether a newly active node reads `Up` in
   its first `Local Active` round is not known (C4).
 - Same in either case for the client: a failed login and a retry (F-T8).
   "Dial the node that reads `Up`" would dial a2 one round earlier (2.4).
-- Rules: R10, R13, R19, R20, R21 rule 4; TM1, TM2.
+- Rules: R10, R13, R19, R20, R21 rules 3 and 4, R29; TM1, TM2.
 
 SC45 Uncontrolled HA failover on the active site (a1 crashes), B standby:
 as SC6 for site A. New `orders` fail from the crash until a2 is confirmed
 at K + 3 to K + 6 s: dial failures from the crash until a2 is confirmed
-or a1's hold ends (21 to 24 s), whichever is first; resets after the
+or a1's hold ends (18 to 21 s), whichever is first; resets after the
 hold if a2 is not confirmed by then (TM10).
 a1's `Up` is kept while a1 is the resolved node, until the hold ends
 (R29). From its confirmation a2's own reading is used, expected `Up`;
@@ -1640,7 +1764,8 @@ R19, R29; TM1, TM3, TM10.
 SC46 HA failover on the standby site (b1 to b2): b1 after the release is
 expected to read `Down` while it is still the resolved node (inference:
 the human's statement covers the settled HA-standby node of the standby
-site, not the moment of release; C4). B's value is then `not-up` and
+site, not the moment of release; C4). B's value is then `not-up`, and
+`none` once b1 has left `ACTIVE`, and
 there is no standby site until b2 is confirmed (3 to 9 s, as SC44). The
 default route is unaffected (`Up` at A); `standby/*` routes reset with
 `standby-unavailable` in that window (SC57). Rules: R19, R21 rule 2, R29.
@@ -1649,7 +1774,7 @@ SC47 HA failover and DR switch at the same time.
 
 | Case | Outcome |
 | --- | --- |
-| a1 dies and the operator promotes B while a1 is held | A's `Up` is kept, B's `Up` is current -> a conflict (R21 rule 1); site A is held (R30): new orders fail on a1 until the earlier of the conflict deadline and the end of a1's hold, `dr-conflict` between the two only when the conflict deadline comes first, then -> b1 when a1's reading ends (21 to 24 s after the crash), as SC34 |
+| a1 dies and the operator promotes B while a1 is held | A's `Up` is kept, B's `Up` is current -> a conflict (R21 rule 1); site A is held (R30): new orders fail on a1 until the earlier of the conflict deadline and the end of a1's hold, `dr-conflict` between the two only when the conflict deadline comes first, then -> b1 when a1's reading ends (18 to 21 s after the crash), as SC34 |
 | the operator sets A standby and B active while B's own HA failover runs | A `Standby`; B's resolved node not reading `Up` (`vpn-not-up`), or B unresolved (B's reason) -> refused until B's new active node is confirmed and reads `Up` |
 | A returns still active after the first case | SC35: site B held for `hold`, then `dr-conflict` |
 
@@ -1660,7 +1785,7 @@ a2's SEMP answers `N`, its VPN reads `Down`, assumed).
 
 | Case | New orders |
 | --- | --- |
-| no HA event | -> a1 (held) until 21 to 24 s, then reset: signal-lost until a1's SEMP returns and a1 is confirmed again |
+| no HA event | -> a1 (held) until 18 to 21 s, then reset: signal-lost until a1's SEMP returns and a1 is confirmed again |
 | HA failover meanwhile | a2's `A` confirms it (TM1); its own reading, expected `Up`, is used; routes follow |
 
 - a2's reading is not used for routing (R19), so it cannot stand in for
@@ -1673,16 +1798,16 @@ HA part behaves as SC16 to SC18, its VPN part as SC41 (active site), SC42
 (standby site) or SC43 (all). Rules: R14, R29.
 
 SC50 No HA-active node at a site. Both nodes read `N`: the previous target
-stays the resolved node as a suspect until it leaves `ACTIVE` at 6 to 9 s;
+stays the resolved node as a suspect until it leaves `ACTIVE` at 3 to 6 s;
 meanwhile it is dialled while its own VPN reads `Up`, and gives
 `vpn-not-up` once it does not (as SC44). Then the site is
 `Unresolved(none-active)`, its readings end with it (R29), and every VPN
 active there resets with `none-active` (R21 rule 3). Both nodes silent:
-held until 21 to 24 s (dial failures if the nodes are down, SC11), then
+held until 18 to 21 s (dial failures if the nodes are down, SC11), then
 `signal-lost` for the same VPNs. VPNs active at the other site are
 unaffected. Rules: R13 rules 3 and 5, R14, R21 rules 3 and 4, R29.
 
-SC51 Proxy cut off from one site (A): A's nodes `--` -> held until 21 to 24
+SC51 Proxy cut off from one site (A): A's nodes `--` -> held until 18 to 21
 s, then reset: `signal-lost` for VPNs active at A; their readings end at the
 same time (R29). VPNs active at B are unaffected. Whether site A is really
 lost is the operator's call before promoting B (F-D6); a promotion while A
@@ -1734,11 +1859,11 @@ node up to one interval (3 s) before the other (`design.md` 14).
 - Rules: R10, R13 (per replica), R30; TM1, TM12.
 
 SC55 One replica's SEMP path broken (replica Y), the others fine: Y behaves
-as SC16 (and SC43 in `dr` mode) and resets every route from 21 to 24 s while
+as SC16 (and SC43 in `dr` mode) and resets every route from 18 to 21 s while
 X serves. The front (VIP, Service) keeps Y in rotation: the proxy's own
 readiness (`/readyz`) does not follow broker or signal state (`design.md`
 E11), so a share of new connections is refused until Y's path is fixed. If
-Y's path returns during a conflict after Y's own hold has ended (21 to 24
+Y's path returns during a conflict after Y's own hold has ended (18 to 21
 s), Y's last result was a refusal (`signal-lost`), so Y has nothing to hold
 and refuses with the conflict reason at once, while X holds the original
 target until its own deadline (R30); if it returns while Y still holds, Y's
@@ -1758,9 +1883,10 @@ site; the node's own VPN reading is not checked (R23).
 | `dr` mode: VPN result `dr-conflict`, or no active site | reset with that reason (R23 rows 2 and 3) |
 | `dr` mode: a DR conflict held (R30) | the held picture: -> a2 as before, until the deadline |
 | an HA conflict at site A held (R30): a1 and a2 both `ACTIVE` | reset: `standby-unavailable` (an HA conflict round has no standby node, R15, R30 point 7), then `ha-conflict` from the deadline |
-| a2 down (SC9) | reset: `standby-unavailable` from 6 to 9 s |
-| a2's SEMP unreadable | as a2 down: `UNKNOWN` after 6 to 9 s |
-| controlled failover (SC4), a2 confirmed while a1 is still `ACTIVE*` | `standby-unavailable` until a1 is `NOT_ACTIVE`, then -> a1 |
+| a2 down (SC9) | reset: `standby-unavailable` from 3 to 6 s |
+| a2's SEMP unreadable | as a2 down: `UNKNOWN` after 3 to 6 s |
+| controlled failover (SC4) | -> a2 while a1 is the suspect target (one round); `none-active` while no node is confirmed (R23 row 5); -> a1 once a2 is confirmed |
+| a2 confirmed while a1 is still `ACTIVE*` (only when a2's first `A` came in a round in which a1 still answered `A`) | `standby-unavailable` until a1 is `NOT_ACTIVE` (one round), then -> a1 |
 
 - In `dr` mode a2 is expected to read `Down` for every VPN (assumed for
   the active site, 2.4); that reading is not checked.
@@ -1770,7 +1896,7 @@ SC57 `standby/active` (to the resolved node of the standby site): needs a
 VPN result with an active site (R23 rows 2 and 3), B's value `Standby`
 (current or kept; row 4) and B's site result. P1 decides the node; its
 own reading is not checked beyond the site's `Standby`; it also rests on the active site's hold and kept reading (R23, R24). With SEMP lost at
-B, B's `Standby` is kept until 21 to 24 s, then the route resets with
+B, B's `Standby` is kept until 18 to 21 s, then the route resets with
 `standby-unavailable`; the active site stays served (R21 rule 2), and
 every standby-site slot gives `standby-unavailable`. `standby/standby`
 goes to B's other node, chosen by P1 (R15); it is expected to read `Down`
@@ -1813,14 +1939,15 @@ Rules: R4, R20, R21 rule 4.
 
 SC61 `show redundancy` answers but the VPN list fails or exceeds the
 timeout (a large or paged list, a SEMP fault on that command). The node
-stays confirmed by P1; its VPN readings are kept and end 24 s after the
-tick of the last round with a good reply: 21 to 24 s after the list stops
-answering, 18 to 21 s if the list was slow and alternated `pending` and
-answer before (TM11); from then the site's value is `none` -> reset:
+stays confirmed by P1; its VPN readings are kept and end 21 s after the
+tick of the last round with a good reply: 18 to 21 s after the list stops
+answering, 15 to 18 s if the list had no answer in its last round before
+that (`pending`, its first slow round) (TM11); from then the site's value
+is `none` -> reset:
 `signal-lost` for the VPNs served there, until the list answers again. A
 list that stops before its last page is a failure for all its VPNs (R4).
 The mirror case, P1 failing while the VPN list answers, is SC15 / SC41:
-held, then `signal-lost` from 21 to 24 s, because the current readings
+held, then `signal-lost` from 18 to 21 s, because the current readings
 are used only from a node P1 resolves (R19). Operator: WARN probe
 failures for the VPN list, then the refusals. Rules: R4, R19, R21 rule 3,
 R29; TM11.
@@ -1830,8 +1957,8 @@ active):
 
 | Step | What the proxy sees | New connections (default route) |
 | --- | --- | --- |
-| 1 restart the standby a2 | a2 `UNKNOWN` after 6 to 9 s; back to `NOT_ACTIVE` at its first `N` | unaffected; `active/standby` resets with `standby-unavailable` meanwhile |
-| 2 switch activity from a1 to a2 | SC4 (`ha`) or SC44 (`dr`) | `ha`: rejected at a1 for up to 6 to 9 s; `dr`: `vpn-not-up` from the first round after the release; a2 confirmed T + 3 to T + 6 s after the release |
+| 1 restart the standby a2 | a2 `UNKNOWN` after 3 to 6 s; back to `NOT_ACTIVE` at its first `N` | unaffected; `active/standby` resets with `standby-unavailable` meanwhile |
+| 2 switch activity from a1 to a2 | SC4 (`ha`) or SC44 (`dr`) | `ha`: rejected at a1 until 3 to 6 s after the release, then `none-active`; `dr`: `vpn-not-up` for the first round after the release, then `none-active`; a2 confirmed T + 3 to T + 6 s after the release |
 | 3 restart the former active a1 | as step 1 for a1 | unaffected |
 
 - Only step 2 affects new connections, for a few seconds. Established
@@ -1863,38 +1990,41 @@ demotion (SC36), with the demotion 10 s after B is set active.
 - Rules: R13 rules 1 and 2, R21 rules 1 and 2, R30; TM6, TM12.
 
 SC64 A conflict that comes and goes: one hold per episode. a2 claims
-activity at 0 (as SC12), reports `N` at 9 and 12, and claims again.
+activity at 0 (as SC12), reports `N` at 9 and 12, and claims again from
+15.
 
 | t | a2 | Site A | New connection |
 | --- | --- | --- | --- |
 | 6 | A : ACTIVE | conflict declared: Held(a1, until 21) | -> a1 (held) |
 | 9 | N : ACTIVE* | Resolved(a1); first round without the conflict | -> a1 |
-| 12 | N : ACTIVE* | Resolved(a1); second round without it | -> a1 |
-| 15 | A : ACTIVE | the conflict returns in the same episode: Held(a1, until 21) | -> a1 (held) |
+| 12 | N : NOT_ACTIVE | Resolved(a1); second round without it | -> a1 |
+| 15 | A : NOT_ACTIVE (one `A` of two) | Resolved(a1) | -> a1 |
+| 18 | A : ACTIVE | the conflict returns in the same episode: Held(a1, until 21) | -> a1 (held) |
 | 21 | A : ACTIVE | Unresolved(ha-conflict) | reset: ha-conflict |
 
 - A conflict that returns before the episode closes keeps the episode's
   deadline; the held target is the target of the result published last
-  before it returned (12: a1). The episode closes only when no round has
+  before it returned (15: a1). The episode closes only when no round has
   seen the conflict for `hold` (15 s) and at least `fall` rounds: had a2
   stayed `N`, at 21, 15 s after the last conflict round at 6. A conflict
   that no round sees for `hold` between bursts is a new conflict and gets
   a new hold: the residual of R30 point 1 (5.2).
 - After the deadline every conflict round of the episode refuses. A
   failed request does not end the conflict: a node whose latest answer is
-  `A` keeps its claim for 24 s (R30 point 5; SC66 to SC68); a node that
+  `A` keeps its claim for 21 s (R30 point 5; SC66 to SC68); a node that
   reads `N` ends it at once, and a later failure does not bring it back.
 - The same for a VPN in `dr` mode (R21 rule 1): `Up` at both, then not,
   then again before the episode closes keeps the deadline.
 - A normal failover in the tail of the episode: a2 reports `N` from 9 and
-  leaves `ACTIVE` at 15; a1 crashes after its last `A` at 12; a2 takes
+  leaves `ACTIVE` at 12; a1 crashes after its last `A` at 12; a2 takes
   over at 16.
 
   | t | a1 | a2 | Site A | New connection |
   | --- | --- | --- | --- | --- |
-  | 9, 12 | A : ACTIVE | N : ACTIVE* | Resolved(a1) | -> a1 |
+  | 9 | A : ACTIVE | N : ACTIVE* | Resolved(a1) | -> a1 |
+  | 12 | A : ACTIVE | N : NOT_ACTIVE | Resolved(a1) | -> a1 |
   | 15 | -- (pending) : ACTIVE | N : NOT_ACTIVE | Resolved(a1) (rule 2) | -> a1, dial fails |
-  | 18 | -- (timeout) : ACTIVE* | A : NOT_ACTIVE (one `A` of two) | Resolved(a1): no conflict, a1 has no latest `A` | -> a1, dial fails |
+  | 18 | -- (timeout) : UNKNOWN | A : NOT_ACTIVE (one `A` of two) | Held(a1, until 33) (R14): no conflict, a1 has no latest `A` | -> a1 (held), dial fails |
   | 21 | -- : UNKNOWN | A : ACTIVE | Resolved(a2) (rule 2); the episode closes | -> a2 |
 
   The run ended at 9, so a1's kept claim no longer counts: a2 is served
@@ -1902,41 +2032,48 @@ activity at 0 (as SC12), reports `N` at 9 and 12, and claims again.
   is `pending` at 15, so a1 keeps its latest `A` for that one round; it
   is no fresh answer, and the timeout at 18 takes the latest `A` away
   (R3, R13 rule 1). A claim that could bring the conflict back would have
-  held the dead a1 and then refused until 36, a1's last `A` + 24 s (R30
+  held the dead a1 and then refused until 33, a1's last `A` + 21 s (R30
   points 1 and 5).
-- A takeover while a2 is still `ACTIVE` (before its third `N`), for
-  example at 13: a2 needs no confirmation, and a1's `pending` round at 15
-  gives no fresh answer.
+- A takeover while a2 is still `ACTIVE` (before its second `N`): a1
+  crashes after its last `A` at 9 and a2 takes over at 10. a2 needs no
+  confirmation, and a1's `pending` round at 12 gives no fresh answer.
 
   | t | a1 | a2 | Site A | New connection |
   | --- | --- | --- | --- | --- |
-  | 12 | A : ACTIVE | N : ACTIVE* | Resolved(a1) | -> a1 |
-  | 15 | -- (pending) : ACTIVE | A : ACTIVE (fall run reset) | inconclusive: Resolved(a1) stands (R13 rule 1) | -> a1, dial fails |
-  | 18 | -- (timeout) : ACTIVE* | A : ACTIVE | Resolved(a2) (rule 2) | -> a2 |
+  | 9 | A : ACTIVE | N : ACTIVE* | Resolved(a1) | -> a1 |
+  | 12 | -- (pending) : ACTIVE | A : ACTIVE (fall run reset) | inconclusive: Resolved(a2) (R13 rule 1, H40) | -> a2 |
+  | 15 | -- (timeout) : UNKNOWN (no hold: not the target) | A : ACTIVE | Resolved(a2) (rule 2) | -> a2 |
   | 21 | -- : UNKNOWN | A : ACTIVE | Resolved(a2); the episode closes | -> a2 |
 
   The inconclusive round counts as a round without the conflict, so the
   episode (last conflict round 6) closes at 21 as in the table above.
-  Before H38 the round at 15 brought the conflict back: the dead a1 was
-  held until 21 and the site refused until 36. With a1 alive behind a cut
-  path the samples are the same, and the conflict does not come back
-  either: the cost of H38 (5.2).
+  a2, the node that answered `A`, is served from the round at 12 (H40);
+  before H40 the result of the round before stood there and the round
+  dialled the dead a1. Before H38 the round at 12 brought the conflict
+  back: the dead a1 was held until 21 and the site refused until 30
+  (a1's last `A` + 21 s). With a1 alive behind a cut path the samples
+  are the same, and the conflict does not come back either: the cost of
+  H38 (5.2).
 - A quick failback with no conflict before (X -> Y -> X): a1 releases
   activity to a2 at 0; a2's host dies at 6.5 and a1 takes activity back
-  at 7, before its third `N`.
+  at 7. At the defaults a1 has left `ACTIVE` by then (its second `N` at
+  6), so no round has two `ACTIVE` nodes.
 
   | t | a1 | a2 | Site A | New connection |
   | --- | --- | --- | --- | --- |
   | 3 | N : ACTIVE* | A : NOT_ACTIVE (one `A` of two) | Resolved(a1) (rule 3) | -> a1, rejected |
-  | 6 | N : ACTIVE* | A : ACTIVE | Resolved(a2) (rule 2) | -> a2 |
-  | 9 | A : ACTIVE (fall run reset) | -- (pending) : ACTIVE | inconclusive: Resolved(a2) stands (R13 rule 1) | -> a2, dial fails |
-  | 12 | A : ACTIVE | -- (timeout) : ACTIVE* | Resolved(a1) (rule 2) | -> a1 |
+  | 6 | N : NOT_ACTIVE | A : ACTIVE | Resolved(a2) (rule 2) | -> a2 |
+  | 9 | A : NOT_ACTIVE (one `A` of two) | -- (pending) : ACTIVE | Resolved(a2) (rule 2) | -> a2, dial fails |
+  | 12 | A : ACTIVE | -- (timeout) : UNKNOWN | Resolved(a1) (rule 2) | -> a1 |
 
-  No episode opens. a1 is served from 12, as before H34; the round at 9
-  dials the dead a2, where before H34 it refused. Before H38 the round at
-  9 met the standard test: an episode opened, the dead a2 was held until
-  24 and the site refused until 30.
-- Operator: ERROR at 6 and again at 15 (the return; each names a1 and the
+  No episode opens and no round is inconclusive. a1 is served from 12,
+  as before H34; the round at 9 dials the dead a2. With a `fall` of 3 or
+  more a1 is still `ACTIVE*` at 6 and its `A` at 9 resets the fall run:
+  the round at 9 is then inconclusive, and a1, the node with the fresh
+  `A`, is served at once (H40). Before H38 such a round met the standard
+  test: an episode opened and the dead a2 was held, then the site
+  refused until a2's claim ended.
+- Operator: ERROR at 6 and again at 18 (the return; each names a1 and the
   deadline 21); one WARN at 21; INFO when the episode closes (R30 point 8).
 - Rules: R10, R13 rules 1 to 3, R30 points 1, 2, 5 and 8; TM1, TM12.
 
@@ -1945,13 +2082,15 @@ holds a1 (SC12) until its deadline at 9; replica Y restarts at 0.
 
 | t | Replica X | Replica Y | New connection via X | via Y |
 | --- | --- | --- | --- | --- |
-| 0 to 6 | Held(a1, until 9) | warm-up; rounds at 0 and 3 confirm both nodes: conflict, nothing to hold | -> a1 (held) | reset: starting |
-| 6 (to 8) | Held(a1, until 9) | warm-up over: Unresolved(ha-conflict) | -> a1 (held) | reset: ha-conflict |
+| 0 to 3 | Held(a1, until 9) | warm-up; the round at 0 gives each node one `A` of two | -> a1 (held) | reset: starting |
+| 3 (to 5) | Held(a1, until 9) | the round at 3 confirms both nodes: conflict, nothing to hold; warm-up over: Unresolved(ha-conflict) | -> a1 (held) | reset: ha-conflict |
 | 9 | Unresolved(ha-conflict) | Unresolved(ha-conflict) | reset: ha-conflict | reset: ha-conflict |
 
 - Nothing is persisted (`design.md` 4.7): a proxy that starts during a
   conflict has no originally active target and refuses at once after
-  warm-up. Replicas can differ for up to `hold` (H34 issue 3, 5.2).
+  warm-up. Replicas can differ for up to `hold` (H34 issue 3, 5.2). The
+  human on 2026-12-20: "if beginning state both a1&a2 are active, this
+  should be refused" (H40).
 - The same in `dr` mode: a start while two sites read a VPN `Up` gives
   `dr-conflict` at once after warm-up (SC39).
 - Rules: R26, R30; TM7, TM12.
@@ -1964,24 +2103,24 @@ cut, as SC16; the requests time out).
 | --- | --- | --- | --- | --- |
 | 6 | A : ACTIVE | A : ACTIVE | conflict declared: Held(a1, until 21) | -> a1 (held) |
 | 12 | A : ACTIVE | A : ACTIVE | Held(a1, until 21) | -> a1 (held) |
-| 15 | -- (pending) : ACTIVE | -- (pending) : ACTIVE | both keep a latest `A` and claim until 36: Held(a1, until 21) | -> a1 (held) |
-| 18 | -- (timeout) : ACTIVE* | -- (timeout) : ACTIVE* | both claim until 36: Held(a1, until 21) | -> a1 (held) |
-| 21 to 33 | -- : UNKNOWN | -- : UNKNOWN | both still claim: Unresolved(ha-conflict); the previous target is cleared | reset: ha-conflict, from 21 by the clock |
-| 36 | -- : UNKNOWN | -- : UNKNOWN | no claim left; no previous target: Unresolved(signal-lost) (R13 rule 5) | reset: signal-lost |
+| 15 | -- (pending) : ACTIVE | -- (pending) : ACTIVE | both keep a latest `A` and claim until 33: Held(a1, until 21) | -> a1 (held) |
+| 18 | -- (timeout) : UNKNOWN | -- (timeout) : UNKNOWN | both claim until 33: Held(a1, until 21) | -> a1 (held) |
+| 21 to 30 | -- : UNKNOWN | -- : UNKNOWN | both still claim: Unresolved(ha-conflict); the previous target is cleared | reset: ha-conflict, from 21 by the clock |
+| 33 | -- : UNKNOWN | -- : UNKNOWN | no claim left; no previous target: Unresolved(signal-lost) (R13 rule 5) | reset: signal-lost |
 
-- Held to the deadline, `ha-conflict` from 21 to 36 (the last `A` + 24 s),
+- Held to the deadline, `ha-conflict` from 21 to 33 (the last `A` + 21 s),
   then `signal-lost` until SEMP is readable again. The episode closes at
-  48 if no round sees the conflict after 33.
-- SEMP back before 36 while both nodes are still active: the run goes on,
+  45 if no round sees the conflict after 30.
+- SEMP back before 33 while both nodes are still active: the run goes on,
   refused with `ha-conflict`. Back later: `signal-lost` until a node is
   confirmed again (TM1). Both confirmed in one round: `ha-conflict` at
   once, within the episode past its deadline or in a new episode with
   nothing held, since the result before it was a refusal (R30 point 2).
   One confirmed first: `Resolved` to it, and the other's confirmation
   brings the conflict back, refused at once while the episode is open; once
-  it has closed (48), it is a new conflict that holds the first one: a1
-  confirmed at 51 and a2 at 57 give a new episode at 57 with a1 held until
-  72. An outage of both nodes renews no hold while the episode is open
+  it has closed (45), it is a new conflict that holds the first one: a1
+  confirmed at 48 and a2 at 54 give a new episode at 54 with a1 held until
+  69. An outage of both nodes renews no hold while the episode is open
   (until `hold` after the last conflict round); later, the residual of R30
   point 1.
 - Rules: R13 rules 1 and 5, R30 points 2, 3 and 5; TM12.
@@ -1992,17 +2131,17 @@ after its last `A` at 9 (its requests time out); a2 may still be active.
 | t | a1 | a2 | Site A | New connection |
 | --- | --- | --- | --- | --- |
 | 6 | A : ACTIVE | A : ACTIVE | conflict declared: Held(a1, until 21) | -> a1 (held) |
-| 12 | A : ACTIVE | -- (pending) : ACTIVE, claims until 33 | Held(a1, until 21) | -> a1 (held) |
-| 15 | A : ACTIVE | -- (timeout) : ACTIVE*, claims until 33 | Held(a1, until 21) | -> a1 (held) |
-| 18 | A : ACTIVE | -- : UNKNOWN, claims until 33 | Held(a1, until 21) | -> a1 (held) |
-| 21 to 30 | A : ACTIVE | -- : UNKNOWN | Unresolved(ha-conflict) | reset: ha-conflict |
-| 33 | A : ACTIVE | -- : UNKNOWN, claim ended | Resolved(a1) | -> a1 |
+| 12 | A : ACTIVE | -- (pending) : ACTIVE, claims until 30 | Held(a1, until 21) | -> a1 (held) |
+| 15 | A : ACTIVE | -- (timeout) : UNKNOWN, claims until 30 | Held(a1, until 21) | -> a1 (held) |
+| 18 | A : ACTIVE | -- : UNKNOWN, claims until 30 | Held(a1, until 21) | -> a1 (held) |
+| 21 to 27 | A : ACTIVE | -- : UNKNOWN | Unresolved(ha-conflict) | reset: ha-conflict |
+| 30 | A : ACTIVE | -- : UNKNOWN, claim ended | Resolved(a1) | -> a1 |
 
-- Refused from the deadline until a2's last `A` + 24 s; the episode stays
-  open meanwhile and closes at 45 (no conflict round after 30). If a2 is
-  confirmed again (two `A`, TM1) by 45, the conflict is back in the same
+- Refused from the deadline until a2's last `A` + 21 s; the episode stays
+  open meanwhile and closes at 42 (no conflict round after 27). If a2 is
+  confirmed again (two `A`, TM1) by 42, the conflict is back in the same
   episode by the standard test and refused at once: a failing SEMP renews no
-  hold while the episode is open. Confirmed after 45: a new conflict, with
+  hold while the episode is open. Confirmed after 42: a new conflict, with
   a1 held again for `hold` (the residual of R30 point 1).
 - Without the kept claim a2's failure would hand the site to a1 at once
   while a2 may still be active, and its return would bring a fresh hold.
@@ -2015,18 +2154,18 @@ behind a cut path, or it died during the overlap); a2 keeps answering `A`.
 | t | a1 | a2 | Site A | New connection |
 | --- | --- | --- | --- | --- |
 | 6 | A : ACTIVE | A : ACTIVE | conflict declared: Held(a1, until 21) | -> a1 (held) |
-| 12 | -- (pending) : ACTIVE, claims until 33 | A : ACTIVE | Held(a1, until 21) | -> a1 (held) |
-| 15 | -- (timeout) : ACTIVE*, claims until 33 | A : ACTIVE | Held(a1, until 21) | -> a1 (held) |
-| 18 | -- : UNKNOWN, claims until 33 | A : ACTIVE | Held(a1, until 21) | -> a1 (held) |
-| 21 to 30 | -- : UNKNOWN | A : ACTIVE | Unresolved(ha-conflict) | reset: ha-conflict |
-| 33 | -- : UNKNOWN, claim ended | A : ACTIVE | Resolved(a2) | -> a2 |
+| 12 | -- (pending) : ACTIVE, claims until 30 | A : ACTIVE | Held(a1, until 21) | -> a1 (held) |
+| 15 | -- (timeout) : UNKNOWN, claims until 30 | A : ACTIVE | Held(a1, until 21) | -> a1 (held) |
+| 18 | -- : UNKNOWN, claims until 30 | A : ACTIVE | Held(a1, until 21) | -> a1 (held) |
+| 21 to 27 | -- : UNKNOWN | A : ACTIVE | Unresolved(ha-conflict) | reset: ha-conflict |
+| 30 | -- : UNKNOWN, claim ended | A : ACTIVE | Resolved(a2) | -> a2 |
 
-- Held to the deadline, refused until a1's last `A` + 24 s, then a2. a1's
-  own hold of R14 runs from its verdict at 18 to 33 (a2's being `ACTIVE`
+- Held to the deadline, refused until a1's last `A` + 21 s, then a2. a1's
+  own hold of R14 runs from its verdict at 15 to 30 (a2's being `ACTIVE`
   does not end it during the run) but bounds nothing: the conflict
   deadline governs (R13 rule 1, R14).
 - If a1 died during the overlap, new connections fail on it until 21 and are
-  refused until 33: the cost of the kept claim (5.2, O5 item 34). Before
+  refused until 30: the cost of the kept claim (5.2, O5 item 34). Before
   H34, a2 was served from the round after a1's last `A` (12). A failover
   is no conflict, also in the tail of an episode: a failed node gives no
   fresh answer after its last `A` (R13 rule 1, H38; SC6, SC64).
@@ -2036,17 +2175,19 @@ behind a cut path, or it died during the overlap); a2 keeps answering `A`.
 
   | t | a1 | a2 | Site A | New connection |
   | --- | --- | --- | --- | --- |
-  | 6 | -- (pending) : ACTIVE | A : ACTIVE | inconclusive: Resolved(a1) stands | -> a1 |
-  | 9 | -- (timeout) : ACTIVE* | A : ACTIVE | Resolved(a2) (rule 2); no conflict | -> a2 |
-  | 12 | -- (pending) : UNKNOWN | A : ACTIVE | Resolved(a2) | -> a2 |
+  | 6 | -- (pending) : ACTIVE | A : ACTIVE | inconclusive: Resolved(a2) (R13 rule 1, H40) | -> a2 |
+  | 9 | -- (timeout) : UNKNOWN (no hold: not the target) | A : ACTIVE | Resolved(a2) (rule 2); no conflict | -> a2 |
+  | 12 | -- : UNKNOWN | A : ACTIVE | Resolved(a2) | -> a2 |
 
-  a2 is served from 9 while a1 may still be active behind the cut: no
-  conflict ERROR, no hold, no refusal. Before H38 the conflict was
-  declared at 6, a1 held until 21 and the site refused until 27 (a1's
-  last `A` + 24 s). If a1's SEMP is back at 12 (`A`, still `ACTIVE`),
-  both nodes give fresh answers: the conflict is declared at 12 and the
-  held target is the node served last, Held(a2, until 27); from 27 it is
-  refused while both claim.
+  a2 is served from 6 (H40) while a1 may still be active behind the cut:
+  no conflict ERROR, no hold, no refusal. Before H38 the conflict was
+  declared at 6, a1 held until 21 and the site refused until 24 (a1's
+  last `A` + 21 s). If a1's SEMP is back in time for the round at 9
+  (`A`, still `ACTIVE`), both nodes give fresh answers: the conflict is
+  declared at 9 and the held target is the node served last, Held(a2,
+  until 24). Back later, a1 is `UNKNOWN` and needs two `A`: back at 12,
+  the conflict is declared at 15, Held(a2, until 30). From the deadline
+  it is refused while both claim.
 - Rules: R13 rules 1 and 2, R14, R30 points 4 and 5; TM12; 5.2.
 
 SC69 An HA conflict and a DR conflict at once (`mode: dr`; site A: a1, a2;
@@ -2089,9 +2230,9 @@ reads `Up` at both sites.
 | `hold` 15s -> 60s | 10 | deadline stays 21: never lengthened |
 | `hold` 15s -> 60s | 25 | the deadline 21 has passed and stays passed: reset: ha-conflict |
 | a change that touches no node and no pin (a listener's caps, the log level) | 10 | the site keeps the result of the round at 9: -> a1 (held) until 21, then reset: ha-conflict; no cut, no flap |
-| during SC67 (a2 unread since its `A` at 9, claim end 33): `hold` 15s -> 60s, then 60s -> 30s | 10, then 20 | a2's claim end stays 33 (9 + 9 + 60 = 78 and 9 + 9 + 30 = 48 are later, and a claim end is never raised); the deadline stays 21; refused from 21, Resolved(a1) at 33 |
-| during SC34 with P = 10 (a1 dead after its last current round at 0, its kept `Up` ending at 24; the DR conflict opened at 12, deadline 27): `hold` 15s -> 60s | 15 | a1's reading end stays 24 (0 + 9 + 60 = 69 is later, and the end of a kept reading is never raised); the deadline stays 27; site A's hold of R14 becomes 9 + 60 = 69 (R27), but the route's deadline is the earliest (R24): -> a1 (held), dial fails, until 24, then b1 once the round at 24 is published, as without the reload. Raised to 69, a1's kept `Up` would have kept the conflict and refused the VPN with `dr-conflict` from 27 until 69 |
-| a1's host or probe host changed | 10 | a1 is no longer the held target and keeps its claim until its first answer (at most until its claim end, its last `A` + 24 s): reset `ha-conflict` at the commit, not `signal-lost`; then a1's first answer `A` keeps it refused, `N` gives Resolved(a2) |
+| during SC67 (a2 unread since its `A` at 9, claim end 30): `hold` 15s -> 60s, then 60s -> 30s | 10, then 20 | a2's claim end stays 30 (9 + 6 + 60 = 75 and 9 + 6 + 30 = 45 are later, and a claim end is never raised); the deadline stays 21; refused from 21, Resolved(a1) at 30 |
+| during SC34 with P = 10 (a1 dead after its last current round at 0, its kept `Up` ending at 21; the DR conflict opened at 12, deadline 27): `hold` 15s -> 60s | 15 | a1's reading end stays 21 (0 + 6 + 60 = 66 is later, and the end of a kept reading is never raised); the deadline stays 27; site A's hold of R14 becomes 6 + 60 = 66 (R27), but the route's deadline is the earliest (R24): -> a1 (held), dial fails, until 21, then b1 once the round at 21 is published, as without the reload. Raised to 66, a1's kept `Up` would have kept the conflict and refused the VPN with `dr-conflict` from 27 until 66 |
+| a1's host or probe host changed | 10 | a1 is no longer the held target and keeps its claim until its first answer (at most until its claim end, its last `A` + 21 s): reset `ha-conflict` at the commit, not `signal-lost`; then a1's first answer `A` keeps it refused, `N` gives Resolved(a2) |
 | a2's host or probe host changed | 10 | the site's inputs changed and both nodes still claim (a2 keeps its claim until its first answer): reset `ha-conflict` at the commit, and the episode keeps no held target; a2's first answer `A` keeps it refused, `N` gives Resolved(a1) |
 | a replicated VPN in a DR conflict (episode opened at 6, deadline 21, site A held): the probe host of site B's standby node b2 changed | 10 | site B is computed again and stays Resolved(b1); the VPN rests on each site's resolved node (a1, b1), not on b2, so its inputs are unchanged and it keeps its conflict-held picture: -> a1 (held) until 21, then reset: dr-conflict; the hold is not cut |
 | `pinned_site` of the VPN removed | 10 | no episode was open: the commit's re-evaluation gives `dr-conflict` at once; the next round opens the episode with nothing held: `dr-conflict` until one site stops reading `Up` |
@@ -2106,6 +2247,61 @@ reads `Up` at both sites.
   node) is held like any other.
 - Rules: R22, R27, R29, R30 points 2, 5 and 6; TM12.
 
+### 4.9 Positive confirmation (2026-12-20, H39, H40)
+
+SC71 Target silent while the other node is confirmed, then reads not
+active (the human's case, H40). `ha`, steady on a1. a2 answers `A` in
+the rounds at 3 and 6; a1's request of the round at 6 gets no answer and
+times out, and a1 stays silent; a2 answers `N` from the round at 9.
+
+| t | a1 | a2 | Site A | New connection |
+| --- | --- | --- | --- | --- |
+| 3 | A : ACTIVE | A : NOT_ACTIVE (one `A` of two) | Resolved(a1) | -> a1 |
+| 6 | -- (pending) : ACTIVE (miss 1 of 2) | A : ACTIVE (confirmed; fresh `A`) | inconclusive: Resolved(a2) (R13 rule 1, H40) | -> a2 |
+| 9 | -- (timeout) : UNKNOWN (miss 2; no hold: not the target) | N : ACTIVE* (one `N` of two) | Resolved(a2) (rule 3: the suspect is the previous target) | -> a2, rejected |
+| 12 | -- : UNKNOWN | N : NOT_ACTIVE | Unresolved(signal-lost) (rule 5) | reset: signal-lost |
+| later | -- : UNKNOWN | N : NOT_ACTIVE | Unresolved(signal-lost) | reset: signal-lost |
+
+- At 6 a2 is confirmed by its second `A` while a1's answer is still
+  running: the round is inconclusive, and the node with the fresh `A` is
+  served at once (R13 rule 1, H40). The human: "when a2 already answers
+  active state (at 6), it should dial to a2 already since there is
+  positive confirmation from another node". Before H40 the result of the
+  round at 3 stood for this round and a1 was still dialled.
+- At 9 a1's timeout is its second miss: `UNKNOWN`. a1 is not the target
+  when it leaves `ACTIVE` (the site's last result is `Resolved(a2)`), so
+  no hold starts for it (R14). a2 reads `N` for the first time: it is a
+  suspect, the only `ACTIVE` node and the previous target, so it is
+  still dialled for this round (R13 rule 3, the fall tolerance) and
+  rejects as a standby (F-H10).
+- At 12 a2 has read `N` twice: `NOT_ACTIVE`. It read `N`, so it is never
+  held (R14); a1 is `UNKNOWN` without a hold: `Unresolved(signal-lost)`
+  (R13 rule 5). The human: "i would like to change 12 onwards to refuse
+  since both sites are not active already". No rule beyond R13 and R14
+  is needed for this round.
+- "only if a2 remains answered but not active, then we try again on a1":
+  a1 is served again only when it is confirmed `ACTIVE` again by two `A`
+  answers (R10), 3 to 6 s after its SEMP answers again (TM1); until then
+  the site stays refused. The same holds for a2.
+- Variants. a2 keeps answering `A`: it is served from 6 with no
+  conflict, no hold and no refusal (SC68, the cut one round earlier).
+  a1's running answer arrives as `A` and counts at 9: both nodes give
+  fresh answers, and the conflict is declared at 9 with a2, the node
+  served last, held until 24 (SC12, one node slow). a1's request of the
+  round at 6 fails at once instead of running: a1 is a suspect, a2 is
+  the only `ACTIVE` node with a latest `A`, and R13 rule 2 gives
+  `Resolved(a2)`: the same routes.
+- Both nodes active from the start: refused at once after warm-up
+  (SC65; the human: "if beginning state both a1&a2 are active, this
+  should be refused").
+- `active/standby` routes: no standby node at 6 (a1 is still `ACTIVE`)
+  and at 9 (a1 is `UNKNOWN`), so they reset with `standby-unavailable`
+  (R15); from 12 with `signal-lost` (R23 row 5).
+- Operator: INFO target change to a2 at 6; WARN probe failures for a1;
+  INFO verdicts (a1 `UNKNOWN` at 9, a2 `NOT_ACTIVE` at 12); the refusals
+  from 12 carry `signal-lost`; no conflict ERROR.
+- Rules: R3, R8, R10, R13 rules 1, 3 and 5, R14; TM1, TM2.
+
 ## 5. What the scenarios show
 
 ### 5.1 What the proxy does, per class of scenario
@@ -2114,21 +2310,22 @@ reads `Up` at both sites.
 | --- | --- | --- | --- |
 | steady state | SC1, SC31, 4.3 steady | to the node P1 resolves as active and whose VPN reads `Up` | untouched |
 | faults neither request shows | SC8, SC58 | no change | untouched |
-| start, reload | SC2, SC3 | `starting` for 3 to 8 s; a changed target node is never held | untouched |
-| controlled HA failover, maintenance | SC4, SC5, SC44, SC62 | `ha`: the old node is dialled and rejects for up to 6 to 9 s, then `none-active` if the new node is not yet confirmed; `dr`: `vpn-not-up` from the first round after the release; the new node 3 to 6 s after it takes over | broker decides (U14) |
-| crash of the active node | SC6, SC7, SC45 | fail from the crash until the new node is confirmed (TM10): dial failures until the new node is confirmed or the hold ends (21 to 24 s), resets after; SC7 (a hung node): fails only as far as the hung node's TCP behaviour lets a dial fail, which is not known | closed by keepalive (H21) |
+| start, reload | SC2, SC3 | `starting` for 3 to 5 s; a changed target node is never held | untouched |
+| controlled HA failover, maintenance | SC4, SC5, SC44, SC62 | `ha`: the old node is dialled and rejects for one round (until 3 to 6 s after the release), then `none-active` until the new node is confirmed; `dr`: `vpn-not-up` for that round, then `none-active`; the new node 3 to 6 s after it takes over | broker decides (U14) |
+| crash of the active node | SC6, SC7, SC45 | fail from the crash until the new node is confirmed (TM10): dial failures until the new node is confirmed or the hold ends (18 to 21 s), resets after; SC7 (a hung node): fails only as far as the hung node's TCP behaviour lets a dial fail, which is not known | closed by keepalive (H21) |
 | standby node lost or back | SC9, SC10, SC46 | default route unaffected; standby slots `standby-unavailable` | untouched |
-| nodes silent, proxy cut off | SC11, SC28, SC29, SC50 (both silent), SC51 | held until 21 to 24 s (dial failures if the nodes are down), then `signal-lost` | keepalive if the nodes are down |
-| two active nodes | SC12, SC27, SC59 | the node served before stays the target until 18 to 21 s after the second node claims activity (TM12), then `ha-conflict`; at once when nothing was served before (SC27 from a start); a node of the conflict that goes unread keeps it until 24 s after its last `A` (SC66 to SC68) | untouched |
-| no active node | SC13, SC14, SC50 (both `N`) | the suspect is dialled for up to 6 to 9 s (`vpn-not-up` in `dr` mode once its VPN is not `Up`), then `none-active` | untouched |
-| SEMP unreadable on healthy brokers | SC15, SC16, SC22, SC23, SC24, SC41, SC42, SC43, SC48, SC49, SC61 | held, then `signal-lost` from 21 to 24 s until SEMP is readable and the node is confirmed again, 3 to 6 s later | untouched |
+| nodes silent, proxy cut off | SC11, SC28, SC29, SC50 (both silent), SC51 | held until 18 to 21 s (dial failures if the nodes are down), then `signal-lost` | keepalive if the nodes are down |
+| two active nodes | SC12, SC27, SC59 | the node served before stays the target until 18 to 21 s after the second node claims activity (TM12), then `ha-conflict`; at once when nothing was served before (SC27 from a start); when one node's answer is still running in the round that confirms the other, the node that answered is served at once, and it is the held target if the conflict is declared in the next round (H40, SC12); a node of the conflict that goes unread keeps it until 21 s after its last `A` (SC66 to SC68) | untouched |
+| no active node | SC13, SC14, SC50 (both `N`) | the suspect is dialled for one round, until 3 to 6 s (`vpn-not-up` in `dr` mode once its VPN is not `Up`), then `none-active` | untouched |
+| SEMP unreadable on healthy brokers | SC15, SC16, SC22, SC23, SC24, SC41, SC42, SC43, SC48, SC49, SC61 | held, then `signal-lost` from 18 to 21 s until SEMP is readable and the node is confirmed again, 3 to 6 s later | untouched |
 | failover while SEMP is unreadable | SC17 to SC20 | as the line above; a failover is seen only through a node whose SEMP answers | as the event |
-| slow SEMP | SC21 | no change for a confirmed node; a node that turns active is confirmed after 6 to 9 s (answers of 2 to 3 s) or 9 to 15 s (more than 3 s up to 5 s) instead of 3 to 6 s | untouched |
+| slow SEMP | SC21 | no change for a confirmed node while its answers stay under the 3 s timeout (2 to 3 s: one `pending`, then one round late); a node that turns active is confirmed after 6 to 9 s instead of 3 to 6 s; a request that times out and is followed by a slow answer takes a confirmed node out of `ACTIVE` for two rounds, during which a target is held | untouched |
 | DNS failure | SC30 | no change with a last good address; else as a node cut off | as the event |
 | DR switchover, promotion | SC32, SC33, SC34, SC40, SC47, SC53 | `none-active` or `vpn-not-up` at once until the new site reads `Up`; a lost site is held, then `signal-lost`; a promotion while the lost site's `Up` is kept is a conflict in which the lost site is held: failures on it, then, only when the conflict deadline comes first, `dr-conflict`, until its reading ends, then the promoted site, at the same time as before H34 | the broker drops clients of a demoted VPN (F-D5, U14) |
 | two sites `Up` | SC35, SC36 | the site served before is held from the round that declares the conflict, in which both sites' resolved nodes read `Up` (agent default, O5 item 10); refused with `dr-conflict` 15 to 18 s after the second site reads `Up` (TM12); before that the `Up` site is served | untouched |
 | VPN not replicated, no `pinned_site` | SC39 | `dr-conflict` at once from a start, until `pinned_site` is set; held for `hold` when it appears while one site is served | untouched |
-| conflict episodes | SC63 to SC70 | an overlap that ends inside the hold is not refused; one hold per episode, which closes `hold` after its last conflict round; a start during a conflict refuses at once; an unread node keeps the conflict until 24 s after its last `A`; an HA conflict at a DR site keeps the DR conflict; a reload can shorten a hold, never lengthen it | untouched |
+| conflict episodes | SC63 to SC70 | an overlap that ends inside the hold is not refused; one hold per episode, which closes `hold` after its last conflict round; a start during a conflict refuses at once; an unread node keeps the conflict until 21 s after its last `A`; an HA conflict at a DR site keeps the DR conflict; a reload can shorten a hold, never lengthen it | untouched |
+| positive confirmation | SC71 | a node that answers active while the target's answer is still running is served at once (H40); when it then reads not active while the old target stays silent, it is dialled for one more round, then `signal-lost` until a node is confirmed again | untouched |
 | VPN not `Up`, absent | SC37, SC38, SC60 | `vpn-not-up` at once | broker decides (U12) |
 | replicas | SC54, SC55 | may differ by one interval; a replica with a broken SEMP path refuses on its own; during a conflict a replica without a held target refuses while the others hold, for up to `hold` | untouched |
 | role-targeted routes | SC52, SC56, SC57 | P1 picks the standby node; `dr-conflict` and "no active site" apply; during a DR conflict hold they follow the held picture, during an HA conflict hold the site has no standby node; the node's own VPN reading is not checked | untouched |
@@ -2139,7 +2336,7 @@ reads `Up` at both sites.
 The hold keeps a target that is alive but unread in service for 15 s more
 than the fall window: SEMP lost on the active node (SC15, SC41, SC48), a
 probe path cut while the data path works (SC28). The keeping of readings
-(R29) does the same, for the same 24 s, when only the VPN list fails
+(R29) does the same, for the same 21 s, when only the VPN list fails
 (SC61).
 
 Crash failover: not a cost of the 15 s. New connections fail from the
@@ -2153,10 +2350,11 @@ practice" per the human; it is not measured (C10). Scenarios: SC6, SC7
 
 SEMP unreadable on healthy brokers: the real cost. Rotated password,
 expired certificate, SEMP port blocked, management or probe path cut, VPN
-list failing: new connections are refused from 21 to 24 s after the fault
-(VPN routes from 18 to 21 s when the VPN list was slow, R29) until SEMP
+list failing: new connections are refused from 18 to 21 s after the fault
+(VPN routes from 15 to 18 s when the VPN list had no answer in the round
+of the last `A`, R29) until SEMP
 is readable and the node is confirmed again, 3 to 6 s later
-(SEMP back between 18 and 24 s: SC15). Scenarios: SC15, SC16, SC22,
+(SEMP back between 15 and 21 s: SC15). Scenarios: SC15, SC16, SC22,
 SC23, SC24, SC28 (probe path only), SC41, SC43, SC48, SC49, SC55, SC61,
 and SC42 only for the VPNs active at the unreadable site; SC20 for a
 failover onto an unreadable node; the mirror of SC61 (P1 failing while
@@ -2164,7 +2362,7 @@ the VPN list answers).
 
 Promotion during an outage: when a site is lost and the other site is
 promoted while the lost site's last `Up` is still kept (until its hold
-ends, 21 to 24 s after the loss), both sites read `Up` (agent default, O5
+ends, 18 to 21 s after the loss), both sites read `Up` (agent default, O5
 item 10): a conflict in which the lost site, the one served before, is
 held (R30). New connections fail on it until the earlier of the conflict
 deadline and the end of its hold, are refused with `dr-conflict` between
@@ -2191,38 +2389,58 @@ The conflict hold (H34, R30). What it costs:
   restarts, during a conflict refuses at once, so replicas can differ for
   up to `hold` (SC54, SC65; issue 3).
 - After a site loss, the original is the dead site (issue 5, above).
-- An unread node of an HA conflict keeps the conflict for 24 s after its
+- An unread node of an HA conflict keeps the conflict for 21 s after its
   last `A` (the kept claim, R30 point 5): if the original node dies during
   an overlap, new connections fail on it until the deadline and are refused
-  until 24 s after its last `A`, then go to the survivor (SC68); before H34
+  until 21 s after its last `A`, then go to the survivor (SC68); before H34
   the survivor was served from the round after that `A` (3 s). A failover
   is not affected, onto a node that is not `ACTIVE` or onto one still
   `ACTIVE` (a takeover in the tail of an episode, a quick failback after a
   release): a failed node gives no fresh answer after its last `A`, so it
   never starts a conflict or brings one back (R13 rule 1, H38; SC6,
-  SC64). A takeover answered while the failed node's request is still
-  `pending` gives one inconclusive round, in which the failed node stays
-  the target and dials to it fail (SC64).
+  SC64). A takeover answered by a node still `ACTIVE` while the failed
+  node's request is `pending` gives one inconclusive round, in which the
+  node that answered is served at once (H40; SC64, SC71).
 - The cost of H38 (O5 item 38). A real conflict in which one node's SEMP
   starts failing in the round the conflict would be declared (its request
   still running then) is not declared while that SEMP keeps failing. The
-  node that still answers is served from the next round, with no conflict
-  ERROR and no refusal. Before H38 the node served before was held for
-  `hold` and refused until 24 s after the failing node's last `A` (SC68,
-  one round earlier). The mirror is the same: the node whose answer was
+  node that still answers is served from that round (H40), with no
+  conflict ERROR and no refusal. Before H38 the node served before was
+  held for `hold` and refused until 21 s after the failing node's last
+  `A` (SC68, one round earlier). The mirror: the node whose answer was
   running answers `A` in the next round while the other node's SEMP
-  starts failing then, and the node that answers stays served. When the
-  failing node's SEMP comes back, the conflict is declared then, and the
-  held side is the node served last, which can be the second node (SC68:
-  Held(a2, until 27)). A conflict that would return inside an episode is
-  the same. A known case is never declared: the served node answers fast
-  but every other request fails at once (`A` at 0, 6, 12, ..., failures
-  at 3, 9, 15, ...) while the other node, taking activity with answers of
-  3 to 5 s, answers out of phase (`A` at 3, 9, ..., `pending` at 6, 12,
-  ...): from its confirmation at 9 the rounds alternate between
-  `Resolved` of the second node and an inconclusive round in which that
-  result stands. Otherwise a real conflict is declared one round later
+  starts failing then. When that request fails at once, nothing is
+  declared and R13 rule 2 goes back to the node that answers: the
+  newcomer was served for one round. When it hangs, the newcomer is
+  `pending`, the out-of-step test declares the conflict (3.1), and the
+  held target is the newcomer, the node served last, although its SEMP
+  now fails: held to the deadline, refused until its claim ends (its
+  last `A` + 21 s), then the node that answers (as SC68 with the nodes
+  swapped). When the failing node's SEMP comes back, the conflict is
+  declared then, and the held side is the node served last, the one that
+  kept answering (SC68: Held(a2, until 30)). A conflict that would
+  return inside an episode is the same. A known case is never declared:
+  the served node answers fast but every other request fails at once
+  (`A` at 0, 6, 12, ..., failures at 3, 9, 15, ...) while the other
+  node, taking activity, answers out of phase because every other
+  request of it times out (`A` at 3, 9, ..., `pending` at 6, 12, ...):
+  from its confirmation at 9 the rounds alternate between `Resolved` of
+  the second node (rule 2) and an inconclusive round that serves the
+  first node, the one with the fresh `A` (H40), so the target changes
+  every round. Otherwise a real conflict is declared one round later
   when the running answer is `A` (TM6).
+- The cost of H40 (R13 rule 1). In an inconclusive round the node that
+  answers `A` is served at once, before the answer of the node served
+  before is known. If that answer then arrives as `A`, the conflict is
+  declared one round later and the held target is the newcomer: for up
+  to `hold` new connections reach the node that claimed second, not the
+  originally active one (SC12, one node slow). The human accepts it: the
+  brokers decide among themselves who serves, a node that answers active
+  has been given activity, and two active nodes at once is not a
+  situation the proxy is designed to arbitrate; the conflict hold is the
+  fail-closed net for it. What it buys: a takeover answered while the
+  old target's request is still running is served one round earlier
+  (SC64, SC68, SC71).
 - After the deadline the result follows the answers: a conflict that ends
   on an answer is served at once, so answers that alternate give
   alternating dial and refusal, as before H34 (no hysteresis, O5 item
@@ -2254,7 +2472,8 @@ In all of these, established connections are untouched by the proxy (R25).
 No decision is open; the agent defaults of O5 in 6.1 can still be
 overruled. Everything else is decided, the conflict hold included (H34;
 the human accepted its five issues, 5.2) and how an HA conflict starts
-(H38, R13 rule 1; its cost in 5.2, its detail O5 item 38); every capture
+(H38, R13 rule 1; its cost in 5.2, its detail O5 item 38), what an
+inconclusive round gives (H40) and the defaults of H39; every capture
 in 6.2 is a confirmation (H33), among them what the brokers do during a
 two-actives overlap (C5).
 
@@ -2275,11 +2494,14 @@ v0.1.0 (R17; O5 item 19).
 O5 Agent defaults the human may overrule:
 
 1. `pending` (R3): a request still running at round close gives `U` but
-   is not a failure. The 5 s SEMP timeout itself is the human's figure.
-2. `pending` does not break the rise run (R10): with answers of more
-   than 3 s up to 5 s a node that turns active is confirmed after 9 to
-   15 s (SC21). If it did break the run, a node whose SEMP takes 3 to 5 s
-   would never be confirmed.
+   is not a failure. The 3 s SEMP timeout itself is the human's figure
+   (H39).
+2. `pending` does not break the rise run (R10): a node whose requests
+   alternately time out and answer reads `pending`, `A`, `pending`, `A`
+   and is confirmed at its second `A` (SC21); so is a node whose answers
+   take longer than one round, where `semp.timeout` is set above
+   `interval`. If it did break the run, such a node would never be
+   confirmed.
 3. Round close at tick + (`interval` - 1 s), derived, no key (R2).
 4. After rejected credentials: one re-read of the credential files, then
    a backoff from `interval` doubling to a cap of 60 s; any reload ends
@@ -2288,21 +2510,26 @@ O5 Agent defaults the human may overrule:
    6 s for the confirmation; after a reload or a credential-file change
    it is at once, plus the confirmation.
 5. Fall tolerance (R13 rule 3): a target that reads `N` stays the target
-   as a suspect for up to `fall` - 1 rounds and is dialled meanwhile
-   (SC4, SC13).
+   as a suspect for up to `fall` - 1 rounds, one round at defaults (H39),
+   and is dialled meanwhile (SC4, SC13). Only the previous target: a
+   lone suspect that is not the previous target is passed over (`design.md`
+   E62).
 6. Tie-breaks (R13 rules 2 and 4): a confirmed node with a latest `A` wins
    over a suspect; between two suspects the previous target stays. In an
    unbroken run of conflict rounds, a node that claims activity (item 34) is
    not a suspect: two claiming nodes keep the conflict (R13 rule 1).
 7. The hold of a silent target (R14) applies only to a target that went
-   silent, counted from the tick of its verdict. A target that reads `N`
+   silent, counted from the tick of its verdict. A node that is not the
+   target when it goes silent starts no hold, and only a node `ACTIVE`
+   with a latest `A` ends a running one (SC71; `design.md` E62). A target
+   that reads `N`
    is never held (item 5, then `none-active` at once if every node of the
    site is `NOT_ACTIVE` or `EXCLUDED`, else `signal-lost`, R13 rule 5); a
    VPN other than `Up` and both sites `Standby` refuse at once (R21). Two
    actives are held by the conflict hold (R30, H34; items 29 to 37), not
    by this hold.
 8. Kept readings (R29), separate from the hold: when only the VPN list is
-   unreadable, the resolved node's last readings stay for at most 24 s
+   unreadable, the resolved node's last readings stay for at most 21 s
    after the last round in which they were current; a kept `Up` counts in
    the conflict rule.
 9. Only a `NOT_ACTIVE` node is a standby (R15).
@@ -2327,8 +2554,8 @@ O5 Agent defaults the human may overrule:
     During a DR conflict hold they follow the held picture; during an HA
     conflict hold a slot that needs the site's standby node gives
     `standby-unavailable` (item 33).
-17. Warm-up of three rounds with `starting`, for every route (R26).
-18. Backstops: watchdog after 12 s, published state valid for 15 s (R28).
+17. Warm-up of two rounds with `starting`, for every route (R26).
+18. Backstops: watchdog after 9 s, published state valid for 12 s (R28).
 19. The mate's view is shown in `/status` and logged, not used for
     routing in v0.1.0; using it as a stand-in sample is a later change
     after capture C7 (R17).
@@ -2347,11 +2574,12 @@ O5 Agent defaults the human may overrule:
     2 x `interval` - 1 s, refused at `check-config` and load (R3). They
     make two `pending` rounds in a row impossible (except across a ticker
     restart on reload, R3); without them a node answering `A` in 9 s
-    would give `pending`, `pending`, `pending`, fall out of `ACTIVE` on
+    would give `pending`, `pending`, fall out of `ACTIVE` on
     `pending` alone, and flap.
 26. "Latest `A`" ignores `pending` rounds (3.1, R13); without this, a
-    real two-active pair with one slow node would alternate between
-    `ha-conflict` and `Resolved` (SC12, SC21).
+    real two-active pair with one node `pending` (its first slow round;
+    every other round where `semp.timeout` is above `interval`) would
+    drop from `ha-conflict` to `Resolved` for that round (SC12, SC21).
 27. During warm-up every route whose outcome is not a dial resets with
     `starting`, whatever its reason would otherwise be (`dr-conflict`,
     `vpn-not-up`, ...); a route that already resolves to a dial is served;
@@ -2368,7 +2596,7 @@ O5 Agent defaults the human may overrule:
     the conflict, if it was a dial; with none (a start, a refusal before, a
     reload's re-evaluation that refused, a VPN added by a reload, a changed
     node identity) the conflict is refused at once. This is narrower than
-    the previous target of R13 rules 4 and 5, which survives `Unresolved`
+    the previous target of R13 rules 3 to 5, which survives `Unresolved`
     results. A conflict that returns inside an open episode, by the standard
     test of R13 rule 1, holds the side served by the result published last
     before it returned (a reload's re-evaluation included), which the
@@ -2390,7 +2618,7 @@ O5 Agent defaults the human may overrule:
     gives `standby-unavailable` (R30).
 34. The kept claim (R30 point 5): in an unbroken run of conflict rounds, a
     node claims activity while its latest answer is `A` and its claim end,
-    that `A`'s tick + `fall * interval + hold` (24 s), is after the round's
+    that `A`'s tick + `fall * interval + hold` (21 s), is after the round's
     tick, whatever its verdict; failures, rounds without an attempt and
     `pending` do not end the claim, and a node that reads `N` stops
     claiming at once. The claim only sustains a run: after a round without
@@ -2402,7 +2630,7 @@ O5 Agent defaults the human may overrule:
     the deadline no rule dials a node of the conflict while both claim, and
     an SEMP failure renews no hold while the episode is open (until `hold`
     after the last conflict round); later, the residual of item 31. Cost:
-    an unread node keeps the conflict until 24 s after its last `A`; if the
+    an unread node keeps the conflict until 21 s after its last `A`; if the
     original node dies during an overlap, the survivor is served from then
     (SC68), where before H34 it was served from the round after the last
     `A` (3 s).
@@ -2440,23 +2668,31 @@ O5 Agent defaults the human may overrule:
     operator's own change (SC70).
 38. The detail of H38 (agent defaults; the human decided that only fresh
     answers start an HA conflict or bring one back, R13 rule 1). (a) The
-    inconclusive round keeps the result published last and counts as a
+    inconclusive round counts as a
     round without the conflict, but never closes an episode: the close
-    waits for the next round (R13 rule 1, R30 point 1). The other option:
-    resolve the fresh answerer at once, which would make it the originally
-    active side if the silent node turns out to be alive. (b) The
+    waits for the next round (R13 rule 1, R30 point 1). What it gives is
+    no longer the agent's: until 2026-12-20 it kept the result published
+    last; the human decided the other option (H40): the node with the
+    fresh `A` is resolved at once, which makes it the originally active
+    side if the silent node turns out to be alive and the conflict is
+    declared in the next round (SC12). The result published last stands
+    only when neither node gave a fresh `A`. (b) The
     out-of-step case of 3.1: in the round after an inconclusive round, the
     node whose answer was then running answers `A` while the other, which
     answered `A` then, is `pending`. The other option: no such clause, so
     two slow nodes out of step are never declared (SC12). (c) A running
-    answer that ends in a failure declares nothing: R13 rule 2 serves the
-    node that still answers, with no ERROR and no refusal (5.2, SC68). A
+    answer that ends in a failure declares nothing: R13 rule 2 keeps the
+    node that still answers, with no ERROR and no refusal (5.2, SC68,
+    SC71). A
     known case is never declared: the served node answers fast but every
     other request fails at once (`A` at 0, 6, 12, ..., failures at 3, 9,
-    15, ...) while the other takes activity with answers of 3 to 5 s out
-    of phase (`A` at 3, 9, ..., `pending` at 6, 12, ...), so from its
+    15, ...) while the other takes activity and answers out of phase,
+    every other request of it timing out (`A` at 3, 9, ..., `pending` at
+    6, 12, ...), so from its
     confirmation at 9 the rounds alternate between `Resolved` of the
-    second node and an inconclusive round in which that result stands.
+    second node (rule 2) and an inconclusive round that serves the first
+    node, the one with the fresh `A` (H40): the target changes every
+    round.
     The other option: let a failure after a `pending` round still count
     the node's last `A` for that round, which brings the quick-failback
     residual back (SC64). Two fresh `A` mean that each node was active

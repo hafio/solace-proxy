@@ -115,13 +115,13 @@ sites:                           # ha: 1 site of 2 nodes; dr: 2 sites
 probes:
   interval: 3s                   # 2s..60s; a round closes at tick + interval - 1s
   rise: 2                        # 2..10; a floor (scenarios.md 3.9)
-  fall: 3                        # 1..10
+  fall: 2                        # 1..10
   dns_refresh: 30s
   semp:                          # required in every mode: SEMP v1 is the only signal
     scheme: https                # https; http needs allow_plaintext
     port: 1943                   # default: 1943 with https, 8080 with http
     allow_plaintext: false       # named opt-in for scheme http
-    timeout: 5s                  # 1s..30s and at most 2 x interval - 1s
+    timeout: 3s                  # 1s..30s and at most 2 x interval - 1s
     username_file: /run/secrets/semp-username
     password_file: /run/secrets/semp-password
   tls:                           # for https SEMP
@@ -319,8 +319,8 @@ node per round (`ha`: `show redundancy`; `dr`: `show redundancy` and
 (`scenarios.md` 3.7): the round close (`interval` - 1 s; 2 s at defaults,
 R2); the time to confirm a node (`rise` answered rounds: 3 to 6 s, TM1); the
 time a target that stops answering `A` leaves `ACTIVE` (`fall * interval`
-after its last `A`: 9 s, TM2); the end of the hold and of kept VPN readings
-(`fall * interval + hold` after its last `A`: 24 s, TM3, TM11); and the
+after its last `A`: 6 s, TM2); the end of the hold and of kept VPN readings
+(`fall * interval + hold` after its last `A`: 21 s, TM3, TM11); and the
 warm-up (`max(rise, fall)` rounds, TM7); the refusal of a conflict
 (`hold` after its declaration, TM12). With `hold: 0s` it states that a
 silent target is refused from its verdict on and a conflict from its
@@ -359,7 +359,7 @@ it also does the second. Tests of the example configs use `Parse`.
 to R30 (R7, R9 and R16 removed), the timing figures TM1 to TM12 (TM4
 removed), the terms of its 3.1 (sample, verdict, site result, reading,
 value, slot, refusal reasons, conflict episode) and the config keys of its
-3.9. Its scenarios SC1 to SC70 (section 4; SC25 and SC26 removed) are the
+3.9. Its scenarios SC1 to SC71 (section 4; SC25 and SC26 removed) are the
 behaviour the resolver must show, and the 38 agent defaults of its 6.1 (O5) are
 built as written (README A11). This section does not restate the rules; it
 cites them by id and covers what they leave to the design: how the
@@ -413,7 +413,7 @@ Client rules:
   per node in flight (4.2).
 - Redirects are refused (`CheckRedirect` returns `http.ErrUseLastResponse`),
   so credentials never follow a redirect; the 3xx is the class `redirect`.
-- Deadline: `probes.semp.timeout` (5 s) is the context deadline of one
+- Deadline: `probes.semp.timeout` (3 s) is the context deadline of one
   whole request: name resolution when the node has no cached address,
   connect, TLS handshake, send and reply, and for P2a every page (R3, R4).
   There is no other probe timeout. Its bound, at most `2 * interval - 1 s`,
@@ -544,7 +544,7 @@ of either credential file changes (the prober hashes both once per tick
 while it backs off, E22; each file is at most 4 KiB, WO-03), or on any
 reload (SIGHUP or a changed config file), whether or not a file changed
 (R27). Why 60 s: while SEMP is rejected the routes are already refused
-(after 21 to 24 s), so a longer cap would keep the outage going after the
+(after 18 to 21 s), so a longer cap would keep the outage going after the
 operator has fixed the account on the broker; with 60 s it lasts at most
 60 s plus the confirmation, and a reload ends it at once. One failed login
 a minute does not lock an account or flood a log. `/status` shows the
@@ -607,7 +607,7 @@ the result of the latest request that ended and was not counted yet.
   changed `semp.timeout` applies to the next request (SC3).
 
 Watchdog (R28): an independent ticker. When no round result was published
-for `(fall + 1) * interval` (12 s at defaults), measured from the last
+for `(fall + 1) * interval` (9 s at defaults), measured from the last
 publication of a round (a reload's re-evaluation, 7, does not count), it
 marks the overdue round: the store applies a synthetic round result in
 which every node's sample is a failed `U` (O5 item 28), and the watchdog
@@ -657,25 +657,31 @@ decides "latest `A`", `scenarios.md` 3.1 and R13), the tick of the last
 `A`, and the tick of the round whose verdict left `ACTIVE` (the hold start,
 R14). R10 defines every transition, including how `pending` counts (it
 extends a fall run and does not break a rise run) and that the answer that
-ends an exclusion is the first sample. Defaults: `rise` 2, `fall` 3. An
+ends an exclusion is the first sample. Defaults: `rise` 2, `fall` 2. An
 `ACTIVE` node without a latest `A` is a suspect (`ACTIVE*`).
 
 ### 4.5 Site HA resolution (R13 to R15, R17, R26)
 
 Per site and round, after the debounce, the store computes the site result
 by R13 (first match over its five rules): `Resolved(n)`, `Held(n, until)` or
-`Unresolved(reason)`. It keeps the previous target for rules 4 and 5 (E33):
+`Unresolved(reason)`. It keeps the previous target for rules 3 to 5 (E33,
+E62):
 the node of the site's last `Resolved` or `Held` result. It is kept through
 `Unresolved` results of any reason except `ha-conflict`, which clears it
 until the next `Resolved` (R30 point 5; conservative and intended: a refused
 conflict never hands its old node out again), and replaced only by the next
 `Resolved`; it is cleared when that node is removed or its identity changes
-on reload (7).
+on reload (7). Rule 3 resolves a lone suspect only when it is that node;
+any other lone suspect is passed over, and rule 5 decides (E62).
 
 - Hold (R14): started when the target's verdict goes from `ACTIVE` to
-  `UNKNOWN`; the store keeps the start tick, so a changed `hold` applies as
+  `UNKNOWN`, for the target only: a node that is not the previous target
+  when it leaves `ACTIVE` for `UNKNOWN` starts none (E62). The store keeps
+  the start tick, so a changed `hold` applies as
   start plus the new value (R27), and `until` = start tick +
-  `resolution.hold`. It ends early on the events R14 lists. "The hold runs"
+  `resolution.hold`. It ends early on the events R14 lists; of the other
+  node, only its being `ACTIVE` with a latest `A` ends it, a suspect
+  does not (E62). "The hold runs"
   (R13 rule 5) and every deadline are judged against the tick time of the
   round being applied, not the time it is published: a `Held` whose `until`
   is at or before that tick is published as `Unresolved` with the reason of
@@ -704,8 +710,12 @@ on reload (7).
   with a latest `A`, on fresh answers: both samples of the round `A`, or
   the out-of-step case of `scenarios.md` 3.1; H38, E48). Two such nodes
   outside a run without fresh answers (an answer still `pending`) give an
-  inconclusive round: the site result published last stands, deadlines
-  included, the round is not a conflict round and counts as one without
+  inconclusive round: when exactly one of them gave a fresh `A` in the
+  round (its sample is `A`, the other is `pending`), the site result is
+  `Resolved` of that node, at once (H40, E62); when neither did, the site
+  result published last stands, deadlines
+  included. Either way the round is not a conflict round and counts as one
+  without
   the conflict, but never closes an episode (the close waits for the next
   round); for the out-of-step case the store keeps per site whether the
   last published round was inconclusive and the node or nodes whose answer
@@ -730,10 +740,10 @@ on reload (7).
 - An `ha-conflict`, during its hold and after it, refuses new connections
   only; established connections are not closed (R25, H6, H34).
 
-Warm-up (R26): for the first `max(rise, fall)` rounds (three at defaults)
+Warm-up (R26): for the first `max(rise, fall)` rounds (two at defaults)
 a route whose outcome is not a dial resets with `starting`; a route whose
 slot resolves is served at once. `/readyz` turns ready when warm-up ends
-(8). At defaults `starting` lasts 3 to 8 s after start (TM7). Warm-up
+(8). At defaults `starting` lasts 3 to 5 s after start (TM7). Warm-up
 counts published rounds, whatever they hold: watchdog rounds and rounds
 in which every node is `U` count (E32). A reload never re-enters it (7).
 Before the first round is published every route is `Refuse(starting)`
@@ -751,7 +761,7 @@ they stay, marked kept. A site's value for a VPN is the reading of the
 site's resolved node, current or kept; it is `none` when the site has no
 resolved node, when that node never answered P2a, or when its kept readings
 ended: at their end, stored in each round in which they are current as its
-tick + `fall * interval + hold` with the values in force then (24 s, TM11;
+tick + `fall * interval + hold` with the values in force then (21 s, TM11;
 a reload lowers it, never raises it, 7), or when the node stops being the
 resolved node (R29); that end becomes the round's tick, deferred while the
 site is in an HA conflict (E61). The end of a kept reading is a deadline in the
@@ -837,7 +847,8 @@ form, H31). A failed dial is `dial-failed`, not a refusal (6.4, 9).
   reason; closing it was considered and not chosen (`OPT-6`).
 - Of the readings that take a target away, only silence is held (R14); a
   conflict is held by R30. A definite reading refuses at once: a target that
-  reads `N` stays the target as a suspect for up to `fall` - 1 rounds and
+  reads `N` stays the target as a suspect for up to `fall` - 1 rounds (one
+  at defaults) and
   then gives `none-active` if every node of the site is `NOT_ACTIVE` or
   `EXCLUDED`, else `signal-lost` (R13 rules 3 and 5); a VPN result without
   an active site refuses at once (R21). A conflict is held first: the
@@ -851,19 +862,20 @@ form, H31). A failed dial is `dial-failed`, not a refusal (6.4, 9).
 Stated deviations from H7 (also in README section 3):
 
 - The time from a silent target's last `A` to refusal is
-  `fall * interval + hold`: 24 s at defaults, so new connections are
-  refused from 21 to 24 s after the event (TM3), because the debounce runs
-  before the hold. Kept VPN readings end with the same 24 s (R29, TM11).
+  `fall * interval + hold`: 21 s at defaults, so new connections are
+  refused from 18 to 21 s after the event (TM3), because the debounce runs
+  before the hold. Kept VPN readings end with the same 21 s (R29, TM11).
 - An HA conflict is declared on fresh answers of two `ACTIVE` nodes (R13
   rule 1): at the second node's confirmation, or at its first `A` if it is
-  still `ACTIVE`; one round later when the other's answer is still running,
+  still `ACTIVE`; one round later when the other's answer is still running
+  (the node that answered `A` is served at once meanwhile, H40, E62),
   and not at all while that answer ends in a failure (`scenarios.md` 5.2);
   a DR conflict from one round (TM6). It is refused `hold` later (TM12: 18
   to 21 s and 15 to 18 s after the event with fast SEMP), or at once with
   nothing to hold (H34, R30).
 - One key for both holds (H31, H34). The cost of the hold of a silent target
   (`scenarios.md` 5.2): SEMP unreadable on healthy brokers refuses new
-  connections from 21 to 24 s after the fault until SEMP is readable and the
+  connections from 18 to 21 s after the fault until SEMP is readable and the
   node is confirmed again; in a crash failover the hold changes only how a
   new connection fails, not for how long (TM10).
 - removed 2026-12-17: the case for a second grace for VPN roles and its
@@ -900,7 +912,7 @@ latest outcomes; per site the result and the standby node; per VPN the site
 values (current or kept, with the end of a kept reading), the VPN result
 and the four slots; per route the outcome with its deadline; the round's
 number and tick time; and `valid_until` = publish time +
-`(fall + 2) * interval` (15 s at defaults, R28).
+`(fall + 2) * interval` (12 s at defaults, R28).
 
 Before the first round the store publishes an initial snapshot in which
 every route is `Refuse(starting)` and `valid_until` is not set, so it is
@@ -2135,8 +2147,8 @@ the brokers itself and decides alone. That implies:
   it takes over when SEMP answers fast (TM1; load gate L3), and the two
   differ by at most one probe interval, 3 s at the defaults (SC54; derived
   from R10 and TM1, not measured). A replica whose SEMP is unreadable keeps
-  its `Held` target until 21 to 24 s after the fault (`hold`, 15 s, after
-  the 9 s of the fall window; TM3) and then refuses on its own (SC55), so it
+  its `Held` target until 18 to 21 s after the fault (`hold`, 15 s, after
+  the 6 s of the fall window; TM3) and then refuses on its own (SC55), so it
   disagrees longer. A client in that window is sent to the old node, which
   rejects it as a standby or does not answer (SC4, SC6), or to the new node;
   it retries (F-T8), and the retry can land on the other replica. No
@@ -2204,7 +2216,7 @@ or hosts; every run records peak fds, goroutines and memory.
 - Resolver: tests named by rule: every row and branch of R8, R10, R11, R13
   to R15 and R19 to R30 (`scenarios.md` section 3); the figures TM1 to TM12
   (TM4 removed) on a fake clock; and one scripted test per scenario SC1 to
-  SC70 that the proxy decides (SC25 and SC26 are removed; a scenario that
+  SC71 that the proxy decides (SC25 and SC26 are removed; a scenario that
   only the broker or the network decides, such as SC8 or SC58, asserts that
   nothing changes), plus a seeded randomized test of the invariants:
   - one target per route;
@@ -2257,37 +2269,64 @@ or hosts; every run records peak fds, goroutines and memory.
   the fresh-answer rule (R13 rule 1, H38, E48): a dead-host crash with a
   takeover inside one interval, whose `pending` round is no fresh answer,
   so no conflict is declared and the new node is resolved (R30 point 5);
-  from SC64 the takeover at 13 in the tail of an episode (inconclusive at
-  15, `Resolved(a1)` stands and dials to the dead a1 fail; `Resolved(a2)`
-  at 18; the episode closes at 21) and the quick failback X -> Y -> X
-  (inconclusive at 9, `Resolved(a2)` stands; `Resolved(a1)` at 12; no
-  episode); an inconclusive round keeping the result published last with
-  its deadline (from round sequences always a `Resolved`; a `Held` keeping
-  its `until`, judged at the round's tick by E35, on a constructed state)
+  from SC64 the takeover at 10 in the tail of an episode (inconclusive at
+  12: `Resolved(a2)`, the node with the fresh `A`, H40; a1 `UNKNOWN` at 15
+  without a hold; the episode closes at 21) and the quick failback
+  X -> Y -> X (at defaults no round is inconclusive: `Resolved(a2)` at 6
+  and 9, `Resolved(a1)` at 12; with `fall: 3` the round at 9 is
+  inconclusive and gives `Resolved(a1)` at once; no
+  episode); an inconclusive round resolving the node with the fresh `A`
+  at once (H40, E62) and, when neither node gave one (both `pending`: on
+  a constructed state, or across a ticker restart, below), keeping the
+  result published last with
+  its deadline (a `Held` keeping
+  its `until`, judged at the round's tick by E35),
   and counting as a round without the conflict but never closing an
   episode (last conflict round 6; a2 `N` at 9, 12 and 15, `A` at 18 and
-  confirmed at 21 while a1, with answers of 3 to 5 s, is `pending` at 21:
-  no close at 21; at 24 both answer `A`, a return inside the episode past
+  confirmed at 21 while a1, in its first slow round, is `pending` at 21:
+  `Resolved(a2)`, no close at 21; at 24 both answer `A`, a return inside
+  the episode past
   its deadline, refused at once); a `pending` round inside a run, still a
-  conflict round; a real conflict with one slow node declared one round
-  later (SC12: inconclusive at 6, declared at 9 with `Held(a1, until
-  24)`), and with two slow nodes out of step in the round after the
-  inconclusive one (SC12: declared at 15); the cost of H38 (`scenarios.md`
-  5.2, SC68): a1's SEMP cut after its `A` at 3 (inconclusive at 6;
-  timeout at 9, `Resolved(a2)` by rule 2 with no ERROR; a1 `UNKNOWN` at
-  12), the same with a1's SEMP back at 12 (declared at 12, `Held(a2,
-  until 27)`), and the mirror (a1 with answers of 3 to 5 s `pending` at 6,
-  a2 confirmed at 6 and failing at once from 9: `Resolved(a1)`, never
-  declared while a2 fails); a return whose running answer ends in a
-  failure is the takeover at 13 above (the same samples whether a1 died or
+  conflict round; a real conflict with one node in its first slow round
+  declared one round later, with the fresh answerer held (SC12:
+  inconclusive at 6 with `Resolved(a2)`, declared at 9 with `Held(a2,
+  until 24)`), and with the two nodes out of step in the round after the
+  inconclusive one (SC12: a2 `pending` at 9 while a1 answers `A`: declared
+  at 9 with `Held(a2, until 24)`, no flip back to a1); the cost of H38
+  (`scenarios.md`
+  5.2, SC68): a1's SEMP cut after its `A` at 3 (inconclusive at 6 with
+  `Resolved(a2)`; timeout at 9: a1 `UNKNOWN` without a hold,
+  `Resolved(a2)` by rule 2 with no ERROR), the same with a1's SEMP back
+  for the round at 9 (declared at 9, `Held(a2, until 24)`) and back at 12
+  (a1 confirmed again at 15: declared at 15, `Held(a2, until 30)`), and
+  the mirror (a1 in its first slow round `pending` at 6, a2 confirmed at
+  6: `Resolved(a2)`; a2 failing at once from 9 while a1 answers `A`:
+  `Resolved(a1)` by rule 2, never declared while a2 fails; a2's request
+  of 9 hanging instead: declared at 9 by the out-of-step test, `Held(a2,
+  until 24)`, refused from 24 until a2's claim ends at 27, then
+  `Resolved(a1)`); a return whose running answer ends in a
+  failure is the takeover at 10 above (the same samples whether a1 died or
   is alive behind a cut path); the known case of `scenarios.md` 5.2
-  (alternating `Resolved(a2)` and inconclusive rounds, never declared);
-  two `pending` rounds in a row across a ticker restart on reload (E38:
+  (`Resolved(a2)` by rule 2 alternating with inconclusive rounds that
+  resolve a1, never declared);
+  two `pending` rounds in a row across a ticker restart on reload (E38,
+  with `semp.timeout: 5s` and `fall: 3` set:
   a1 `A` at 6, its request of 9 running until its timeout at 14, a2
-  confirmed at 9; inconclusive at 9; a reload that restarts the ticker
-  commits at 11.5 with `interval` kept at 3 s; a1 still `pending` at 11.5,
-  inconclusive again, `Resolved(a1)` stands; the failure counted at 14.5
-  -> `Resolved(a2)`); a return inside an episode only on fresh answers
+  confirmed at 9; inconclusive at 9 with `Resolved(a2)`; a reload that
+  restarts the ticker
+  commits at 11.5 with `interval` kept at 3 s; a1 still `pending` at 11.5
+  and a2 `pending` in its first slow round: inconclusive again with no
+  fresh `A`, `Resolved(a2)` stands; the failure counted at 14.5
+  -> `Resolved(a2)` by rule 2); positive confirmation (H40, E62): SC71 as
+  scripted (inconclusive at 6 with `Resolved(a2)`; a1 `UNKNOWN` at 9
+  without a hold while the suspect a2, the previous target, is still
+  dialled; `Unresolved(signal-lost)` from 12); R13 rule 3 passing over a
+  lone suspect that is not the previous target, and a suspect not ending
+  the hold of a silent target (the conflict of SC12 declared at 6 with
+  `Held(a1, until 21)`; a1 `pending` at 9 and `UNKNOWN` at 12 while a2
+  reads `N` at 12: the run ends, a2 is passed over and rule 5 gives
+  `Held(a1, until 27)` by R14; a2 `NOT_ACTIVE` at 15: still `Held(a1,
+  until 27)`); a return inside an episode only on fresh answers
   from both nodes; the inconclusive mark kept across a reload's
   re-evaluation; a reload that changes `fall`,
   `interval` or `hold` lowering a node's claim end when the new formula is
@@ -2298,7 +2337,7 @@ or hosts; every run records peak fds, goroutines and memory.
   only (fresh answers), holding the side of the result published last
   before it; an HA and a DR conflict at once (R30 point 9), with a reading
   of a node of the conflict that is not the resolved node kept for R21 rule
-  1 for up to 24 s after its last current round and ending then (R29, R21
+  1 for up to 21 s after its last current round and ending then (R29, R21
   rule 1), and the default slot resetting with `ha-conflict` while the held
   active site counts `Up` only through the other node of its HA conflict
   (R23); the reload cases of SC70 (point 6, E44): the re-evaluation is not
@@ -2323,7 +2362,7 @@ or hosts; every run records peak fds, goroutines and memory.
   ended by the other node's being `ACTIVE` during a run (point 4, R14);
   a node reading `N` ending the conflict at once also after the deadline,
   and the previous target cleared by `ha-conflict` until the next
-  `Resolved`, so rules 2, 4 and 5 never dial a node of the conflict while
+  `Resolved`, so rules 2 to 5 never dial a node of the conflict while
   both claim (points 3 and 5); `hold: 0s` (point 6); the standby slots
   (point 7); and the log, metric and `/status` lines of E43: an ERROR at
   the opening and at each return, the WARN once per episode in the first
@@ -2408,11 +2447,11 @@ Not asked of the human; each is a default the human can overrule.
 | E30 | A role-targeted standby slot of a pinned VPN that the pinned site can never provide (`standby/*`; `active/standby` on a one-node pinned site) is a load error; otherwise a missing standby node is `standby-unavailable` at run time (4.6, 5, R22) | A route that can never dial is a config mistake and fails loudly at load (principle 6) |
 | E31 | VPN name: 1 to 32 characters, printable ASCII only (0x20 to 0x7E), not `*` or `?`, no leading or trailing space; anything else is a load error naming the key and the quoted value (3) | Reply text is trimmed before comparison (E26), so a name with outer spaces could never match; invisible and non-ASCII characters are refused at the boundary rather than failing silently at run time |
 | E32 | The first tick fires at start (t = 0); warm-up counts published rounds, watchdog rounds and all-`U` rounds included; a reload never re-enters warm-up (4.2, 4.5) | Warm-up ends at a known time whatever the brokers do (TM7); a reload does not refuse routes that are being served |
-| E33 | The previous target of a site (R13 rules 4 and 5) is the node of its last `Resolved` or `Held` result, kept through `Unresolved` results of any reason except `ha-conflict`, which clears it until the next `Resolved` (R30 point 5; conservative, intended), replaced only by the next `Resolved`, cleared when that node is removed or its identity changes (4.5) | A short refusal does not forget which node to hold; a node that is gone is never held; a refused conflict never hands the old node out again through rules 4 and 5 |
+| E33 | The previous target of a site (R13 rules 4 and 5; now rules 3 to 5, E62) is the node of its last `Resolved` or `Held` result, kept through `Unresolved` results of any reason except `ha-conflict`, which clears it until the next `Resolved` (R30 point 5; conservative, intended), replaced only by the next `Resolved`, cleared when that node is removed or its identity changes (4.5) | A short refusal does not forget which node to hold; a node that is gone is never held; a refused conflict never hands the old node out again through rules 4 and 5 |
 | E34 | Reply shapes: `ok` without the `message-vpn` element is `parse`; the element without entries is a complete reply in which every configured VPN is absent; a malformed entry reads `not-up` and is not an absence; an empty `local-status` reads `not-up`; `ok` without the `redundancy` element is `parse` (4.1) | A reply that lacks its container cannot be told from a truncated one; an empty list is a real broker state |
 | E35 | A round is applied in the order samples, debounce, site results, VPN values, VPN results, routes; "the hold runs" and every deadline are judged against the round's tick time; a `Held` whose deadline is at or before the tick is published as `Unresolved` with the reason of its cause, `signal-lost` for R14 and `ha-conflict` for R30, and a reload's re-evaluation does the same at the commit for a kept result (7); the `until` of an HA conflict hold is always the episode's deadline, never bounded by the hold of R14 (R13 rule 1, R14), while a VPN's conflict hold is still bounded by the held site's own deadlines (R30 point 4) (4.5, 4.9) | Results are reproducible from the round sequence and do not depend on publication lag (TM8) |
 | E36 | The tick time is the scheduled tick on the monotonic clock; a runner late by more than one interval skips the missed ticks and does not replay them (4.2) | No burst of catch-up requests after a stall; the watchdog covers the gap (R28) |
-| E37 | The state store is the only writer; runner results and watchdog marks reach it through one serialised path with their round number; a real result for a round the watchdog marked is dropped; the watchdog's 12 s count from the last publication of a round (4.2) | No race between a late round and the watchdog, and no state applied twice |
+| E37 | The state store is the only writer; runner results and watchdog marks reach it through one serialised path with their round number; a real result for a round the watchdog marked is dropped; the watchdog's 12 s (now 9 s, E62) count from the last publication of a round (4.2) | No race between a late round and the watchdog, and no state applied twice |
 | E38 | A reload that changes `interval`, `rise`, `fall` or `semp.timeout` restarts the ticker at the commit (first tick at the commit); requests in flight are cancelled for changed nodes only; rise and fall runs are kept and judged against the new values at the next sample; a running hold keeps its start and takes the new `hold`; the end of a kept reading, stored when the reading was last current with the values in force then, is lowered by a changed `fall`, `interval` or `hold` to that round's tick + the new `fall * interval + hold` when that is earlier and never raised, so `hold` 15s -> 60s -> 30s keeps the first end (4.2, 4.10, 7) | The new values apply at once without discarding what the store has learnt; a reload never stretches a kept reading, the DR mirror of a claim end (E45) |
 | E39 | The connection path loads the snapshot at decision time, after the SNI peek and just before the dial, and checks the deadlines (R24) and `valid_until` at that moment (4.9, 6.1) | A slow peek never dials on state older than the decision |
 | E40 | The SEMP transport has compression off and a response header bound of 64 KiB, besides refusing redirects (4.1) | The 4 MiB cap applies to the body as parsed; a broker or a spoofer on the path cannot exhaust memory through headers or a compressed body |
@@ -2423,7 +2462,7 @@ Not asked of the human; each is a default the human can overrule.
 | E45 | The kept claim (R30 point 5) is computed from per-node state: the latest answer (`A`, `N` or `X`) and its tick, which failures, `pending` and rounds without an attempt leave as they are, and the claim end, set at each `A` to its tick + `fall * interval + hold` with the values in force at that tick; a node claims while that answer is `A` and its claim end is after the round's tick. It counts only in an unbroken run of conflict rounds (the site's last published round was one; a reload's re-evaluation is not a round); a conflict starts and returns only by the standard test of R13 rule 1, on fresh answers (E48). A node whose identity changed on reload keeps that answer and its claim end for the claim only, until its first answer. A reload that changes `fall`, `interval` or `hold` lowers each claim end to the `A`'s tick + the new `fall * interval + hold` when that is earlier and never raises it, so `hold` 15s -> 60s -> 30s keeps the first end (4.5, 4.10, 7) | The HA mirror of a kept `Up` (R29): a failing SEMP does not end a conflict and renews no hold while the episode is open (until `hold` after the last conflict round; later, the residual of R30 point 1); a normal failover onto a node that is not `ACTIVE` in the tail of an episode is no conflict (SC64); a takeover by a node still `ACTIVE` (the tail of an episode, a quick failback X -> Y -> X with Y dying) is no conflict either, as a failed node gives no fresh answer after its last `A` (E48, SC64); a reload never stretches a claim |
 | E46 | A synthetic (watchdog) round carries the round number and the scheduled tick time of the round it marks, each repeat the next ones; deadlines, claims and the close of a conflict episode are judged at that tick (4.2) | Every time-based judgement uses one clock, the tick, whether the round is real or synthetic |
 | E47 | Transparent topology (H37, TC1 to TC7): one instance-wide key `transparent.topology` (TC1), `active-passive` (default) or `multi-active`; reloadable, it only validates. With `multi-active`, every listener with `upstream_source: client` needs a non-empty `allow_sources` (this instance's client networks; one address is allowed), otherwise the load fails naming the listener and saying to list the instance's client networks or to use `active-passive`; a reload that breaks it is rejected and the running config stays (TC2). Nothing else differs: dialling, routing, hold, refusal and metrics are identical. One WARN at each successful load (start or reload) when the value is `multi-active` and no listener has `upstream_source: client`; an explicit `active-passive`, or the key absent, never warns (TC3). `/status` shows the topology next to the per-listener source mode; one INFO line at start and at a reload that changes it; no new metric (TC4). In multi-active each instance has its own config file (an exception to H25, which stays for standard mode); in active-passive the active and the standby read one file (TC5). The takeover in active-passive stays outside the proxy, documented, no VRRP file shipped; multi-active has no takeover (TC6). L9 runs in the active-passive form; the multi-active drill is U28 in LAB-03 and blocks nothing (TC7) H37 asked for both topologies and "configurable" without saying how. A client that reaches the wrong instance would otherwise hang or be reset, because the broker's reply goes to another instance; the allow-list refuses it cleanly through the path of E19. The alternatives to each choice are listed in 6.7; the human can overrule any of TC1 to TC7 |
-| E48 | Fresh answers (H38, `scenarios.md` 3.1, R13 rule 1; the human decided that only fresh answers start a conflict, the detail is the agent's, `scenarios.md` O5 item 38): an HA conflict starts, or returns within an episode, only in a round in which both nodes answered `A` (both samples of the round `A`), or in the round after an inconclusive round when the node whose answer was then running answered `A` and the other, which answered `A` then, is now `pending` (slow answers out of step; the first node answered `A` before and after the other's `A`); a `pending` sample, a failure or no attempt never starts or brings back a conflict. An inconclusive round -- two nodes `ACTIVE`, each with a latest `A`, outside a run, without fresh answers -- keeps the site result published last, deadlines included (from round sequences it is always `Resolved` of the node whose answer is running), is not a conflict round, counts as a round without the conflict but never closes an episode (the close waits for the next round), and is marked, with the node or nodes whose answer was then running, so that the next round can apply the out-of-step case; the next round decides, except across a ticker restart on reload (E38), where a request in flight can leave a node `pending` until its timeout and the round stays inconclusive. Inside a run the claims decide as before (E45). A reload's re-evaluation has no samples: it keeps the mark, and a site it computes again never has two nodes `ACTIVE` with a latest `A` outside a run (4.5, 4.10, 7) | A failed node, whose request is `pending` and then fails, never starts a conflict at any `rise`, so a failover, also onto a node still `ACTIVE`, is served from the round in which the failed node's request fails or the new node is confirmed, as before H34; a real conflict is declared one round later when the running answer is `A`; when it ends in a failure no conflict is declared and R13 rule 2 serves the other node (`scenarios.md` 5.2, TM6); the node served before keeps new connections until the picture is definite (H34) |
+| E48 | Fresh answers (H38, `scenarios.md` 3.1, R13 rule 1; the human decided that only fresh answers start a conflict, the detail is the agent's, `scenarios.md` O5 item 38): an HA conflict starts, or returns within an episode, only in a round in which both nodes answered `A` (both samples of the round `A`), or in the round after an inconclusive round when the node whose answer was then running answered `A` and the other, which answered `A` then, is now `pending` (slow answers out of step; the first node answered `A` before and after the other's `A`); a `pending` sample, a failure or no attempt never starts or brings back a conflict. An inconclusive round -- two nodes `ACTIVE`, each with a latest `A`, outside a run, without fresh answers -- keeps the site result published last, deadlines included (from round sequences it is always `Resolved` of the node whose answer is running) (now: `Resolved` of the node that gave a fresh `A` in the round; the result published last stands only when neither gave one, H40, E62), is not a conflict round, counts as a round without the conflict but never closes an episode (the close waits for the next round), and is marked, with the node or nodes whose answer was then running, so that the next round can apply the out-of-step case; the next round decides, except across a ticker restart on reload (E38), where a request in flight can leave a node `pending` until its timeout and the round stays inconclusive. Inside a run the claims decide as before (E45). A reload's re-evaluation has no samples: it keeps the mark, and a site it computes again never has two nodes `ACTIVE` with a latest `A` outside a run (4.5, 4.10, 7) | A failed node, whose request is `pending` and then fails, never starts a conflict at any `rise`, so a failover, also onto a node still `ACTIVE`, is served from the round in which the failed node's request fails or the new node is confirmed, as before H34; a real conflict is declared one round later when the running answer is `A`; when it ends in a failure no conflict is declared and R13 rule 2 serves the other node (`scenarios.md` 5.2, TM6); the node served before keeps new connections until the picture is definite (H34) (now: the node that answers `A` is served at once, H40, E62) |
 | E49 | Validation details of WO-03 (3): a site is not named `active` or `standby`; a file path holds only letters, digits, `. _ - + @ , = :`, space and separators and is at most 4096 bytes; an error echoes a value only when it is at most 64 bytes of safe characters (a VPN name: escaped to ASCII), else `(value not shown)`, and the two credential file keys never echo; whole numbers are canonical decimal (no `+`, leading zero or `-0`; the same for the port of a bind address); a host name whose last label is all digits or a hex number (`0x...`) is refused; `server_name` is a name only | One reading of `target.site`; nothing a shell, a log line or a terminal could misread reaches an error or a path; an operator who pastes the password where the path goes does not see it logged; a YAML decoder would read `010` as octal; a malformed IPv4 literal is never taken as a name |
 | E50 | Secret files (WO-03): the path must be absolute on the running OS and name a regular file (checked before the open, so a FIFO cannot block a load or a reload; the opened file must be the same file); at most 4 KiB; exactly one trailing `\n` or `\r\n` is trimmed; empty content, control characters, invalid byte sequences and invisible characters (categories Cf, Zl, Zp: a byte-order mark, zero-width and bidi characters) are refused; an error names the path and the reason, never the content, its length or a position. The `Secret` value keeps its content in a closure, so no format verb, logger, encoder or reflection shows it, also through an unexported struct field | A credential with an editor's byte-order mark would be rejected by the broker every round (R6); the type cannot leak by accident |
 | E51 | Label values the design left open (9): `connections_total` `result` `relayed`, `rejected`; `sni_peek_total` `result` `matched`, `no-sni`, `unknown-sni`, `not-tls`, `timeout`; `closed_connection_bytes_total` `direction` `to-upstream`, `to-client`; `reload_total` `result` `ok`, `rejected`; `probe_duration_seconds` buckets up to 30 s | Every label is bounded by construction (11); `probes.semp.timeout` reaches 30 s and the library's default buckets stop at 10 s |
@@ -2434,6 +2473,7 @@ Not asked of the human; each is a default the human can overrule.
 | E56 | Relay, registry and limits (WO-07; 6.4, 6.5, 8). `Relay` takes the absolute handshake deadline for the preface write and the connection's stop handle; a preface without a deadline is refused. Close reasons, words of the close log line and not metric labels: `client-closed`, `upstream-closed`, `reset`, `error`, `half-close-timeout`, `preface-failed`, `proxy-closed`. The byte counts are those of the two copies; the preface is reported apart and the accept path adds it to `to-upstream`. A reset is `ECONNRESET`, and on Linux also `EPIPE` in the copy and `ENOTCONN` on the half close (F-L28); a connection the kernel ends on the keepalive or the user timeout (`ETIMEDOUT`) is `error`. Shutdown stops a connection instead of closing its sockets (8 step 5); the accept path checks the stop after the peek and after the dial. The caps come with each admission, so a reload applies new caps to new connections only; a refused admission reserves nothing and changes no gauge, and the registry returns the reject reason while the accept path counts and logs it. The spread closes connection i of n at `i * close_spread / n`, the first at once, in admission order. `connections_open` is set on every change, and a listener's series first appears with its first connection | The review of the first version found that a socket close under a running copy resets a peer with unread bytes and drops bytes already read; a stop ends each direction after it has written what it read |
 | E57 | Probes (WO-10; 4.1, 4.2, 11, 15). Test files of `probe` may import `fakebroker`: design 15 and the work order test the prober against the fake, and the import table had no row for it; no other package gains it. A reply whose text holds invalid UTF-8 is refused by the strict decoder and is `parse`, not an answer with a cut text; step 6 of 4.1 applies to what the decoder hands back, to `Location` values and to certificate names. A response header above 64 KiB is `parse`; a connection that drops in the middle of a reply is `connect`. The request `Content-Type` is `application/xml`. A duplicate entry is tracked for configured names only, so a reply cannot grow the prober's memory with other names. `pending` and `backoff` outcomes carry no duration and no end time. The watchdog numbers its synthetic rounds after the last round of the snapshot and reads the snapshot to tell its own results from a publish. The round results go to one sink that both the runner and the watchdog call, so it must be safe for concurrent use. The gauges for disabled TLS verification and plain-text SEMP are set by `app`, not by the prober. Added by the review: the dial, the TLS handshake and the lookup end with their request, since `net/http` detaches a dial from the request's cancellation; each address but the last gets the time left divided by the addresses left, so a dead first address cannot use the whole deadline; a resolver that ignores its context cannot hold a refresh or `Close`; a failed credential re-read keeps the hash in use; a malformed reply is logged with its line number only; in a paging cookie a repeated leaf and CDATA in a leaf are accepted and a duplicate `semp-version` is refused; the sink must never block past the prober's `Close` | The work order and the design left these open; each takes the reading that never turns an unreadable reply into an answer |
 | E58 | Listeners, accept path, dial (WO-08b; 6.1, 6.2, 6.4, 7, 9). A connection that the shutdown stop cuts during its handshake is closed with a FIN, has no reject reason and is not counted in `connections_total`. The dial slot is released when the dial returns; the replay of the peeked bytes stays under the handshake deadline. A dial that fails at or after the handshake deadline is `handshake-timeout`, otherwise `dial-failed`; `dial_errors_total` counts each failed address and `connection_rejects_total` the connection once. A failed replay is a relayed connection with the close reason `preface-failed`. `handshake-timeout` replaces `peek-timeout` only when the handshake deadline is strictly the earlier one. Reject lines are rate-limited per listener and reason: caps and full slot pools are WARN, every other reason (also `source-denied`) is DEBUG, raised to INFO by `log.connections` `errors` or `all`. A connection whose bind left the configuration between accept and handling is reset without a counter. A socket option that cannot be set logs a WARN and the path goes on. A peer whose address cannot be read is denied when an allow-list is set. The accept loop backs off from 5 ms, doubling to 1 s. The settings read per connection travel with the route tables behind the one pointer of 7 step 3, so a changed `half_close_timeout` applies to new connections. `RouteCounters.TargetChanges` is not filled by the connection path; the state store owns target changes. The transparent step of 6.1 (`source-not-routable`) is WO-22 | The design named the steps and reasons but not these edges; each reading keeps a refusal counted once and never closes an established connection |
-| E59 | State store (WO-11; 4.3 to 4.11, 7, `scenarios.md` section 3). The watchdog's failed `U` has no detail and does not change `semp-outage`. Two conflict deadlines that end at the same instant give `dr-conflict` (R23 row 2 comes before row 5). Two `ACTIVE` nodes with a latest `A` but without fresh answers and without two claims are an inconclusive round: the result published last stands. The cross-checks of 4.11 are judged on answers of the same round, otherwise the state is kept; `inactive-vpn-up` holds as soon as one answering node shows it and clears only when every node of the site answered; `crosscheck_total` counts once per round in which a check holds. A reload re-evaluation that publishes `Unresolved(ha-conflict)` clears the previous target. A kept VPN result that rests on a kept reading whose end a reload lowered to or before the tick keeps its result and refuses every slot with `signal-lost` until the next round (E61). The store trims text as the parser does. The store owns no timer; the watchdog's wait is the prober's and counts from the round's publish time. A changed `hold` applies to a hold still running, not to one that has run out; that is judged at the commit with the `hold` in force until then (E61). The absent-VPN ERROR first comes in the first round in which every site the VPN is read at has a resolved node with a complete reply. A target change is every change of the dialled node, to and from none included. Warm-up, once ended, never starts again; during warm-up a changed `rise` or `fall` is judged at the next round. The replay of lab fixtures through the parser and the store lives in `integration`, since `state` tests may not import `probe` | `scenarios.md` stays the normative text; these are the points where two places differed or one was silent, each with a test named after its rule |
+| E59 | State store (WO-11; 4.3 to 4.11, 7, `scenarios.md` section 3). The watchdog's failed `U` has no detail and does not change `semp-outage`. Two conflict deadlines that end at the same instant give `dr-conflict` (R23 row 2 comes before row 5). Two `ACTIVE` nodes with a latest `A` but without fresh answers and without two claims are an inconclusive round: the result published last stands (now only when neither gave a fresh `A`; else the node with the fresh `A` is resolved, E62). The cross-checks of 4.11 are judged on answers of the same round, otherwise the state is kept; `inactive-vpn-up` holds as soon as one answering node shows it and clears only when every node of the site answered; `crosscheck_total` counts once per round in which a check holds. A reload re-evaluation that publishes `Unresolved(ha-conflict)` clears the previous target. A kept VPN result that rests on a kept reading whose end a reload lowered to or before the tick keeps its result and refuses every slot with `signal-lost` until the next round (E61). The store trims text as the parser does. The store owns no timer; the watchdog's wait is the prober's and counts from the round's publish time. A changed `hold` applies to a hold still running, not to one that has run out; that is judged at the commit with the `hold` in force until then (E61). The absent-VPN ERROR first comes in the first round in which every site the VPN is read at has a resolved node with a complete reply. A target change is every change of the dialled node, to and from none included. Warm-up, once ended, never starts again; during warm-up a changed `rise` or `fall` is judged at the next round. The replay of lab fixtures through the parser and the store lives in `integration`, since `state` tests may not import `probe` | `scenarios.md` stays the normative text; these are the points where two places differed or one was silent, each with a test named after its rule |
 | E60 | Accept path, review fixes (WO-08b; 6.1, 6.3, 6.4, 8). The dial budget: the address that connected last is tried first only while it connects, and is cleared when a dial to it fails (only the value that dial started with, so an address another connection stored meanwhile stays); each address but the last is capped at the time left to the handshake deadline divided by the addresses left, and every address at `dial_timeout`, the rule of the prober (E57), so a blackholed address cannot use the whole budget. A panic in the path of one connection is recovered by its connection goroutine and logged at ERROR with a fixed message, the bind address, the panic value cut like broker text and the stack; the path closes its sockets abortively and gives back its registry entry and its slots in deferred steps, so the panic ends only that connection and the process goes on. The read deadlines of the handshake phase on the client go through the stop handle under the lock of the stop, so a deadline set or cleared after a stop never replaces the deadline of the stop. A stop cancels a running dial through a function the dial registers with the stop handle, without a goroutine per connection; such a connection is closed as a stopped one (E58), counts no dial error and keeps the address that connected last. `SetLegOptions` tries the keepalive and the user timeout both and reports both errors joined. An accept loop whose socket reports `net.ErrClosed` although the listener was not closed logs an ERROR and ends | Found by the independent review of the accept path: each is a case in which one dead address, one client or one late stop could cost more than its own connection |
-| E61 | State store, review fixes (WO-11; 4.6, 4.10, 7; R14, R23, R24, R27, R29). A kept VPN takes its new spec, the `pinned_site` included, when the settings are installed, so a reload committed before the first round is not lost. At a reload commit every hold of R14 is first judged with the `hold` in force until then: one that has run out by the clock has ended, also when the round that would end it is not applied yet, and only a hold that still runs takes start plus the new value, for a kept site and for one computed again alike. The kept readings of a node end for good when it stops being its site's resolved node (their end becomes that tick), a current reading never; while the site is in an HA conflict its nodes keep them (R30 point 9) and the end waits for the first result outside the conflict. Every slot of a VPN rests on the active site: a standby-site slot also carries the `until` of a `Held` active site and is in route state `held`, and no slot dials while a kept result's active site has a value other than `Up`; the exception is a conflict-held result whose held active site is in an HA conflict, where the standby-site slots follow the picture to the VPN's deadline (SC69). Not changed, open for the human: R13 rule 3 dials a lone suspect that was never the target and ends the silent previous target's hold | Found by the independent review of the state store. In each case the store dialled, or would have, on state the rules had ended: a lost pin, a revived hold, the readings of a replaced node, a standby-site slot outliving the active site that defines it. E59 is narrowed in two sentences |
+| E61 | State store, review fixes (WO-11; 4.6, 4.10, 7; R14, R23, R24, R27, R29). A kept VPN takes its new spec, the `pinned_site` included, when the settings are installed, so a reload committed before the first round is not lost. At a reload commit every hold of R14 is first judged with the `hold` in force until then: one that has run out by the clock has ended, also when the round that would end it is not applied yet, and only a hold that still runs takes start plus the new value, for a kept site and for one computed again alike. The kept readings of a node end for good when it stops being its site's resolved node (their end becomes that tick), a current reading never; while the site is in an HA conflict its nodes keep them (R30 point 9) and the end waits for the first result outside the conflict. Every slot of a VPN rests on the active site: a standby-site slot also carries the `until` of a `Held` active site and is in route state `held`, and no slot dials while a kept result's active site has a value other than `Up`; the exception is a conflict-held result whose held active site is in an HA conflict, where the standby-site slots follow the picture to the VPN's deadline (SC69). Not changed, open for the human: R13 rule 3 dials a lone suspect that was never the target and ends the silent previous target's hold (now closed: rule 3 resolves only the previous target, and a suspect ends no hold, E62) | Found by the independent review of the state store. In each case the store dialled, or would have, on state the rules had ended: a lost pin, a revived hold, the readings of a replaced node, a standby-site slot outliving the active site that defines it. E59 is narrowed in two sentences |
+| E62 | Defaults and positive confirmation (2026-12-20; H39, H40; `scenarios.md` R3, R10, R13, R14, 3.7, SC71). H39, the human's: the default of `probes.semp.timeout` is 3 s (was 5 s) and the default of `probes.fall` is 2 (was 3); both stay config keys with their ranges, and the bound of R3 (`semp.timeout` at most `2 * interval - 1 s`) stays. H40, the human's: positive confirmation wins over an answer that is still running. In an inconclusive round of R13 rule 1 the node that gave a fresh `A` in the round is `Resolved` at once, and the result published last stands only when neither node gave one; the round is still not a conflict round, opens, continues and re-times no episode and never closes one, and the out-of-step test of E48 applies to the round after it, so two slow nodes out of step end in a declared conflict, not in a flip. If the running answer then arrives as `A`, the conflict is declared in the next round and the held target is the node served last, now the fresh answerer. The agent's readings: (1) R30 is kept unchanged as the fail-closed net, not a designed operating mode: two nodes with fresh `A` answers hold the node served last for `hold`, then `ha-conflict`, and with nothing served before, as at a start, the conflict is refused at once (SC65); (2) R13 rule 3 resolves a lone suspect only when it is the previous target (E33, which now serves rules 3 to 5); one that is not is passed over and the result falls to rule 5, where it gives `Held` or `signal-lost`, never `none-active`; (3) the hold of R14 belongs to the target only: a node that is not the target when it leaves `ACTIVE` for `UNKNOWN` starts no hold, and of the other node only its being `ACTIVE` with a latest `A` ends a running hold, a suspect does not; (4) "we try again on a1" means that a1 is served again only when it is confirmed `ACTIVE` again, and the round at 12 of SC71 needs no new rule (rule 5: `signal-lost`). Every figure and scenario table of `scenarios.md`, of this file and of the README was recomputed at the new defaults: `fall * interval` 6 s, `fall * interval + hold` 21 s, the watchdog 9 s, `valid_until` 12 s, warm-up two rounds. With the timeout equal to `interval` a request has ended by the next tick, so `pending` comes only in the first slow round, and an answer used is at most `2 * interval - 1 s` old at the close of its round, not `semp.timeout` (R3, R10) | The brokers decide among themselves who serves: a node that answers active has been given activity, and two active nodes at once is not a situation the proxy is designed to arbitrate (the human, H40). Readings (2) and (3) close the point E61 left open, as the review of the state store recommended: a suspect that was never the target is not dialled and does not end the hold of a silent target. The human can overrule each of the four readings |

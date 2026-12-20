@@ -260,7 +260,7 @@ route.
    in `rules_test.go` (`TestR13/rule4`, `TestR23/row6`, ...).
 3. Replay the scenarios that cite the rule: `scenarios_ha_test.go` (SC1 to
    SC30), `scenarios_dr_test.go` (SC31 to SC53), `scenarios_more_test.go`
-   (SC54 to SC70), `tm_test.go` (TM1 to TM12). A scenario is a list of
+   (SC54 to SC71), `tm_test.go` (TM1 to TM12). A scenario is a list of
    steps on the fake clock (`harness_test.go`): a step feeds a round and
    compares the published snapshot; `reload`, `watchdog`, `lag`, `clock`
    with `decide`, `logs` and `nologs` cover the rest.

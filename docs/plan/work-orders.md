@@ -443,7 +443,7 @@ out lighter or heavier (H20); the change is stated in that work order.
     round for the mode of the file (`ha`: `show redundancy`; `dr`:
     `show redundancy` and `show message-vpn *`), the derived figures (round
     close, time to confirm a node, time to leave `ACTIVE`, end of the hold
-    and of kept readings, warm-up; 2 s, 3 to 6 s, 9 s, 24 s and 3 to 8 s at
+    and of kept readings, warm-up; 2 s, 3 to 6 s, 6 s, 21 s and 3 to 5 s at
     defaults; and the refusal of a conflict, `hold` after its declaration,
     TM12), the notice for `hold: 0s` (a silent target is refused from its
     verdict on and a conflict from its declaration), the named opt-ins in use, and the warning when
@@ -518,7 +518,7 @@ out lighter or heavier (H20); the change is stated in that work order.
   behaviour; that SEMP credentials are required in every mode and the
   bounds of `interval`, `semp.timeout` and `rise` (at least 2, and why); the hold (15 s, one key for two holds: the
   grace of a silent target, R14, and the conflict hold, R30, H34) and the
-  figure `fall * interval + hold` (24 s) as the time a silent target stays
+  figure `fall * interval + hold` (21 s) as the time a silent target stays
   dialled; the VPN-name grammar (printable ASCII, 1 to 32
   characters, no `*` or `?`, no leading or trailing space); the empty-string
   rule, the `probes.semp.port` defaults and what `check-config` checks with
@@ -699,7 +699,8 @@ out lighter or heavier (H20); the change is stated in that work order.
     status, a 3xx with `Location`, auth on or off with a settable accepted
     credential (rejected credentials, then a changed credential file), a
     request that hangs past the timeout, and a scripted answer delay (2.5 s
-    and 4 s, for the `pending` rules), waited on the injected clock.
+    and 4 s, for the `pending` rules; the 4 s delay is used with
+    `semp.timeout` set to `5s`), waited on the injected clock.
   - `tools/fakebroker`: runs several fake nodes from flags, each on its own
     address or port, with a control endpoint on a loopback address given by
     flag (`POST /control`, JSON: node, role, activity, VPN, `local-status`,
@@ -755,10 +756,15 @@ out lighter or heavier (H20); the change is stated in that work order.
   - R2, R3 (fake clock): the round closes at tick + `interval` - 1 s; a
     request that ends at or before the close counts; at most one request
     per kind per node in flight and none starts at a tick while one runs; a
-    request ending exactly at a tick has ended; answers of 2.5 s and 4 s
-    give the `pending` rounds and results the rules state, never two
+    request ending exactly at a tick has ended; answers of 2.5 s, and of
+    4 s with `semp.timeout` set to `5s`, give the `pending` rounds and
+    results the rules state (at the defaults `pending` only in the first
+    slow round, then every answer one round late; a request that times
+    out counts as a failure in the next round unless that round's own
+    request has ended by its close), never two
     `pending` rounds in a row at the bounds of design 3; a result is at most
-    `semp.timeout` old; the result carries the tick time.
+    `2 * interval - 1 s` old at the close of the round that uses it; the
+    result carries the tick time.
   - R4 and the cookie check of design 4.1: a paged reply is followed to its
     last page under one deadline; names de-duplicated (the first entry
     wins, a later duplicate with another `local-status` logs a WARN);
@@ -839,7 +845,7 @@ out lighter or heavier (H20); the change is stated in that work order.
     counts; a changed `semp.timeout` applies to the next request.
   - R28: the watchdog emits a synthetic result, marked synthetic, in which
     every node is a failed `U` (not `pending`), when no round result
-    arrived within `(fall + 1) * interval` (12 s at defaults), counted from
+    arrived within `(fall + 1) * interval` (9 s at defaults), counted from
     the last publish, and repeats it every `interval` until real rounds
     resume; the state store counts it as a failure (WO-11).
   - One-node site: its node is asked like any node (P1; in `dr` mode P2a
@@ -856,7 +862,7 @@ out lighter or heavier (H20); the change is stated in that work order.
   without it.
 - Design: 4.3 to 4.12, 5 (slots are computed from the start), 7 (state on
   reload), 9 and 10 (what it logs and counts), 15; `scenarios.md` section
-  3 (the rules), 3.7 (TM1 to TM12) and section 4 (SC1 to SC70).
+  3 (the rules), 3.7 (TM1 to TM12) and section 4 (SC1 to SC71).
 - Deliverables in `internal/state`, pure functions over `model` types plus
   the store: `sample.go` (R8, R11, R12), `debounce.go` (R10), `site.go`
   (R13 to R15, the hold R14, the mate's view R17, the conflict hold R30), `vpn.go` (readings,
@@ -898,32 +904,58 @@ out lighter or heavier (H20); the change is stated in that work order.
     round without it (the crash-failover case of SC64), the fresh-answer
     rule of H38 (R13 rule 1, E48: a dead-host crash with a takeover inside
     one interval, whose `pending` round is no fresh answer, declares no
-    conflict; from SC64 the takeover at 13 in the tail of an episode,
-    inconclusive at 15 with `Resolved(a1)` standing and dials to the dead
-    a1 failing, `Resolved(a2)` at 18, the episode closing at 21, and the
-    quick failback X -> Y -> X, inconclusive at 9 with `Resolved(a2)`
-    standing, `Resolved(a1)` at 12, no episode; an inconclusive round
-    keeping the result published last with its deadline, a `Held` on a
+    conflict; from SC64 the takeover at 10 in the tail of an episode,
+    inconclusive at 12 with `Resolved(a2)`, the node with the fresh `A`
+    (H40), a1 `UNKNOWN` at 15 without a hold, the episode closing at 21,
+    and the
+    quick failback X -> Y -> X, at defaults with no inconclusive round
+    (`Resolved(a2)` at 6 and 9, `Resolved(a1)` at 12) and with `fall: 3`
+    inconclusive at 9 with `Resolved(a1)` at once, no episode; an
+    inconclusive round resolving the node with the fresh `A` at once (H40,
+    E62) and, when neither node gave one, keeping the result published
+    last with its deadline, a `Held` on a
     constructed state, and counting as a round without the conflict but
     never closing an episode (last conflict round 6; a2 `N` at 9, 12 and
-    15, `A` at 18 and confirmed at 21 while a1, with answers of 3 to 5 s,
-    is `pending` at 21: no close at 21; at 24 a return inside the episode
+    15, `A` at 18 and confirmed at 21 while a1, in its first slow round,
+    is `pending` at 21: `Resolved(a2)`, no close at 21; at 24 a return
+    inside the episode
     past its deadline, refused at once); a `pending` round inside a run
-    still a conflict round; a real conflict with one slow node declared one
-    round later, SC12 declared at 9 with `Held(a1, until 24)`, and with two
-    slow nodes out of step, SC12 declared at 15; the cost of H38
+    still a conflict round; a real conflict with one node in its first
+    slow round declared one
+    round later, SC12 inconclusive at 6 with `Resolved(a2)` and declared
+    at 9 with `Held(a2, until 24)`, and with the two
+    nodes out of step, SC12 declared at 9 with `Held(a2, until 24)` and no
+    flip back to a1; the cost of H38
     (`scenarios.md` 5.2, SC68): a1's SEMP cut after its `A` at 3,
-    inconclusive at 6, `Resolved(a2)` at 9 with no ERROR, a1 `UNKNOWN` at
-    12; the same with a1's SEMP back at 12, declared at 12 with
-    `Held(a2, until 27)`; the mirror, a1 with answers of 3 to 5 s
-    `pending` at 6, a2 confirmed at 6 and failing at once from 9,
-    `Resolved(a1)` and never declared while a2 fails; a return whose
-    running answer ends in a failure, the takeover at 13 above (the same
+    inconclusive at 6 with `Resolved(a2)`, a1 `UNKNOWN` at 9 without a
+    hold and `Resolved(a2)` by rule 2 with no ERROR; the same with a1's
+    SEMP back for the round at 9, declared at 9 with `Held(a2, until 24)`,
+    and back at 12, declared at 15 with
+    `Held(a2, until 30)`; the mirror, a1 in its first slow round
+    `pending` at 6, a2 confirmed at 6 (`Resolved(a2)`) and failing at once
+    from 9,
+    `Resolved(a1)` and never declared while a2 fails, and with a2's
+    request of 9 hanging instead, declared at 9 by the out-of-step test
+    with `Held(a2, until 24)`, refused from 24 until a2's claim ends at
+    27, then `Resolved(a1)`; a return whose
+    running answer ends in a failure, the takeover at 10 above (the same
     samples whether a1 died or is alive behind a cut path); the known case
-    of `scenarios.md` 5.2, never declared; two `pending` rounds in a row
-    across a ticker restart on reload (E38: a1's request of 9 still
-    running at 11.5, inconclusive again, its failure at 14.5 resolving
-    a2); a return inside an episode only on fresh answers from both nodes;
+    of `scenarios.md` 5.2, never declared, the target changing every
+    round; two `pending` rounds in a row
+    across a ticker restart on reload (E38, with `semp.timeout: 5s` and
+    `fall: 3` set: a1's request of 9 still
+    running at 11.5 and a2 `pending` in its first slow round,
+    inconclusive again with no fresh `A`, `Resolved(a2)` standing, a1's
+    failure at 14.5 resolving
+    a2 by rule 2); positive confirmation (H40, E62): SC71, inconclusive at
+    6 with `Resolved(a2)`, a1 `UNKNOWN` at 9 without a hold while the
+    suspect a2, the previous target, is still dialled,
+    `Unresolved(signal-lost)` from 12; R13 rule 3 passing over a lone
+    suspect that is not the previous target, and a suspect not ending the
+    hold of a silent target (the conflict of SC12 declared at 6; a1
+    `pending` at 9 and `UNKNOWN` at 12 while a2 reads `N` at 12: rule 5
+    gives `Held(a1, until 27)` by R14, also at 15 with a2 `NOT_ACTIVE`);
+    a return inside an episode only on fresh answers from both nodes;
     the inconclusive mark kept across a reload), a reload that
     changes `fall`,
     `interval` or `hold` lowering a node's claim end when the new formula is
@@ -939,7 +971,7 @@ out lighter or heavier (H20); the change is stated in that work order.
     once with no held target for the rest of the run; E44); the
     standby slots; an HA and a DR conflict at once (SC69), with the reading of
     a node of the conflict that is not the resolved node kept for R21 rule 1
-    for up to 24 s after its last current round and ending then (R29, R21
+    for up to 21 s after its last current round and ending then (R29, R21
     rule 1), and the default slot resetting with `ha-conflict` while the held
     active site counts `Up` only through the other node of its HA conflict
     (R23); and the log, metric
@@ -947,11 +979,11 @@ out lighter or heavier (H20); the change is stated in that work order.
     the WARN once per episode in the first conflict round at or after the
     deadline with a held target (also when the conflict is absent at the
     deadline and returns later, and when only a return set the held target),
-    and none when nothing was held; E41 to E46 and E48 are named in those tests; each case named by rule and row (`TestR13/rule4`). The timing
+    and none when nothing was held; E41 to E46, E48 and E62 are named in those tests; each case named by rule and row (`TestR13/rule4`). The timing
     figures TM1 to TM12 on a fake clock, each with its stated range.
-  - One test per scenario SC1 to SC70 that is not a "removed" stub (SC25
-    and SC26 are; 68 live scenarios), named after its id, SC63 to SC70 (the
-    conflict hold) included and SC3, SC12, SC21, SC27, SC34 to SC36, SC39,
+  - One test per scenario SC1 to SC71 that is not a "removed" stub (SC25
+    and SC26 are; 69 live scenarios), named after its id, SC63 to SC70 (the
+    conflict hold) and SC71 (positive confirmation, H40) included and SC3, SC12, SC21, SC27, SC34 to SC36, SC39,
     SC47, SC51, SC53 to SC57 and SC59 asserting the held target and the deadline
     as H34 changed them, asserting at the times the scenario
     gives, on a fake clock fed with scripted round results: the node
@@ -999,7 +1031,7 @@ out lighter or heavier (H20); the change is stated in that work order.
     node is removed or changes identity.
   - Store and watchdog: the store drops a real result for a round that the
     watchdog already marked; in a watchdog round the VPN readings are
-    kept (not turned into absences); the watchdog's 12 s counts from the
+    kept (not turned into absences); the watchdog's 9 s counts from the
     last publish.
   - Reply shapes through the store: an absent entry in a complete reply
     reads `not-up`, an empty list is a complete reply in which every
@@ -1040,7 +1072,7 @@ out lighter or heavier (H20); the change is stated in that work order.
   `design.md` section 4 and `scenarios.md` section 3.
 - Gate: standard.
 - Done when: every rule of the list above, every figure TM1 to TM12 and
-  every scenario SC1 to SC70 that is not a stub has a test that names it.
+  every scenario SC1 to SC71 that is not a stub has a test that names it.
 - Then: the human runs `/code-review high` in a T1 session (phase E; it
   covers WO-10 as well).
 
@@ -1708,14 +1740,15 @@ out lighter or heavier (H20); the change is stated in that work order.
   active side may be the one being left, SC36; replicas can differ for up
   to `hold`, SC65; one hold per episode, a new hold only after a full
   `hold` without the conflict; if the original node dies during an overlap
-  the survivor is served only 24 s after its last "active" answer, SC68),
+  the survivor is served only 21 s after its last "active" answer, SC68),
   SEMP credential rotation (the auth backoff, capped at 60 s, and its two
   ways out besides a success: a changed credential file, noticed at the
   next tick, or any reload; recovery within 60 s plus 3 to 6 s to confirm
   the node), the SEMP path (the ERROR `semp-outage`, the failure classes
-  of R5 and what each tells; the cost: new connections are refused 21 to
-  24 s after SEMP is lost, 18 to 21 s for VPN routes when the VPN list
-  was slow, until SEMP is readable and the node is confirmed again 3 to
+  of R5 and what each tells; the cost: new connections are refused 18 to
+  21 s after SEMP is lost, 15 to 18 s for VPN routes when the VPN list
+  had no answer in its last round before that, until SEMP is readable
+  and the node is confirmed again 3 to
   6 s later, established connections untouched), the consistency checks
   (each cross-check WARN and ERROR of design 4.11, "two configured nodes
   answer as one broker", and the ERROR for a configured VPN that is in no
