@@ -391,6 +391,9 @@ completeness; the proxy asks none of them (H31, H32, section 1).
   a config key (agent default, O5). The result carries the tick time and
   is published at close.
 - R3 SEMP in flight. A SEMP request times out after `semp.timeout` (3 s).
+  The limit is counted from the tick of the round that started the
+  request, and at a tick or a round close that falls on the limit the
+  request has ended, with the result `timeout` (`design.md` E63).
   The timeout may not exceed 2 x `interval` - 1 s (5 s at the 3 s
   default): `check-config` and load refuse a larger value, naming both
   keys (agent default, O5). At most one request of each kind per node
