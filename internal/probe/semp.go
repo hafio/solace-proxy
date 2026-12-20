@@ -44,12 +44,16 @@ func (r requestResult) p2aOutcome() model.P2aOutcome {
 
 // run makes one request of the given kind under one deadline: name
 // resolution, connect, handshake, send, reply, and for P2a every page (R3,
-// R4). The deadline is on the injected clock.
-func (nc *nodeClient) run(parent context.Context, kind model.ProbeKind, timeout time.Duration) requestResult {
-	res := requestResult{kind: kind, start: nc.p.d.Clock.Now()}
-	ctx, stop := withDeadline(parent, nc.p.d.Clock, timeout)
+// R4). The deadline is limit, a time on the injected clock that the runner
+// counts from the request's tick (R3); start is when the runner started the
+// request. A request that times out has ended at its limit, whenever its
+// timer fired and whoever saw it first: the runner gives an expired request
+// the same result (runner.expire).
+func (nc *nodeClient) run(parent context.Context, kind model.ProbeKind, start, limit time.Time) requestResult {
+	res := requestResult{kind: kind, start: start}
+	ctx, stop := withDeadline(parent, nc.p.d.Clock, limit.Sub(nc.p.d.Clock.Now()))
 	defer stop()
-	st := &reqState{step: "resolve", req: ctx, deadline: res.start.Add(timeout)}
+	st := &reqState{step: "resolve", req: ctx, deadline: limit}
 	ctx = context.WithValue(ctx, stateKey{}, st)
 	var f *failure
 	switch kind {
@@ -69,6 +73,9 @@ func (nc *nodeClient) run(parent context.Context, kind model.ProbeKind, timeout 
 	default:
 		res.result = f.class
 		res.fail = f
+		if f.class == model.ResultTimeout {
+			res.end = limit
+		}
 	}
 	return res
 }

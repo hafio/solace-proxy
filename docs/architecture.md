@@ -122,7 +122,10 @@ What exists so far, and what each package must not do:
   One goroutine, the round runner, owns all per-node state: it ticks on
   the injected clock, skips missed ticks, closes a round when every
   request has ended or at tick + interval - 1 s, and hands exactly one
-  `model.RoundResult` per round to the sink. A rejected credential starts
+  `model.RoundResult` per round to the sink. A request's time limit is
+  counted from its round's tick, and at a tick or a round close the runner
+  first ends every request whose limit has been reached, so with the
+  timeout equal to the interval a request starts at every tick. A rejected credential starts
   a per-node backoff shared by both request kinds; a reload ends it. A
   DNS task refreshes addresses (the last good answer is kept) and a
   watchdog emits synthetic results when nothing was published for

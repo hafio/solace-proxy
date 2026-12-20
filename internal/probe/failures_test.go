@@ -56,9 +56,9 @@ func TestR5Timeout(t *testing.T) {
 	go func() { done <- e.run(nc, model.ProbeRedundancy) }()
 	// the request timer and the node's hang timer are armed
 	e.settle(2)
-	e.clock.Advance(5 * time.Second)
+	e.clock.Advance(3 * time.Second)
 	res := <-done
-	if res.result != model.ResultTimeout || res.duration() != 5*time.Second {
+	if res.result != model.ResultTimeout || res.duration() != 3*time.Second {
 		t.Fatalf("%v %v duration %v", res.result, res.fail, res.duration())
 	}
 	if !strings.Contains(res.fail.msg, "step reply") && !strings.Contains(res.fail.msg, "step send") {
@@ -144,7 +144,7 @@ func TestR5ResolveTimeout(t *testing.T) {
 		}
 		runtime.Gosched()
 	}
-	e.clock.Advance(5 * time.Second)
+	e.clock.Advance(3 * time.Second)
 	res := <-done
 	if res.result != model.ResultTimeout || !strings.Contains(res.fail.msg, "step resolve") {
 		t.Errorf("%v %v", res.result, res.fail)

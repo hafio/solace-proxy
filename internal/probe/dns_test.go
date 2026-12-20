@@ -40,7 +40,9 @@ func TestDNSTaskKeepsLastGood(t *testing.T) {
 	spec.Host = "broker-a1.example.internal"
 	loop := netip.MustParseAddr("127.0.0.1")
 	e.res.set("broker-a1.example.internal", loop)
-	e.startWithRefresh(10*time.Second, spec)
+	// R28: the refresh is under (fall + 1) * interval (9 s), so that the jump
+	// of the clock to it is not a silence the watchdog marks
+	e.startWithRefresh(6*time.Second, spec)
 	r1 := e.sink.next(t)
 	if r1.Nodes[0].P1.Result != model.ResultOK {
 		t.Fatalf("%+v", r1.Nodes[0].P1)
@@ -49,7 +51,7 @@ func TestDNSTaskKeepsLastGood(t *testing.T) {
 	until(t, "the first lookup", ns.addrs.resolved)
 	e.res.set("broker-a1.example.internal") // the name now answers with no address
 	e.settle(3)
-	e.clock.Advance(10 * time.Second)
+	e.clock.Advance(6 * time.Second)
 	until(t, "the WARN of the failed lookup", func() bool { return len(e.logs.lines("level=WARN", "dns lookup failed")) == 1 })
 	snap := ns.addrs.snapshot()
 	if len(snap.Host) != 1 || snap.Host[0] != loop || snap.LastError == "" || snap.LastGood.IsZero() {

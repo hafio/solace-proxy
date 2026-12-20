@@ -69,7 +69,7 @@ func (e *env) goRun(nc *nodeClient) <-chan requestResult {
 // else happens in a request) and returns the result.
 func (e *env) expire(done <-chan requestResult) requestResult {
 	e.t.Helper()
-	e.clock.Advance(5 * time.Second)
+	e.clock.Advance(e.probes().Semp.Timeout)
 	select {
 	case res := <-done:
 		return res
@@ -185,7 +185,7 @@ func TestAddressesAreTriedWithinTheDeadline(t *testing.T) {
 	case <-time.After(testkit.Wait):
 		t.Fatal("the first address was never tried")
 	}
-	e.clock.Advance(2500 * time.Millisecond) // the first address's share of the 5 s
+	e.clock.Advance(1500 * time.Millisecond) // the first address's share of the 3 s
 	select {
 	case res := <-done:
 		if res.result != model.ResultOK {
@@ -239,7 +239,7 @@ func TestResolverThatIgnoresItsContext(t *testing.T) {
 	for i := 1; i <= 2; i++ {
 		done := make(chan struct{})
 		go func() {
-			e.p.lookupOne(context.Background(), ns, n, 5*time.Second)
+			e.p.lookupOne(context.Background(), ns, n, e.probes().Semp.Timeout)
 			close(done)
 		}()
 		select {
@@ -248,7 +248,7 @@ func TestResolverThatIgnoresItsContext(t *testing.T) {
 			t.Fatalf("refresh %d never reached the resolver", i)
 		}
 		until(t, "the lookup deadline timer", func() bool { return e.clock.Pending() >= 1 })
-		e.clock.Advance(5 * time.Second)
+		e.clock.Advance(e.probes().Semp.Timeout)
 		select {
 		case <-done:
 		case <-time.After(testkit.Wait):
@@ -535,5 +535,6 @@ func TestRequestEndAfterShutdown(t *testing.T) {
 		e.p.events <- endEvent{}
 	}
 	e.p.cancel()
-	e.p.request(context.Background(), ns, e.client(spec), model.ProbeRedundancy, 1, 5*time.Second)
+	now := e.clock.Now()
+	e.p.request(context.Background(), ns, e.client(spec), model.ProbeRedundancy, 1, now, now.Add(e.probes().Semp.Timeout))
 }

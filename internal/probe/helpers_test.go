@@ -270,12 +270,14 @@ func (e *env) specFor(site, name, hostPort string, scheme model.SempScheme) mode
 	}
 }
 
-// probes returns defaults: interval 3 s, timeout 5 s, rise 2, fall 3.
+// probes returns the defaults (H39): interval 3 s, timeout 3 s, rise 2,
+// fall 2. The timeout equals the interval, so a request's limit is the next
+// tick (R3, R10).
 func (e *env) probes() model.ProbeSpec {
 	return model.ProbeSpec{
-		Interval: 3 * time.Second, Rise: 2, Fall: 3, DNSRefresh: time.Minute,
+		Interval: 3 * time.Second, Rise: 2, Fall: 2, DNSRefresh: time.Minute,
 		Semp: model.SempSpec{
-			Scheme: model.SchemeHTTP, AllowPlaintext: true, Timeout: 5 * time.Second,
+			Scheme: model.SchemeHTTP, AllowPlaintext: true, Timeout: 3 * time.Second,
 			UsernameFile: e.userF, PasswordFile: e.passF,
 		},
 	}
@@ -329,12 +331,25 @@ func (e *env) start(mode model.Mode, vpns []string, nodes ...model.NodeSpec) {
 	}
 }
 
-// run makes one request with a real-time guard on the parent context.
+// startWith starts the prober in ha mode on the defaults as mutate changed
+// them, for a test whose scenario needs another value than the default.
+func (e *env) startWith(mutate func(*model.ProbeSpec), nodes ...model.NodeSpec) {
+	e.t.Helper()
+	pr := e.probes()
+	mutate(&pr)
+	if err := e.p.Start(Settings{Mode: model.ModeHA, Nodes: nodes, Probes: pr}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// run makes one request with a real-time guard on the parent context; its
+// limit is the default timeout from now, as for a request started at a tick.
 func (e *env) run(nc *nodeClient, kind model.ProbeKind) requestResult {
 	e.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), testkit.Wait)
 	defer cancel()
-	return nc.run(ctx, kind, 5*time.Second)
+	now := e.clock.Now()
+	return nc.run(ctx, kind, now, now.Add(e.probes().Semp.Timeout))
 }
 
 // settle waits, without sleeping, until the fake clock holds n timers and

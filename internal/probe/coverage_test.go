@@ -193,7 +193,7 @@ func TestWatchdogWithNoRoundYet(t *testing.T) {
 	e.start(model.ModeHA, nil, spec)
 	e.sink.next(t)
 	e.settle(3)
-	e.clock.Advance(12 * time.Second)
+	e.clock.Advance(9 * time.Second) // (fall + 1) * interval (R28)
 	s := e.sink.nextSynthetic(t)
 	if s.Number != 1 || !s.Tick.Equal(t0) || len(s.Nodes) != 0 {
 		t.Fatalf("first mark %+v", s)
@@ -209,7 +209,7 @@ func TestDNSLookupTimeoutText(t *testing.T) {
 	e.res.setBlock("slow.example.internal", true)
 	e.startWithRefresh(time.Minute, a)
 	until(t, "the lookup and request deadlines", func() bool { return e.clock.Pending() >= 5 })
-	e.clock.Advance(5 * time.Second)
+	e.clock.Advance(e.probes().Semp.Timeout)
 	until(t, "the WARN of the timed-out lookup", func() bool {
 		return len(e.logs.lines("level=WARN", "dns lookup failed", "timed out")) >= 1
 	})

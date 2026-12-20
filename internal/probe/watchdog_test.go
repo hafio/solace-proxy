@@ -37,7 +37,7 @@ func (s *sinkBuf) noSynthetic(t *testing.T) {
 }
 
 // TestR28Watchdog: when no round result was published within (fall + 1) *
-// interval (12 s), counted from the last publication, the watchdog emits a
+// interval (9 s), counted from the last publication, the watchdog emits a
 // synthetic result carrying the number and tick of the overdue round, repeats
 // it every interval, and stops when real rounds resume.
 func TestR28Watchdog(t *testing.T) {
@@ -49,10 +49,10 @@ func TestR28Watchdog(t *testing.T) {
 	e.start(model.ModeHA, nil, spec)
 	e.sink.next(t) // the runner's own first round
 	e.settle(3)    // ticker, DNS timer, watchdog timer
-	e.clock.Advance(11 * time.Second)
+	e.clock.Advance(8 * time.Second)
 	e.sink.noSynthetic(t)
 	e.settle(3)
-	e.clock.Advance(time.Second) // 12 s since the last publication
+	e.clock.Advance(time.Second) // 9 s since the last publication
 	s1 := e.sink.nextSynthetic(t)
 	if s1.Number != 5 || !s1.Tick.Equal(t0.Add(3*time.Second)) || len(s1.Nodes) != 0 {
 		t.Fatalf("first mark %+v", s1)
