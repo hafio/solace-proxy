@@ -815,27 +815,140 @@ func TestStoreInvariants(t *testing.T) {
 					f.run(step{at: at - 1, reload: func(s *Settings) { s.Nodes[i].Host = host }})
 					checkInvariants(t, f, fmt.Sprintf("seed %d reload before round %d", seed, k))
 				}
-				// The sites in an unbroken run of conflict rounds before the round.
-				inRun := map[model.SiteName]bool{}
+				// The state of each site before the round, after any reload.
+				before := map[model.SiteName]siteBefore{}
 				for _, site := range f.store.sites {
-					inRun[site.name] = site.inRun
+					before[site.name] = siteBefore{inRun: site.inRun, previous: site.previous, episode: site.episode}
 				}
 				f.run(st)
-				checkInvariants(t, f, fmt.Sprintf("seed %d round %d (%s)", seed, k, st.in))
-				// R13 rule 1, H40: outside a run, an inconclusive round in which
-				// one answer is running resolves the other node, which answered A.
-				for _, s := range f.store.Snapshot().Sites() {
-					if s.Inconclusive && len(s.InconclusiveNodes) == 1 && !inRun[s.Name] &&
-						(s.Result.Kind != model.SiteResolved || s.Result.Node == s.InconclusiveNodes[0]) {
-						t.Errorf("seed %d round %d (%s): site %s is inconclusive with %s running and its result is %+v, want Resolved of the other node",
-							seed, k, st.in, s.Name, s.InconclusiveNodes[0], s.Result)
-					}
-				}
+				label := fmt.Sprintf("seed %d round %d (%s)", seed, k, st.in)
+				checkInvariants(t, f, label)
+				checkRoundInvariants(t, f, label, before)
 				if t.Failed() {
 					return
 				}
 			}
 		})
+	}
+}
+
+// siteBefore is the state of a site before a round, which the invariants of
+// a round are judged against: whether it is in an unbroken run of conflict
+// rounds (R30 point 5), its previous target (E33) and its episode.
+type siteBefore struct {
+	inRun    bool
+	previous model.NodeName
+	episode  model.SiteEpisode
+}
+
+func sameSiteEpisode(a, b model.SiteEpisode) bool {
+	return a.Open == b.Open && a.Opened.Equal(b.Opened) && a.Deadline.Equal(b.Deadline) &&
+		a.LastConflict.Equal(b.LastConflict) && a.RoundsSince == b.RoundsSince && a.HeldNode == b.HeldNode
+}
+
+// checkRoundInvariants checks what a round, as distinct from a reload's
+// re-evaluation, must leave, given the state of each site before it.
+func checkRoundInvariants(t *testing.T, f *fixture, label string, before map[model.SiteName]siteBefore) {
+	t.Helper()
+	snap := f.store.Snapshot()
+	tick := snap.Round().Tick
+	bad := func(format string, a ...any) {
+		t.Helper()
+		t.Errorf("%s: %s", label, fmt.Sprintf(format, a...))
+	}
+	nodes := map[model.SiteName][]model.NodeView{}
+	for _, n := range snap.Nodes() {
+		nodes[n.Spec.Site] = append(nodes[n.Spec.Site], n)
+	}
+	// dials lists the routes and the VPN slots that dial a node of the site.
+	dials := func(site model.SiteName) []string {
+		var out []string
+		for _, r := range snap.Routes() {
+			if r.Outcome.IsDial() && r.Outcome.Node.Site == site {
+				out = append(out, fmt.Sprintf("route %s to %s", r.ID, r.Outcome.Node))
+			}
+		}
+		for _, v := range snap.VPNs() {
+			for _, slot := range model.AllSlots() {
+				if o := v.Slots[slot]; o.IsDial() && o.Node.Site == site {
+					out = append(out, fmt.Sprintf("VPN %s slot %d to %s", v.Name, slot, o.Node))
+				}
+			}
+		}
+		return out
+	}
+	for _, s := range snap.Sites() {
+		was, ns := before[s.Name], nodes[s.Name]
+		// R13 rule 1, H40: outside a run, an inconclusive round in which one
+		// answer is running resolves the other node, which answered A.
+		if s.Inconclusive && len(s.InconclusiveNodes) == 1 && !was.inRun &&
+			(s.Result.Kind != model.SiteResolved || s.Result.Node == s.InconclusiveNodes[0]) {
+			bad("site %s is inconclusive with %s running and its result is %+v, want Resolved of the other node",
+				s.Name, s.InconclusiveNodes[0], s.Result)
+		}
+		// R13 rule 1, R30 point 1: an inconclusive round is not a conflict
+		// round. It opens, continues, re-times and closes no episode, and it
+		// counts as a round without the conflict.
+		if s.Inconclusive {
+			want := was.episode
+			if want.Open {
+				want.RoundsSince++
+			}
+			if !sameSiteEpisode(s.Episode, want) {
+				bad("site %s: an inconclusive round left the episode %+v, want %+v", s.Name, s.Episode, want)
+			}
+		}
+		// R13 rules 3 and 4: a suspect is resolved only as the previous
+		// target, the one the site had before the round.
+		if s.Result.Kind == model.SiteResolved && s.Result.Node != was.previous {
+			for _, n := range ns {
+				if n.Spec.Name == s.Result.Node && n.Suspect {
+					bad("site %s resolves the suspect %s, which was not the previous target %q", s.Name, n.Spec.Name, was.previous)
+				}
+			}
+		}
+		// Design 15, R30 points 3 and 5: while an episode is open and past
+		// its deadline, nothing dials a node of the site unless the conflict
+		// has ended. It has not ended while the run goes on with both nodes
+		// claiming at the tick, nor when both nodes are ACTIVE on A answers of
+		// this round. The out-of-step declaration (3.1) is left out, so the
+		// check claims less, never more.
+		if len(ns) == 2 && s.Episode.Open && !tick.Before(s.Episode.Deadline) {
+			claims := was.inRun && Claims(ns[0].LatestAnswer, ns[0].ClaimEnd, tick) && Claims(ns[1].LatestAnswer, ns[1].ClaimEnd, tick)
+			fresh := true
+			for _, n := range ns {
+				fresh = fresh && n.Verdict == model.VerdictActive && n.Sample.Sample == model.SampleA
+			}
+			if claims || fresh {
+				if s.Result.Kind != model.SiteUnresolved || s.Result.Reason != model.ReasonHAConflict {
+					bad("site %s is in a conflict past the deadline of its episode and its result is %+v, want Unresolved(ha-conflict)", s.Name, s.Result)
+				}
+				if d := dials(s.Name); len(d) != 0 {
+					bad("site %s is in a conflict past the deadline of its episode and is dialled: %v", s.Name, d)
+				}
+			}
+		}
+	}
+	// The same for a VPN (design 15, R30 point 3): the conflict has not ended
+	// while both sites' values are Up, current or kept.
+	for _, v := range snap.VPNs() {
+		ups := 0
+		for _, val := range v.Values {
+			if val.Value == model.ValueUp {
+				ups++
+			}
+		}
+		if v.PinnedSite != "" || ups != 2 || !v.Episode.Open || tick.Before(v.Episode.Deadline) {
+			continue
+		}
+		if v.Result.Reason != model.ReasonDRConflict {
+			bad("VPN %s is Up at both sites past the deadline of its episode and its result is %+v, want dr-conflict", v.Name, v.Result)
+		}
+		for _, slot := range model.AllSlots() {
+			if o := v.Slots[slot]; o.IsDial() {
+				bad("VPN %s is Up at both sites past the deadline of its episode and slot %d dials %s", v.Name, slot, o.Node)
+			}
+		}
 	}
 }
 
@@ -854,16 +967,37 @@ func checkInvariants(t *testing.T, f *fixture, label string) {
 		bad("valid until %s, want %s", f.secs(round.ValidUntil), f.secs(want))
 	}
 	verdict := map[model.NodeID]model.Verdict{}
+	// confirmed lists the nodes of a site that are ACTIVE with a latest A.
+	confirmed := map[model.SiteName][]model.NodeName{}
 	for _, n := range snap.Nodes() {
 		verdict[n.Spec.ID()] = n.Verdict
 		if n.Suspect != (n.Verdict == model.VerdictActive && n.LatestSettled != model.SampleA) {
 			bad("suspect flag of %s is wrong: %+v", n.Spec.Name, n)
+		}
+		if n.Verdict == model.VerdictActive && n.LatestSettled == model.SampleA {
+			confirmed[n.Spec.Site] = append(confirmed[n.Spec.Site], n.Spec.Name)
 		}
 	}
 	sites := map[model.SiteName]model.SiteView{}
 	for _, s := range snap.Sites() {
 		sites[s.Name] = s
 		node, resolved := s.Result.ResolvedNode()
+		// R14, E33: the node of a Resolved or Held result is the previous
+		// target.
+		if resolved && s.Previous != node {
+			bad("site %s is %+v and its previous target is %q", s.Name, s.Result, s.Previous)
+		}
+		// R13 rule 2: outside an HA conflict, a node that is ACTIVE with a
+		// latest A, the only one of its site, is the resolved node.
+		if c := confirmed[s.Name]; len(c) == 1 && !InHAConflict(s.Result) && (s.Result.Kind != model.SiteResolved || s.Result.Node != c[0]) {
+			bad("site %s has the one confirmed node %s and its result is %+v, want Resolved of it", s.Name, c[0], s.Result)
+		}
+		// R13 rule 1, R30 point 1: an inconclusive round is no conflict
+		// round: it did not open the episode and is not its last conflict
+		// round.
+		if s.Inconclusive && s.Episode.Open && (s.Episode.Opened.Equal(round.Tick) || s.Episode.LastConflict.Equal(round.Tick)) {
+			bad("site %s is inconclusive in a round its episode counts as a conflict round: %+v", s.Name, s.Episode)
+		}
 		switch {
 		case s.Result.Kind == model.SiteResolved && verdict[model.NodeID{Site: s.Name, Name: node}] != model.VerdictActive:
 			bad("site %s is Resolved to %s, which is not ACTIVE", s.Name, node)

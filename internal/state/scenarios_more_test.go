@@ -437,6 +437,53 @@ func TestSC65ProxyStartDuringConflict(t *testing.T) {
 			step{at: 3, want: "orders=refuse(dr-conflict)"}, step{at: 6, want: "orders=refuse(dr-conflict)"},
 		)
 	})
+	// The variant "nodes confirmed one round apart" of SC65 (scenarios.md
+	// 4.8), tables (A) and (B). These subtests pin the present behaviour,
+	// which is open and put to the human: the node confirmed first is
+	// resolved for one round (R13 rule 2), so the conflict declared in the
+	// next round has a held target (R30 point 2) and is held for `hold`
+	// instead of being refused at once.
+	for _, first := range []string{"pending", "connect"} {
+		t.Run("ha, nodes confirmed one round apart, A: a2 reads "+first+" at 0", func(t *testing.T) {
+			f := ha(t)
+			f.run(
+				step{at: 0, in: "a1=A a2=" + first, want: "a1=UNKNOWN a2=UNKNOWN A=Unresolved(signal-lost) main=refuse(starting) warm=true"},
+				// a1 is the one node confirmed: served, and warm-up is over.
+				step{at: 3, in: "a2=A", want: "a1=ACTIVE a2=UNKNOWN A=Resolved(a1) A.ep=- main=dial(a1) warm=false",
+					nologs: []string{"ERROR"}},
+				// a2 is confirmed too, on fresh answers; a1 was served last.
+				step{at: 6, want: "a1=ACTIVE a2=ACTIVE A=Held(a1,21,ha-conflict) A.ep=6-21:a1 main=held(a1,21,ha-conflict) mgmt=refuse(standby-unavailable)",
+					logs: []string{"ERROR " + MsgConflict + "|kind=ha-conflict|site=a|held=a1|deadline=" + f.logTime(21)}},
+				step{at: 18, want: "main=held(a1,21,ha-conflict)", decide: "main=held(a1,21,ha-conflict)"},
+				step{at: 21, clock: true, decide: "main=refuse(ha-conflict)"},
+				step{at: 21, want: "A=Unresolved(ha-conflict) A.prev=- main=refuse(ha-conflict) mgmt=refuse(ha-conflict)",
+					logs: []string{"WARN " + MsgConflictRefuse + "|held=a1"}},
+			)
+		})
+	}
+	t.Run("ha, nodes confirmed one round apart, B: a1 is pending at 3", func(t *testing.T) {
+		f := ha(t)
+		f.run(
+			step{at: 0, in: "a1=A a2=A", want: "a1=UNKNOWN a2=UNKNOWN A=Unresolved(signal-lost) main=refuse(starting) warm=true"},
+			// a1's rise count is kept through its pending round (R10), but it
+			// is not ACTIVE yet: a2 is the one node confirmed.
+			step{at: 3, in: "a1=pending", want: "a1=UNKNOWN a2=ACTIVE A=Resolved(a2) A.ep=- main=dial(a2) warm=false",
+				nologs: []string{"ERROR"}},
+		)
+		// Rule 2, not an inconclusive round of rule 1.
+		if s, _ := f.store.Snapshot().Site("a"); s.Inconclusive {
+			t.Errorf("the round at 3 is marked inconclusive")
+		}
+		f.run(
+			// a1's second A confirms it, on fresh answers; a2 was served last.
+			step{at: 6, in: "a1=A", want: "a1=ACTIVE a2=ACTIVE A=Held(a2,21,ha-conflict) A.ep=6-21:a2 main=held(a2,21,ha-conflict) mgmt=refuse(standby-unavailable)",
+				logs: []string{"ERROR " + MsgConflict + "|kind=ha-conflict|site=a|held=a2|deadline=" + f.logTime(21)}},
+			step{at: 18, want: "main=held(a2,21,ha-conflict)", decide: "main=held(a2,21,ha-conflict)"},
+			step{at: 21, clock: true, decide: "main=refuse(ha-conflict)"},
+			step{at: 21, want: "A=Unresolved(ha-conflict) A.prev=- main=refuse(ha-conflict) mgmt=refuse(ha-conflict)",
+				logs: []string{"WARN " + MsgConflictRefuse + "|held=a2"}},
+		)
+	})
 }
 
 func TestSC66BothNodesOfConflictGoUnread(t *testing.T) {
@@ -867,7 +914,8 @@ func TestSC71TargetSilentWhileOtherConfirmed(t *testing.T) {
 			// target, still dialled (R13 rule 3).
 			step{at: 9, in: "a1=timeout a2=N", want: "a1=UNKNOWN a2=ACTIVE* A=Resolved(a2) A.sb=- A.prev=a2 main=dial(a2) mgmt=refuse(standby-unavailable)",
 				decide: "main=dial(a2)",
-				nologs: []string{"ERROR", "WARN", "INFO " + MsgHoldStart, "INFO " + MsgSiteResult, "INFO " + MsgRouteTarget}},
+				logs:   []string{"INFO " + MsgVerdict + "|site=a|node=a1|from=ACTIVE|to=UNKNOWN"},
+				nologs: []string{"ERROR", "WARN", "INFO " + MsgHoldStart, "INFO " + MsgSiteResult, "INFO " + MsgRouteTarget, "INFO " + MsgVerdict + "|node=a2"}},
 			step{at: 10.5, clock: true, decide: "main=dial(a2)"},
 		)
 		if got := holdStartOf(f, "a1"); got != "-" {
@@ -878,8 +926,8 @@ func TestSC71TargetSilentWhileOtherConfirmed(t *testing.T) {
 			// unread: refused, with nothing to hold (R13 rule 5).
 			step{at: 12, want: "a1=UNKNOWN a2=NOT_ACTIVE A=Unresolved(signal-lost) A.sb=- A.prev=a2 main=refuse(signal-lost) mgmt=refuse(signal-lost)",
 				decide: "main=refuse(signal-lost)",
-				logs:   []string{"INFO " + MsgSiteResult + "|site=a|state=signal-lost", "INFO " + MsgRouteTarget + "|listener=main|route=r|from=a/a2|state=signal-lost"},
-				nologs: []string{"ERROR", "WARN", "INFO " + MsgHoldStart}},
+				logs:   []string{"INFO " + MsgVerdict + "|site=a|node=a2|from=ACTIVE|to=NOT_ACTIVE", "INFO " + MsgSiteResult + "|site=a|state=signal-lost", "INFO " + MsgRouteTarget + "|listener=main|route=r|from=a/a2|state=signal-lost"},
+				nologs: []string{"ERROR", "WARN", "INFO " + MsgHoldStart, "INFO " + MsgVerdict + "|node=a1"}},
 			step{at: 13.5, clock: true, decide: "main=refuse(signal-lost)"},
 			step{at: 15, want: "a1=UNKNOWN a2=NOT_ACTIVE A=Unresolved(signal-lost) main=refuse(signal-lost) mgmt=refuse(signal-lost)",
 				nologs: []string{"INFO " + MsgSiteResult, "INFO " + MsgRouteTarget}},

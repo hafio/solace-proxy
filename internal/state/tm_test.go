@@ -134,23 +134,29 @@ func TestTM8PublicationLag(t *testing.T) {
 }
 
 func TestTM9Backstops(t *testing.T) {
+	// 12 s: every published state is valid for (fall + 2) x interval, and
+	// past it every route refuses. That is reached only when the watchdog
+	// publishes nothing either.
 	f := haSteady(t)
-	snap := f.store.Snapshot()
-	// 12 s: every published state is valid for (fall + 2) x interval.
-	if !snap.ValidUntil().Equal(f.at(12)) {
+	if snap := f.store.Snapshot(); !snap.ValidUntil().Equal(f.at(12)) {
 		t.Errorf("valid until %s, want 12", f.secs(snap.ValidUntil()))
 	}
 	f.run(step{at: 12, clock: true, decide: "main=dial(a1)"},
 		step{at: 12.001, clock: true, decide: "main=refuse(signal-lost) mgmt=refuse(signal-lost)"})
 	// 9 s: the watchdog of the prober counts (fall + 1) x interval from the
-	// last publish, which the snapshot carries; its synthetic round is
-	// applied like any other.
-	if !snap.Round().Published.Equal(f.at(0)) {
-		t.Errorf("published %s, want 0", f.secs(snap.Round().Published))
+	// last publish, which the snapshot carries, so at the defaults it comes
+	// before the 12 s. At 9 it marks the overdue round, the one scheduled
+	// at 3 (design E46), and the store applies it like any other: every
+	// node reads a failed U, one miss of two, and the state published then
+	// is valid until 21.
+	g := haSteady(t)
+	if r := g.store.Snapshot().Round(); !r.Published.Equal(g.at(0)) {
+		t.Errorf("published %s, want 0", g.secs(r.Published))
 	}
-	f.run(step{at: 13, watchdog: true, want: "a1=ACTIVE* main=dial(a1)"})
-	if r := f.store.Snapshot().Round(); !r.Synthetic || !r.ValidUntil.Equal(f.at(25)) {
-		t.Errorf("round %+v: want synthetic, valid until 25", r)
+	g.run(step{at: 3, lag: 6, watchdog: true, want: "a1=ACTIVE* a2=NOT_ACTIVE A=Resolved(a1) main=dial(a1) mgmt=dial(a2)", decide: "main=dial(a1)"},
+		step{at: 12.001, clock: true, decide: "main=dial(a1) mgmt=dial(a2)"})
+	if r := g.store.Snapshot().Round(); !r.Synthetic || r.Number != 5 || !r.Tick.Equal(g.at(3)) || !r.Published.Equal(g.at(9)) || !r.ValidUntil.Equal(g.at(21)) {
+		t.Errorf("round %+v: want synthetic, number 5, tick 3, published 9, valid until 21", r)
 	}
 }
 

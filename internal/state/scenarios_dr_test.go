@@ -565,3 +565,81 @@ func TestSC53VPNActiveOnOneNodeSiteLost(t *testing.T) {
 		)
 	})
 }
+
+// TestSC71PositiveConfirmationInDRMode replays the `dr` cases of SC71
+// (scenarios.md 4.9): an inconclusive round resolves the node with the fresh
+// A (R13 rule 1, H40), the value of a VPN at the site moves with it to that
+// node's own reading (R19), and the kept readings of the old target end
+// (R29).
+func TestSC71PositiveConfirmationInDRMode(t *testing.T) {
+	t.Run("a: the newcomer's VPN does not read Up yet", func(t *testing.T) {
+		f := dr22(t)
+		f.run(
+			step{at: 3, in: "a2=A/Down,Down", want: "a1=ACTIVE a2=NOT_ACTIVE A=Resolved(a1) @orders.val=Up/Standby @orders=A/B orders=dial(a1)"},
+			// a2 is confirmed while a1's answers are running: Resolved(a2), and
+			// the value at A is a2's own reading, not-up (R21 rule 4). Every
+			// slot of orders is refused; audit keeps its active site B and
+			// loses its standby site.
+			step{at: 6, in: "a1=pending", want: "a1=ACTIVE a2=ACTIVE A=Resolved(a2) A.sb=- A.ep=- @orders.val=not-up/Standby @orders=refuse(vpn-not-up) orders=refuse(vpn-not-up) orders.as=refuse(vpn-not-up) orders.sa=refuse(vpn-not-up) orders.ss=refuse(vpn-not-up) @audit.val=not-up/Up @audit=B/- audit=dial(b1) audit.sa=refuse(standby-unavailable)",
+				decide: "orders=refuse(vpn-not-up)",
+				logs:   []string{"INFO " + MsgKeptEnd + "|site=a|node=a1"},
+				nologs: []string{"ERROR " + MsgConflict}},
+		)
+		if s, _ := f.store.Snapshot().Site("a"); !s.Inconclusive || len(s.InconclusiveNodes) != 1 || s.InconclusiveNodes[0] != "a1" {
+			t.Errorf("mark %v %v, want inconclusive with a1 running", s.Inconclusive, s.InconclusiveNodes)
+		}
+		f.run(
+			// a2's VPN list reads Up: served. a1 left ACTIVE unread, not as
+			// the target: no hold.
+			step{at: 9, in: "a1=timeout a2=A/Up,Standby", want: "a1=UNKNOWN a2=ACTIVE A=Resolved(a2) @orders.val=Up/Standby @orders=A/B orders=dial(a2) orders.as=refuse(standby-unavailable)",
+				decide: "orders=dial(a2)"},
+		)
+		if got := holdStartOf(f, "a1"); got != "-" {
+			t.Errorf("a1's hold start %s, want none: a1 is not the target", got)
+		}
+		// When a2's VPN list never answered, a2 has no reading: the value is
+		// none and the refusal carries signal-lost (R21 rule 3).
+		g := newFixture(t, dr22Settings())
+		g.steady("a1=A/Up,Standby a2=N/timeout b1=A/Standby,Up b2=N/Down,Down")
+		g.run(
+			step{at: 3, in: "a2=A/timeout", want: "A=Resolved(a1) @orders.val=Up/Standby orders=dial(a1)"},
+			step{at: 6, in: "a1=pending", want: "a1=ACTIVE a2=ACTIVE A=Resolved(a2) @orders.val=none/Standby @orders=refuse(signal-lost) orders=refuse(signal-lost) @audit.val=none/Up @audit=B/- audit=dial(b1)",
+				decide: "orders=refuse(signal-lost)"},
+		)
+	})
+	t.Run("b: the old target is back before its VPN list answers", func(t *testing.T) {
+		f := dr22(t)
+		f.run(
+			step{at: 3, in: "a2=A/Up,Standby", want: "a1=ACTIVE a2=NOT_ACTIVE A=Resolved(a1) @orders.val=Up/Standby orders=dial(a1)"},
+			// a2 is confirmed while a1's answers are running: Resolved(a2), on
+			// its own Up. a1 is no longer the resolved node, so its kept
+			// readings end for good (R29).
+			step{at: 6, in: "a1=pending", want: "a1=ACTIVE a2=ACTIVE A=Resolved(a2) @orders.val=Up/Standby @orders=A/B orders=dial(a2)",
+				decide: "orders=dial(a2)",
+				logs:   []string{"INFO " + MsgKeptEnd + "|site=a|node=a1"}},
+			// a2's request fails at once and a1 answers A again: rule 2 goes
+			// back to a1. Its VPN list request timed out and its kept Up
+			// ended at 6: the value is none until the list answers.
+			step{at: 9, in: "a1=A/timeout a2=connect", want: "a1=ACTIVE a2=ACTIVE* A=Resolved(a1) A.prev=a1 A.ep=- @orders.val=none/Standby @orders=refuse(signal-lost) orders=refuse(signal-lost) @audit.val=none/Up @audit=B/- audit=dial(b1)",
+				decide: "orders=refuse(signal-lost)",
+				nologs: []string{"ERROR " + MsgConflict, "INFO " + MsgKeptStart + "|node=a1"}},
+			step{at: 12, in: "a1=A/Up,Standby", want: "a1=ACTIVE a2=UNKNOWN A=Resolved(a1) @orders.val=Up/Standby @orders=A/B orders=dial(a1) orders.as=refuse(standby-unavailable)",
+				decide: "orders=dial(a1)"},
+		)
+		// a2 left ACTIVE unread while a1 was the target: no hold (R14, E62).
+		if got := holdStartOf(f, "a2"); got != "-" {
+			t.Errorf("a2's hold start %s, want none: a2 is not the target", got)
+		}
+		// When a1's VPN list answers in the round at 6 and only its P1 is
+		// pending, the reading is current there: it is not ended at 6 and is
+		// kept from 9, until 6 + 21 (R29), so nothing is refused.
+		g := dr22(t)
+		g.run(
+			step{at: 3, in: "a2=A/Up,Standby"},
+			step{at: 6, in: "a1=pending/Up,Standby", want: "a1=ACTIVE a2=ACTIVE A=Resolved(a2) @orders.val=Up/Standby orders=dial(a2)",
+				nologs: []string{"INFO " + MsgKeptEnd}},
+			step{at: 9, in: "a1=A/timeout a2=connect", want: "a1=ACTIVE a2=ACTIVE* A=Resolved(a1) @orders.val=Up~27/Standby @orders=A/B orders=dial(a1,27)",
+				decide: "orders=dial(a1,27)"},
+		)
+	})
+}

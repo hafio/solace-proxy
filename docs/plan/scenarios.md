@@ -2096,7 +2096,42 @@ holds a1 (SC12) until its deadline at 9; replica Y restarts at 0.
   should be refused" (H40).
 - The same in `dr` mode: a start while two sites read a VPN `Up` gives
   `dr-conflict` at once after warm-up (SC39).
-- Rules: R26, R30; TM7, TM12.
+- Variant: nodes confirmed one round apart (open: put to the human --
+  the sentence of H40 reads as a refusal here). The refusal at once
+  rests on both nodes being confirmed in the same round. When one node
+  is confirmed a round before the other, that round has one `ACTIVE`
+  node with a latest `A`: R13 rule 2 resolves it, warm-up ends on a
+  dial, and the conflict declared in the next round has a held target,
+  the node served last (R30 point 2). What the rules give today, in `ha`
+  mode from a start:
+
+  (A) a2's first answer is late: in the round at 0 a2 is `pending`, or
+  its request fails.
+
+  | t | a1 | a2 | Site A | New connection |
+  | --- | --- | --- | --- | --- |
+  | 0 | A : UNKNOWN (one `A` of two) | -- (pending) : UNKNOWN | Unresolved(signal-lost); warm-up | reset: starting |
+  | 3 | A : ACTIVE | A : UNKNOWN (one `A` of two) | Resolved(a1) (rule 2); warm-up over | -> a1 |
+  | 6 | A : ACTIVE | A : ACTIVE | conflict declared: Held(a1, until 21), cause ha-conflict | -> a1 (held) |
+  | 21 | A : ACTIVE | A : ACTIVE | Unresolved(ha-conflict) | reset: ha-conflict, from 21 by the clock (R24) |
+
+  (B) a1's second answer is late: both nodes answer `A` at 0, a1 is
+  `pending` in the round at 3 (its rise count is kept, R10) and answers
+  `A` at 6.
+
+  | t | a1 | a2 | Site A | New connection |
+  | --- | --- | --- | --- | --- |
+  | 0 | A : UNKNOWN (one `A` of two) | A : UNKNOWN (one `A` of two) | Unresolved(signal-lost); warm-up | reset: starting |
+  | 3 | -- (pending) : UNKNOWN (one `A` of two) | A : ACTIVE | Resolved(a2) (rule 2); warm-up over | -> a2 |
+  | 6 | A : ACTIVE | A : ACTIVE | conflict declared: Held(a2, until 21), cause ha-conflict | -> a2 (held) |
+  | 21 | A : ACTIVE | A : ACTIVE | Unresolved(ha-conflict) | reset: ha-conflict, from 21 by the clock (R24) |
+
+  In both, the node confirmed first is served from 3 and held from 6:
+  new connections reach it for 18 s after warm-up, and the refusal
+  starts at 21, not at 3. The round at 3 of (B) is not an inconclusive
+  round: a1 is not `ACTIVE` yet. Operator: as SC12, the ERROR at 6 names
+  the held node and the deadline 21, and one WARN at 21.
+- Rules: R10, R13 rules 1 and 2, R26, R30; TM7, TM12.
 
 SC66 Both nodes of a conflict go unread: during the conflict of SC12, SEMP
 is lost on both nodes after their last `A` at 12 (the management network
@@ -2296,14 +2331,60 @@ times out, and a1 stays silent; a2 answers `N` from the round at 9.
   `Resolved(a2)`: the same routes.
 - Both nodes active from the start: refused at once after warm-up
   (SC65; the human: "if beginning state both a1&a2 are active, this
-  should be refused").
+  should be refused"); SC65 also has the variant of nodes confirmed one
+  round apart.
 - `active/standby` routes: no standby node at 6 (a1 is still `ACTIVE`)
   and at 9 (a1 is `UNKNOWN`), so they reset with `standby-unavailable`
   (R15); from 12 with `signal-lost` (R23 row 5).
+- In `dr` mode (the shape of 4.3; steady: `orders` is `Up` at a1 and
+  `Standby` at b1, and a2, the HA-standby node, reads it `Down`) the
+  round at 6 is decided the same way, and the value of a VPN at the
+  site moves with the result: it is the reading of the resolved node in
+  its own reply (R19), so from the inconclusive round it is the
+  newcomer's, and the kept readings of the old target end for good
+  (R29). Two cases show what that can cost (5.2).
+
+  (a) The newcomer's VPN does not read `Up` yet: a2 answers `A` with
+  `orders` `Down` in the rounds at 3 and 6 and with `orders` `Up` from
+  9; a1 is `pending` at 6 and times out at 9.
+
+  | t | a1 | a2 | Site A | `orders` value at A | New orders |
+  | --- | --- | --- | --- | --- | --- |
+  | 3 | A, Up : ACTIVE | A, Down : NOT_ACTIVE (one `A` of two) | Resolved(a1) | Up (a1) | -> a1 |
+  | 6 | -- (pending) : ACTIVE | A, Down : ACTIVE (confirmed) | inconclusive: Resolved(a2) (H40) | not-up (a2's own reading) | reset: vpn-not-up |
+  | 9 | -- (timeout) : UNKNOWN | A, Up : ACTIVE | Resolved(a2) (rule 2) | Up (a2) | -> a2 |
+
+  The refusal lasts until a2's VPN list reads `Up` (R21 rule 4), here
+  one round. When a2 has no reading at all (its VPN list never
+  answered), the value is `none` and the reset carries `signal-lost`
+  (R21 rule 3). Before H40 the result of the round at 3 stood at 6 with
+  a1's `Up` kept, and new `orders` connections still went to a1 in that
+  round.
+
+  (b) The old target is back before its VPN list answers: a2 answers
+  `A` with `orders` `Up` at 3 and 6, and both requests of a1 (P1 and
+  the VPN list) are `pending` at 6; at 9 a2's request fails at once
+  while a1 answers `A` again and its VPN list request times out; that
+  list answers at 12.
+
+  | t | a1 | a2 | Site A | `orders` value at A | New orders |
+  | --- | --- | --- | --- | --- | --- |
+  | 3 | A, Up : ACTIVE | A, Up : NOT_ACTIVE (one `A` of two) | Resolved(a1) | Up (a1) | -> a1 |
+  | 6 | -- (pending) : ACTIVE | A, Up : ACTIVE (confirmed) | inconclusive: Resolved(a2) (H40) | Up (a2); a1's kept readings end (R29) | -> a2 |
+  | 9 | A, list timeout : ACTIVE | -- (connect) : ACTIVE* | Resolved(a1) (rule 2) | none (a1's kept `Up` ended at 6) | reset: signal-lost |
+  | 12 | A, Up : ACTIVE | -- : UNKNOWN (no hold: not the target) | Resolved(a1) | Up (a1) | -> a1 |
+
+  The refusal lasts until a1's VPN list answers again (R21 rule 3),
+  here one round. Before H40 a1 stayed the resolved node at 6 and its
+  `Up` of the round at 3 was kept until 24, so the round at 9 still
+  dialled a1. When a1's VPN list answers in the round at 6 (only its P1
+  is `pending`), that reading is current there, is not ended, and is
+  kept from 9: nothing is refused.
 - Operator: INFO target change to a2 at 6; WARN probe failures for a1;
   INFO verdicts (a1 `UNKNOWN` at 9, a2 `NOT_ACTIVE` at 12); the refusals
   from 12 carry `signal-lost`; no conflict ERROR.
-- Rules: R3, R8, R10, R13 rules 1, 3 and 5, R14; TM1, TM2.
+- Rules: R3, R8, R10, R13 rules 1, 3 and 5, R14; TM1, TM2. The `dr`
+  cases: R13 rules 1 and 2, R19, R21 rules 3 and 4, R29.
 
 ## 5. What the scenarios show
 
@@ -2443,7 +2524,17 @@ The conflict hold (H34, R30). What it costs:
   situation the proxy is designed to arbitrate; the conflict hold is the
   fail-closed net for it. What it buys: a takeover answered while the
   old target's request is still running is served one round earlier
-  (SC64, SC68, SC71).
+  (SC64, SC68, SC71). In `dr` mode the switch also moves the VPN's
+  value to the newcomer's own reading and ends the old target's kept
+  readings (R19, R29; SC71, the `dr` cases), which can cost two things:
+  - when the newcomer's VPN list does not read `Up` yet, new connections
+    of that VPN are refused with `vpn-not-up` (`signal-lost` when it has
+    no reading) from the round that confirms it until its list reads
+    `Up`; before H40 the old target was still dialled in that round;
+  - when the old target is the only node that answers again before its
+    own VPN list has answered, new connections of that VPN are refused
+    with `signal-lost` until that list answers; before H40 its `Up` was
+    kept for 21 s.
 - After the deadline the result follows the answers: a conflict that ends
   on an answer is served at once, so answers that alternate give
   alternating dial and refusal, as before H34 (no hysteresis, O5 item
