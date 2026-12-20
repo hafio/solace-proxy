@@ -203,14 +203,20 @@ func TestRelayPrefaceArrivesFirstAndIntact(t *testing.T) {
 
 func TestRelayPrefaceFailsWithinItsDeadlineWhenTheUpstreamNeverReads(t *testing.T) {
 	g := newRig(t)
-	// Small buffers and a preface far larger than them: the write must block.
+	// The write must block, on every operating system. A preface larger than
+	// the buffers is not enough: Windows takes a single large overlapped send
+	// without a reader on the other end (and ignores the small buffer sizes),
+	// so the write would return and the relay would go on to copy for ever.
+	// So the test fills the socket until a write times out, as the standard
+	// library's own timeout tests do, and the preface meets a full socket.
 	if err := g.pu.SetWriteBuffer(4096); err != nil {
 		t.Fatalf("set write buffer: %v", err)
 	}
 	if err := g.upstream.SetReadBuffer(4096); err != nil {
 		t.Fatalf("set read buffer: %v", err)
 	}
-	preface := make([]byte, 16<<20)
+	fillUntilBlocked(t, g.pu)
+	preface := make([]byte, 1<<20)
 	res := startRelay(newTestRelayer(t, newNotifyClock(), nil), g, preface, time.Now().Add(200*time.Millisecond))
 
 	// result fails the test when the relay outlives the deadline by seconds.

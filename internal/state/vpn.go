@@ -170,6 +170,10 @@ type VPNInput struct {
 	// InRun is true when the VPN's last published round was a conflict round.
 	InRun   bool
 	Episode model.VPNEpisode
+	// Settled is the mark of R30 point 2 before the round (H41, E64): the VPN
+	// was seen settled in its present run of dial results (see
+	// NextSettledVPN).
+	Settled bool
 	// Reeval marks a reload's re-evaluation of a VPN whose inputs changed
 	// (R27, R30 point 6): not a round.
 	Reeval bool
@@ -184,10 +188,17 @@ type VPNOutcome struct {
 	Conflict bool
 	InRun    bool
 	Episode  model.VPNEpisode
+	// Settled is the mark of R30 point 2 that the result leaves (E64).
+	Settled bool
 	// Opened, Returned and Closed are the episode events of the round.
 	Opened   bool
 	Returned bool
 	Closed   bool
+	// NotSettled is true when the round opens the episode or brings the
+	// conflict back with nothing held although the result published last
+	// named an active site: the VPN was not seen settled (R30 points 2 and
+	// 8, E64).
+	NotSettled bool
 }
 
 // noneReason is the reason a site without a value gives (R21 rule 3): its
@@ -222,8 +233,22 @@ func siteText(s VPNSite) string {
 }
 
 // ResolveVPN computes the VPN result over the sites: R22 for a pinned VPN,
-// else R21, first match over its four rules, with the conflict hold of R30.
+// else R21, first match over its four rules, with the conflict hold of R30
+// and the mark that the result leaves (E64).
 func ResolveVPN(in VPNInput) VPNOutcome {
+	out := resolveVPN(in)
+	sites := in.Sites
+	if in.Reeval {
+		// A re-evaluation is not a round: the readings it sees are those of
+		// the last round, so it never sets the mark.
+		sites = nil
+	}
+	out.Settled = NextSettledVPN(in.Settled, out.Result, sites)
+	return out
+}
+
+// resolveVPN is ResolveVPN without the mark that the result leaves.
+func resolveVPN(in VPNInput) VPNOutcome {
 	out := VPNOutcome{InRun: in.InRun, Episode: in.Episode}
 	conflict := false
 	if in.Pinned != "" {
@@ -256,11 +281,11 @@ func ResolveVPN(in VPNInput) VPNOutcome {
 		case opened:
 			// R30 point 2, E41: the whole previous picture, the active and the
 			// standby site of the result published last before the run, when
-			// it named an active site.
-			ep.HeldActive, ep.HeldStandby = heldPicture(in)
+			// it named an active site and the VPN was seen settled (E64).
+			ep.HeldActive, ep.HeldStandby, out.NotSettled = heldPicture(in)
 			out.Opened = true
 		case !in.InRun:
-			ep.HeldActive, ep.HeldStandby = heldPicture(in)
+			ep.HeldActive, ep.HeldStandby, out.NotSettled = heldPicture(in)
 			out.Returned = true
 		}
 		out.InRun = true
@@ -272,9 +297,9 @@ func ResolveVPN(in VPNInput) VPNOutcome {
 			detail += "; the value of site " + string(s.Name) + " is kept"
 		}
 	}
-	if ep.HeldActive != "" && in.Tick.Before(ep.Deadline) {
+	if ep.HeldActive != "" && in.Settled && in.Tick.Before(ep.Deadline) {
 		// R30 point 3: the held picture, marked conflict-held, with the
-		// deadline.
+		// deadline. The hold needs the mark in every conflict round (E64).
 		out.Result = model.VPNResult{
 			ActiveSite:   ep.HeldActive,
 			StandbySite:  ep.HeldStandby,
@@ -289,12 +314,43 @@ func ResolveVPN(in VPNInput) VPNOutcome {
 	return out
 }
 
-// heldPicture is the held picture of R30 point 2 for a VPN.
-func heldPicture(in VPNInput) (active, standby model.SiteName) {
+// heldPicture is the held picture of R30 point 2 for a VPN: the active and
+// the standby site of the result published last before the conflict, when it
+// named an active site and the VPN was seen settled in the run of dial
+// results that it ends (H41, E64). notSettled is true when only the mark is
+// missing.
+func heldPicture(in VPNInput) (active, standby model.SiteName, notSettled bool) {
 	if !in.HasLast || in.Last.ActiveSite == "" {
-		return "", ""
+		return "", "", false
 	}
-	return in.Last.ActiveSite, in.Last.StandbySite
+	if !in.Settled {
+		return "", "", true
+	}
+	return in.Last.ActiveSite, in.Last.StandbySite, false
+}
+
+// NextSettledVPN is the mark of R30 point 2 after a VPN result (H41, E64):
+// the VPN was seen settled in its present run of dial results. A result
+// without an active site, a refusal of any reason, ends the run and clears
+// the mark. A round sets it when its result names an active site and the
+// value at another site comes from a current reading of that round -- not a
+// kept one, not none -- that is not Up: the proxy has seen one site serve
+// the VPN beside a site that said it does not. The mark belongs to the pair
+// of sites: it stays through a conflict-held result and through a change of
+// the active site inside the run. sites are the values of the round; a
+// reload's re-evaluation passes none, and in a watchdog round every reading
+// is kept, so neither sets the mark.
+func NextSettledVPN(settled bool, r model.VPNResult, sites []VPNSite) bool {
+	if r.ActiveSite == "" {
+		return false
+	}
+	for _, s := range sites {
+		v := s.Value
+		if s.Name != r.ActiveSite && !v.Kept && v.Value != model.ValueNone && v.Value != model.ValueUp {
+			return true
+		}
+	}
+	return settled
 }
 
 // pinnedResult is R22: the value at the pinned site must be Up, else

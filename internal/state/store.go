@@ -39,8 +39,11 @@ const (
 	MsgVPNAbsent      = "VPN is not in the reply of any node; check the SEMP user's access (U4, U8) and the VPN name"
 	MsgVPNAbsentEnd   = "VPN is in a reply again"
 
-	// HeldNone is what a conflict ERROR says when nothing is held (E43).
-	HeldNone = "none: refused at once"
+	// HeldNone is what a conflict ERROR says when nothing is held (E43), and
+	// HeldNotSettled when nothing is held although a target was served,
+	// because the pair was not seen settled (R30 point 2, E64).
+	HeldNone       = "none: refused at once"
+	HeldNotSettled = "none: refused at once, the pair was not seen as active and standby"
 )
 
 // Settings is what the store needs of the configuration (design 11: plain
@@ -208,6 +211,7 @@ type siteState struct {
 	inconclusive bool
 	running      []model.NodeName
 	episode      model.SiteEpisode
+	settled      bool // the pair was seen settled in the run of dial results (R30 point 2, E64)
 	warned       bool // the WARN of the episode was logged (E43)
 }
 
@@ -221,6 +225,7 @@ type vpnState struct {
 	slots        [model.SlotCount]model.RouteOutcome
 	inRun        bool
 	episode      model.VPNEpisode
+	settled      bool // seen settled in the run of dial results (R30 point 2, E64)
 	warned       bool
 	absent       bool
 	// added is true for a VPN added by a reload until the next round is
@@ -479,6 +484,7 @@ func (s *Store) siteInput(site *siteState, tick time.Time, reeval bool) SiteInpu
 		WasInconclusive: site.inconclusive,
 		Running:         site.running,
 		Episode:         site.episode,
+		Settled:         site.settled,
 		Reeval:          reeval,
 	}
 	for _, n := range site.nodes {
@@ -496,7 +502,7 @@ func (s *Store) applySite(site *siteState, tick time.Time) {
 	}
 	if out.Opened || out.Returned {
 		s.logConflict(out.Returned, model.ReasonHAConflict, "site", string(site.name),
-			string(out.Episode.HeldNode), out.Episode.Deadline)
+			string(out.Episode.HeldNode), out.NotSettled, out.Episode.Deadline)
 	}
 	if out.Conflict && out.Episode.HeldNode != "" && !tick.Before(out.Episode.Deadline) && !site.warned {
 		// E43: one WARN per episode, in the first conflict round at or after
@@ -515,6 +521,7 @@ func (s *Store) applySite(site *siteState, tick time.Time) {
 	site.inRun = out.InRun
 	site.inconclusive, site.running = out.Inconclusive, out.Running
 	site.episode = out.Episode
+	site.settled = out.Settled
 	s.endHolds(site, tick)
 	s.publishSite(site, out.Result)
 	s.endKept(site, tick)
@@ -572,13 +579,17 @@ func (s *Store) endKept(site *siteState, tick time.Time) {
 
 // logConflict is the ERROR of E43 at the opening of an episode and at each
 // return of the conflict within it: the site or VPN, the held target or
-// "none: refused at once", and the deadline.
-func (s *Store) logConflict(returned bool, kind model.RefusalReason, scope, name, held string, deadline time.Time) {
+// "none: refused at once", and the deadline. notSettled says that nothing is
+// held because the pair was not seen settled, and the line says so (E64).
+func (s *Store) logConflict(returned bool, kind model.RefusalReason, scope, name, held string, notSettled bool, deadline time.Time) {
 	msg := MsgConflict
 	if returned {
 		msg = MsgConflictReturn
 	}
-	if held == "" {
+	switch {
+	case notSettled:
+		held = HeldNotSettled
+	case held == "":
 		held = HeldNone
 	}
 	s.log.Error(msg, "kind", string(kind), scope, name, "held", held, "deadline", deadline)
@@ -658,6 +669,7 @@ func (s *Store) vpnInput(v *vpnState, tick time.Time, reeval bool) VPNInput {
 		HasLast: v.hasPublished,
 		InRun:   v.inRun,
 		Episode: v.episode,
+		Settled: v.settled,
 		Reeval:  reeval,
 	}
 	for _, site := range s.sites {
@@ -689,7 +701,7 @@ func (s *Store) applyVPN(v *vpnState, tick time.Time) {
 		v.warned = false
 	}
 	if out.Opened || out.Returned {
-		s.logConflict(out.Returned, model.ReasonDRConflict, "vpn", name, held, out.Episode.Deadline)
+		s.logConflict(out.Returned, model.ReasonDRConflict, "vpn", name, held, out.NotSettled, out.Episode.Deadline)
 	}
 	if out.Conflict && held != "" && !tick.Before(out.Episode.Deadline) && !v.warned {
 		v.warned = true
@@ -702,6 +714,7 @@ func (s *Store) applyVPN(v *vpnState, tick time.Time) {
 	}
 	v.inRun = out.InRun
 	v.episode = out.Episode
+	v.settled = out.Settled
 	s.setVPN(v, in, out.Result)
 }
 
@@ -1299,7 +1312,12 @@ func (s *Store) Reload(set Settings) error {
 	for _, site := range s.sites {
 		var r model.SiteResult
 		if siteChanged[site.name] {
-			out := ResolveSite(s.siteInput(site, tick, true))
+			in := s.siteInput(site, tick, true)
+			// R30 point 2, E64: a site whose nodes or their identity changed is
+			// no longer the pair that was seen settled.
+			in.Settled = false
+			out := ResolveSite(in)
+			site.settled = out.Settled
 			r = out.Result
 			site.standby = out.Standby
 			site.previous = out.Previous
@@ -1333,6 +1351,9 @@ func (s *Store) Reload(set Settings) error {
 		}
 		site.result = r
 		site.previous = NextPrevious(site.previous, r)
+		// E64: the mark stays with a dial and an Unresolved result clears it;
+		// a re-evaluation never sets it.
+		site.settled = NextSettled(site.settled, r, nil)
 		// A hold of R14 that has ended with the commit is forgotten: a later,
 		// longer hold applies to a running hold only (R27). So is the hold of
 		// a node that the re-evaluation left without the previous target
@@ -1364,8 +1385,12 @@ func (s *Store) Reload(set Settings) error {
 		}
 		in := s.vpnInput(v, tick, true)
 		if recompute {
+			// R30 point 2, E64: a VPN whose inputs changed is no longer the
+			// pair that was seen settled.
+			in.Settled = false
 			out := ResolveVPN(in)
 			v.episode = out.Episode
+			v.settled = out.Settled
 			s.setVPN(v, in, out.Result)
 			continue
 		}
@@ -1379,6 +1404,9 @@ func (s *Store) Reload(set Settings) error {
 				r = model.VPNResult{Reason: model.ReasonDRConflict, Detail: conflictDetail}
 			}
 		}
+		// E64: the mark stays with a result that names an active site and a
+		// refusal clears it; a re-evaluation never sets it.
+		v.settled = NextSettledVPN(v.settled, r, nil)
 		s.setVPN(v, in, r)
 	}
 	s.applyRoutes()

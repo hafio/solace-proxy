@@ -151,8 +151,9 @@ func TestSC35FailedSiteReturnsStillActive(t *testing.T) {
 		step{at: 1, clock: true, want: "A=Unresolved(signal-lost) @orders=B/- orders=dial(b1)"},
 		// First answer A: UNKNOWN, no resolved node: none.
 		step{at: 3, in: "a1=A/Down,Standby", want: "a1=UNKNOWN @orders.val=none/Up @orders=B/- orders=dial(b1)"},
-		// Confirmed, VPN not Up yet: not-up.
-		step{at: 6, want: "a1=ACTIVE @orders.val=not-up/Up @orders=B/- orders=dial(b1)"},
+		// Confirmed, VPN not Up yet: not-up. Site A is read as other than Up
+		// beside the dial of B: the VPN is seen settled (R30 point 2).
+		step{at: 6, want: "a1=ACTIVE @orders.val=not-up/Up @orders=B/- @orders.seen=true orders=dial(b1)"},
 		// Up at both: the declaration; b1 served before it, so B is held.
 		step{at: 9, in: "a1=A/Up,Standby", want: "@orders.val=Up/Up @orders=held(B/-,24) orders=held(b1,24,dr-conflict)",
 			logs: []string{"ERROR " + MsgConflict + "|kind=dr-conflict|vpn=orders|held=b|deadline="}},
@@ -161,6 +162,23 @@ func TestSC35FailedSiteReturnsStillActive(t *testing.T) {
 		step{at: 24, want: "@orders=refuse(dr-conflict) orders=refuse(dr-conflict)", logs: []string{"WARN " + MsgConflictRefuse}},
 		step{at: 27, want: "orders=refuse(dr-conflict)", nologs: []string{"WARN"}},
 	)
+	t.Run("the VPN reads Up from the node's confirmation: refused at once", func(t *testing.T) {
+		// SC34 with no promotion inside the hold: orders is refused with
+		// signal-lost from 21, which ends its run of dial results. B is
+		// promoted at 24 while A has no value, and a1 returns at 27 with the
+		// VPN Up in its first reading. No round read site A as other than
+		// Up beside the dial of B: nothing is held (R30 point 2, H41).
+		f := dr11(t)
+		f.run(
+			step{at: 3, in: "a1=connect"}, step{at: 6, want: "A=Held(a1,21) orders=held(a1,21)"},
+			step{at: 21, want: "@orders=refuse(signal-lost) @orders.seen=false orders=refuse(signal-lost)"},
+			step{at: 24, in: "b1=A/Up,Up", want: "@orders=B/- @orders.seen=false orders=dial(b1)"},
+			step{at: 27, in: "a1=A/Up,Standby", want: "a1=UNKNOWN @orders=B/- orders=dial(b1)"},
+			step{at: 30, want: "a1=ACTIVE @orders.val=Up/Up @orders=refuse(dr-conflict) @orders.ep=30-45:- orders=refuse(dr-conflict)",
+				logs: []string{"ERROR " + MsgConflict + "|kind=dr-conflict|vpn=orders|held=\"" + HeldNotSettled + "\""}},
+			step{at: 45, want: "orders=refuse(dr-conflict)", nologs: []string{"WARN"}},
+		)
+	})
 }
 
 func TestSC36PromotionBeforeDemotion(t *testing.T) {
@@ -236,15 +254,19 @@ func TestSC39VPNNotReplicatedConfiguredAsReplicated(t *testing.T) {
 			t.Errorf("WARN logged %d times with nothing held", n)
 		}
 	})
-	t.Run("served while one site did not read Up", func(t *testing.T) {
+	t.Run("served while the other site was unread", func(t *testing.T) {
 		f := newFixture(t, dr11Settings())
 		f.steady("a1=A/Up,Standby b1=connect")
 		f.run(
-			step{at: 1, clock: true, want: "@orders=A/- orders=dial(a1)"},
+			step{at: 1, clock: true, want: "@orders=A/- @orders.seen=false orders=dial(a1)"},
 			step{at: 3, in: "b1=A/Up,Up", want: "b1=UNKNOWN orders=dial(a1)"},
-			// The served site is held for `hold` when both read Up.
-			step{at: 6, want: "@orders=held(A/-,21) orders=held(a1,21,dr-conflict)"},
-			step{at: 21, want: "@orders=refuse(dr-conflict) orders=refuse(dr-conflict)"},
+			// The first reading of site B is Up: no round read it as other
+			// than Up beside the dial of A, so nothing is held (R30 point 2,
+			// H41). A site read as not Up first gives the hold: TestSC36,
+			// "B read Down before Up".
+			step{at: 6, want: "@orders=refuse(dr-conflict) @orders.ep=6-21:- orders=refuse(dr-conflict)",
+				logs: []string{"ERROR " + MsgConflict + "|vpn=orders|held=\"" + HeldNotSettled + "\""}},
+			step{at: 21, want: "@orders=refuse(dr-conflict) orders=refuse(dr-conflict)", nologs: []string{"WARN"}},
 		)
 	})
 }

@@ -232,7 +232,7 @@ func TestR13(t *testing.T) {
 	t.Run("rule1", func(t *testing.T) {
 		t.Run("conflict on fresh answers, a target to hold", func(t *testing.T) {
 			in := base(two(activeA(), activeA()))
-			in.Last, in.HasLast, in.Previous = model.ResolvedResult("a1"), true, "a1"
+			in.Last, in.HasLast, in.Previous, in.Settled = model.ResolvedResult("a1"), true, "a1", true
 			out := ResolveSite(in)
 			if !sameSiteResult(out.Result, model.HeldResult("a1", ts(21), model.ReasonHAConflict)) {
 				t.Errorf("result %+v, want Held(a1, 21, ha-conflict)", out.Result)
@@ -241,17 +241,39 @@ func TestR13(t *testing.T) {
 				out.Episode.HeldNode != "a1" || !out.Episode.Open || !out.Episode.Deadline.Equal(ts(21)) || out.Previous != "a1" {
 				t.Errorf("outcome %+v", out)
 			}
+			// The hold keeps the mark, and it was not what was missing.
+			if !out.Settled || out.NotSettled {
+				t.Errorf("mark %v, not settled %v; want the mark kept", out.Settled, out.NotSettled)
+			}
+		})
+		t.Run("the pair was not seen settled: nothing held, H41", func(t *testing.T) {
+			// The same round without the mark: a1 was served, but no round of
+			// the run saw a2 answer N beside it (R30 point 2, E64).
+			in := base(two(activeA(), activeA()))
+			in.Last, in.HasLast, in.Previous = model.ResolvedResult("a1"), true, "a1"
+			out := ResolveSite(in)
+			if !sameSiteResult(out.Result, model.UnresolvedResult(model.ReasonHAConflict)) || !out.Conflict || !out.Opened ||
+				out.Episode.HeldNode != "" || !out.Episode.Deadline.Equal(ts(21)) || out.Previous != "" {
+				t.Errorf("outcome %+v, want Unresolved(ha-conflict) with nothing held", out)
+			}
+			if !out.NotSettled || out.Settled {
+				t.Errorf("not settled %v, mark %v; want the missing mark reported and no mark left", out.NotSettled, out.Settled)
+			}
 		})
 		t.Run("nothing published before: nothing held", func(t *testing.T) {
 			out := ResolveSite(base(two(activeA(), activeA())))
 			if !sameSiteResult(out.Result, model.UnresolvedResult(model.ReasonHAConflict)) || !out.Opened || out.Episode.HeldNode != "" {
 				t.Errorf("outcome %+v, want Unresolved(ha-conflict) with nothing held", out)
 			}
+			// Nothing was served: the mark is not what is missing.
+			if out.NotSettled {
+				t.Errorf("outcome %+v, want no missing mark reported", out)
+			}
 		})
 		t.Run("the last result was a refusal: nothing held", func(t *testing.T) {
 			in := base(two(activeA(), activeA()))
-			in.Last, in.HasLast = model.UnresolvedResult(model.ReasonSignalLost), true
-			if out := ResolveSite(in); out.Episode.HeldNode != "" || out.Result.Kind != model.SiteUnresolved {
+			in.Last, in.HasLast, in.Settled = model.UnresolvedResult(model.ReasonSignalLost), true, true
+			if out := ResolveSite(in); out.Episode.HeldNode != "" || out.Result.Kind != model.SiteUnresolved || out.NotSettled {
 				t.Errorf("outcome %+v, want nothing held", out)
 			}
 		})
@@ -361,7 +383,7 @@ func TestR13(t *testing.T) {
 				}
 				in := base(two(a, b))
 				in.WasInconclusive, in.Running = true, []model.NodeName{running}
-				in.Last, in.HasLast, in.Previous = model.ResolvedResult(fresh), true, fresh
+				in.Last, in.HasLast, in.Previous, in.Settled = model.ResolvedResult(fresh), true, fresh, true
 				out := ResolveSite(in)
 				if !out.Conflict || !out.Opened || out.Inconclusive || out.Running != nil {
 					t.Errorf("running %s: outcome %+v, want a conflict", running, out)
@@ -412,11 +434,36 @@ func TestR13(t *testing.T) {
 		})
 		t.Run("a conflict that returns holds the result published last", func(t *testing.T) {
 			in := base(two(activeA(), activeA()))
-			in.Last, in.HasLast = model.ResolvedResult("a2"), true
+			in.Last, in.HasLast, in.Settled = model.ResolvedResult("a2"), true, true
 			in.Episode = model.SiteEpisode{Episode: model.Episode{Open: true, Opened: ts(-3), Deadline: ts(12), LastConflict: ts(0), RoundsSince: 1}, HeldNode: "a1"}
 			out := ResolveSite(in)
 			if !sameSiteResult(out.Result, model.HeldResult("a2", ts(12), model.ReasonHAConflict)) || !out.Returned || out.Opened {
 				t.Errorf("outcome %+v, want Held(a2, 12, ha-conflict), returned", out)
+			}
+			// A return needs the mark as an opening does (E64): without it
+			// the episode keeps no held target and the round is refused.
+			in.Settled = false
+			out = ResolveSite(in)
+			if !sameSiteResult(out.Result, model.UnresolvedResult(model.ReasonHAConflict)) || !out.Returned || !out.NotSettled || out.Episode.HeldNode != "" {
+				t.Errorf("outcome %+v, want Unresolved(ha-conflict), returned with nothing held", out)
+			}
+		})
+		t.Run("a conflict round without the mark is never a dial, E64", func(t *testing.T) {
+			// A constructed state: a round sequence cannot reach it, since a
+			// held target is set only with the mark and a Held result keeps
+			// it. Inside a run, with a held target and the deadline ahead,
+			// the hold still needs the mark.
+			in := base(two(activeA(), activeA()))
+			in.InRun = true
+			in.Last, in.HasLast, in.Previous = model.HeldResult("a1", ts(18), model.ReasonHAConflict), true, "a1"
+			in.Episode = model.SiteEpisode{Episode: model.Episode{Open: true, Opened: ts(3), Deadline: ts(18), LastConflict: ts(3)}, HeldNode: "a1"}
+			out := ResolveSite(in)
+			if !sameSiteResult(out.Result, model.UnresolvedResult(model.ReasonHAConflict)) || !out.Conflict || out.Opened || out.Returned || out.Settled {
+				t.Errorf("outcome %+v, want Unresolved(ha-conflict) inside the run", out)
+			}
+			in.Settled = true
+			if out := ResolveSite(in); !sameSiteResult(out.Result, model.HeldResult("a1", ts(18), model.ReasonHAConflict)) || !out.Settled {
+				t.Errorf("outcome %+v, want Held(a1, 18, ha-conflict) with the mark", out)
 			}
 		})
 		t.Run("E35: a stale Held that stands is published as Unresolved", func(t *testing.T) {
@@ -1041,7 +1088,7 @@ func TestR21(t *testing.T) {
 	t.Run("rule1", func(t *testing.T) {
 		i := in(vsite("a", model.ValueUp, resolved), vsite("b", model.ValueUp, resolved))
 		i.Sites[0].Value.Kept = true
-		i.Last, i.HasLast = model.VPNResult{ActiveSite: "a", StandbySite: "b"}, true
+		i.Last, i.HasLast, i.Settled = model.VPNResult{ActiveSite: "a", StandbySite: "b"}, true, true
 		out := ResolveVPN(i)
 		r := out.Result
 		if r.ActiveSite != "a" || r.StandbySite != "b" || !r.ConflictHeld || !r.Deadline.Equal(ts(18)) || r.Reason != "" ||
@@ -1051,15 +1098,50 @@ func TestR21(t *testing.T) {
 		if out.Rule != 1 || !out.Conflict || !out.Opened || !out.InRun || out.Episode.HeldActive != "a" || out.Episode.HeldStandby != "b" {
 			t.Errorf("outcome %+v", out)
 		}
-		// Nothing served before: refused at once.
+		// The held picture keeps the mark, and it was not what was missing.
+		if !out.Settled || out.NotSettled {
+			t.Errorf("mark %v, not settled %v; want the mark kept", out.Settled, out.NotSettled)
+		}
+		// The VPN was not seen settled: site a was served, but no round of
+		// the run had a current reading other than Up at site b beside it.
+		// dr-conflict at once (R30 point 2, H41, E64).
+		i.Settled = false
+		if out := ResolveVPN(i); out.Result.Reason != model.ReasonDRConflict || out.Result.ActiveSite != "" || !out.Opened ||
+			out.Episode.HeldActive != "" || !out.NotSettled || out.Settled {
+			t.Errorf("outcome %+v, want dr-conflict with nothing held and the missing mark reported", out)
+		}
+		// The same for a conflict that returns while the episode is open.
+		i.Episode.Episode = model.Episode{Open: true, Opened: ts(-3), Deadline: ts(12), LastConflict: ts(-3), RoundsSince: 1}
+		if out := ResolveVPN(i); out.Result.Reason != model.ReasonDRConflict || !out.Returned || !out.NotSettled || out.Episode.HeldActive != "" {
+			t.Errorf("outcome %+v, want dr-conflict, returned with nothing held", out)
+		}
+		i.Settled = true
+		if out := ResolveVPN(i); !out.Result.ConflictHeld || !out.Result.Deadline.Equal(ts(12)) || !out.Returned || out.NotSettled {
+			t.Errorf("outcome %+v, want the held picture until 12, returned", out)
+		}
+		// A conflict round without the mark is never a dial (E64): inside a
+		// run, with a held picture and the deadline ahead, the hold still
+		// needs the mark. A constructed state, as for a site (TestR13).
+		i.InRun, i.Episode.HeldActive, i.Episode.HeldStandby = true, "a", "b"
+		i.Last = model.VPNResult{ActiveSite: "a", StandbySite: "b", ConflictHeld: true, Deadline: ts(12)}
+		if out := ResolveVPN(i); !out.Result.ConflictHeld || out.Opened || out.Returned || !out.Settled {
+			t.Errorf("outcome %+v, want the held picture inside the run", out)
+		}
+		i.Settled = false
+		if out := ResolveVPN(i); out.Result.Reason != model.ReasonDRConflict || out.Result.ActiveSite != "" || out.Opened || out.Returned || out.Settled {
+			t.Errorf("outcome %+v, want dr-conflict inside the run", out)
+		}
+		// Nothing served before: refused at once, and the mark is not what
+		// is missing.
+		i.InRun, i.Episode, i.Settled = false, model.VPNEpisode{}, true
 		i.HasLast = false
 		if out := ResolveVPN(i); out.Result.Reason != model.ReasonDRConflict || out.Result.ActiveSite != "" || !out.Opened ||
-			!strings.HasPrefix(out.Result.Detail, conflictDetail) {
+			!strings.HasPrefix(out.Result.Detail, conflictDetail) || out.NotSettled {
 			t.Errorf("outcome %+v, want dr-conflict", out)
 		}
 		// The last result named no active site: nothing held.
 		i.Last, i.HasLast = model.VPNResult{Reason: model.ReasonVPNNotUp}, true
-		if out := ResolveVPN(i); out.Result.Reason != model.ReasonDRConflict || out.Episode.HeldActive != "" {
+		if out := ResolveVPN(i); out.Result.Reason != model.ReasonDRConflict || out.Episode.HeldActive != "" || out.NotSettled {
 			t.Errorf("outcome %+v, want dr-conflict", out)
 		}
 	})

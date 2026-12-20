@@ -77,6 +77,10 @@ type SiteInput struct {
 	WasInconclusive bool
 	Running         []model.NodeName
 	Episode         model.SiteEpisode
+	// Settled is the mark of R30 point 2 before the round (H41, E64): the
+	// pair was seen settled in the present run of dial results (see
+	// NextSettled).
+	Settled bool
 	// Reeval marks a reload's re-evaluation of a site whose inputs changed
 	// (R27, R30 point 6): not a round.
 	Reeval bool
@@ -97,11 +101,17 @@ type SiteOutcome struct {
 	Previous model.NodeName
 	InRun    bool
 	Episode  model.SiteEpisode
+	// Settled is the mark of R30 point 2 that the result leaves (E64).
+	Settled bool
 	// Opened, Returned and Closed are the episode events of the round (R30
 	// points 1 and 8).
 	Opened   bool
 	Returned bool
 	Closed   bool
+	// NotSettled is true when the round opens the episode or brings the
+	// conflict back with nothing held although the result published last
+	// was a dial: the pair was not seen settled (R30 points 2 and 8, E64).
+	NotSettled bool
 }
 
 const (
@@ -177,13 +187,43 @@ func freshAnswerer(in SiteInput) (model.NodeName, bool) {
 }
 
 // heldNode is the held target of R30 point 2: the node of the result
-// published last before the conflict, if that result was a dial.
-func heldNode(in SiteInput) model.NodeName {
+// published last before the conflict, if that result was a dial and the pair
+// was seen settled in the run of dial results that it ends (H41, E64).
+// notSettled is true when only the mark is missing.
+func heldNode(in SiteInput) (node model.NodeName, notSettled bool) {
 	if !in.HasLast {
-		return ""
+		return "", false
 	}
-	n, _ := in.Last.ResolvedNode()
-	return n
+	n, dial := in.Last.ResolvedNode()
+	if dial && !in.Settled {
+		return "", true
+	}
+	return n, false
+}
+
+// NextSettled is the mark of R30 point 2 after a site result (H41, E64): the
+// pair was seen settled in the present run of dial results. The run begins
+// with the first Resolved after a start, after a change of the site's nodes
+// or of their identity, or after an Unresolved result, and an Unresolved
+// result of any reason ends it and clears the mark. A round of the run sets
+// the mark when its result is a dial, Resolved or Held, and another node of
+// the site answered N in that round: the proxy has seen one node serve
+// beside a node that said it does not. The mark belongs to the pair, not to
+// a node: it stays through Held results and through a change of the target
+// inside the run. nodes are the facts of the round; a reload's
+// re-evaluation passes none, and a watchdog round has no answer, so neither
+// sets the mark.
+func NextSettled(settled bool, r model.SiteResult, nodes []NodeFacts) bool {
+	node, dial := r.ResolvedNode()
+	if !dial {
+		return false
+	}
+	for _, n := range nodes {
+		if n.Name != node && n.Sample.Sample == model.SampleN {
+			return true
+		}
+	}
+	return settled
 }
 
 // episodeConflict records a conflict round in an episode (R30 point 1): it
@@ -256,24 +296,27 @@ func ResolveSite(in SiteInput) SiteOutcome {
 			ep.Episode, opened = episodeConflict(ep.Episode, in.Tick, in.Hold)
 			switch {
 			case opened:
-				// R30 point 2: the target of the result published last before
-				// the run, if it was a dial.
-				ep.HeldNode = heldNode(in)
+				// R30 point 2: the target of the result published last before the
+				// run, if it was a dial and the pair was seen settled (E64).
+				ep.HeldNode, out.NotSettled = heldNode(in)
 				out.Opened = true
 			case !in.InRun:
 				// R30 point 2, O5 item 30: a conflict that returns while the
 				// episode is open holds the side of the result published last
-				// before it returned, and keeps the episode's deadline.
-				ep.HeldNode = heldNode(in)
+				// before it returned, on the same two conditions, and keeps
+				// the episode's deadline.
+				ep.HeldNode, out.NotSettled = heldNode(in)
 				out.Returned = true
 			}
 			out.InRun = true
 			out.Inconclusive, out.Running = false, nil
 		}
 		out.Episode = ep
-		if ep.HeldNode != "" && in.Tick.Before(ep.Deadline) {
+		if ep.HeldNode != "" && in.Settled && in.Tick.Before(ep.Deadline) {
 			// R30 point 3: held; `until` is the episode's deadline, never
-			// bounded by the hold of R14 (R13 rule 1, E35).
+			// bounded by the hold of R14 (R13 rule 1, E35). The hold needs the
+			// mark in every conflict round: a conflict round without it is
+			// never a dial (E64).
 			out.Result = model.HeldResult(ep.HeldNode, ep.Deadline, model.ReasonHAConflict)
 		} else {
 			out.Result = model.UnresolvedResult(model.ReasonHAConflict)
@@ -319,6 +362,9 @@ func ResolveSite(in SiteInput) SiteOutcome {
 		out.Result = model.UnresolvedResult(out.Result.Cause)
 	}
 	out.Previous = NextPrevious(in.Previous, out.Result)
+	// A re-evaluation has no samples (NodeFacts.Sample), so it never sets the
+	// mark.
+	out.Settled = NextSettled(in.Settled, out.Result, in.Nodes)
 	out.Standby = StandbyOf(out.Result, out.Conflict, in.Nodes)
 	return out
 }

@@ -487,6 +487,7 @@ func pairText(a, b model.SiteName) string {
 //	@orders.val=Up~21/Standby   the values at the sites, ~end when kept
 //	@orders.ep=12-27:A/B        the VPN episode
 //	A.open=true @orders.open=.. whether the episode is open
+//	A.seen=true @orders.seen=.. the mark of R30 point 2: seen settled (E64)
 //	@orders.absent=false        the absent-VPN condition
 //	main=dial(a1,21)            a route by its listener: dial or held (node,
 //	                            deadline, cause when not signal-lost), refuse
@@ -537,6 +538,14 @@ func (f *fixture) facts(decide bool) map[string]string {
 		m[k+".ep"] = f.episodeText(v.Episode.Episode, held)
 		m[k+".open"] = strconv.FormatBool(v.Episode.Open)
 		m[k+".absent"] = strconv.FormatBool(v.Absent)
+	}
+	// The mark of R30 point 2 is the store's own state: it is not part of a
+	// snapshot (E64).
+	for _, s := range f.store.sites {
+		m[siteKey(s.name)+".seen"] = strconv.FormatBool(s.settled)
+	}
+	for _, v := range f.store.vpns {
+		m["@"+string(v.spec.Name)+".seen"] = strconv.FormatBool(v.settled)
 	}
 	now := f.clock.Now()
 	for i, r := range snap.Routes() {

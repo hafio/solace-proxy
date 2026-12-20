@@ -480,18 +480,38 @@ func TestR30ConflictHold(t *testing.T) {
 	})
 	t.Run("point2", func(t *testing.T) {
 		// The held target is the dial of the result published last before
-		// the run: a Held of R14 counts, a refusal does not (E41).
-		if a, s := heldPicture(VPNInput{}); a != "" || s != "" {
-			t.Errorf("held picture without a last result: %q %q", a, s)
+		// the run: a Held of R14 counts, a refusal does not (E41). It needs
+		// the mark too (H41, E64); the last value says when the mark alone
+		// is missing.
+		if a, s, missing := heldPicture(VPNInput{Settled: true}); a != "" || s != "" || missing {
+			t.Errorf("held picture without a last result: %q %q %v", a, s, missing)
 		}
-		if n := heldNode(SiteInput{}); n != "" {
-			t.Errorf("held node without a last result: %q", n)
+		picture := VPNInput{HasLast: true, Last: model.VPNResult{ActiveSite: "a", StandbySite: "b"}}
+		if a, s, missing := heldPicture(picture); a != "" || s != "" || !missing {
+			t.Errorf("held picture without the mark: %q %q %v", a, s, missing)
 		}
-		if n := heldNode(SiteInput{HasLast: true, Last: model.HeldResult("a2", ts(9), model.ReasonSignalLost)}); n != "a2" {
-			t.Errorf("held node of a Held result: %q", n)
+		picture.Settled = true
+		if a, s, missing := heldPicture(picture); a != "a" || s != "b" || missing {
+			t.Errorf("held picture with the mark: %q %q %v", a, s, missing)
 		}
-		if n := heldNode(SiteInput{HasLast: true, Last: model.UnresolvedResult(model.ReasonNoneActive)}); n != "" {
-			t.Errorf("held node of a refusal: %q", n)
+		picture.Last = model.VPNResult{Reason: model.ReasonSignalLost}
+		if a, s, missing := heldPicture(picture); a != "" || s != "" || missing {
+			t.Errorf("held picture of a refusal: %q %q %v", a, s, missing)
+		}
+		if n, missing := heldNode(SiteInput{Settled: true}); n != "" || missing {
+			t.Errorf("held node without a last result: %q %v", n, missing)
+		}
+		held := SiteInput{HasLast: true, Last: model.HeldResult("a2", ts(9), model.ReasonSignalLost)}
+		if n, missing := heldNode(held); n != "" || !missing {
+			t.Errorf("held node of a Held result without the mark: %q %v", n, missing)
+		}
+		held.Settled = true
+		if n, missing := heldNode(held); n != "a2" || missing {
+			t.Errorf("held node of a Held result: %q %v", n, missing)
+		}
+		held.Last = model.UnresolvedResult(model.ReasonNoneActive)
+		if n, missing := heldNode(held); n != "" || missing {
+			t.Errorf("held node of a refusal: %q %v", n, missing)
 		}
 	})
 	t.Run("point3", func(t *testing.T) {
@@ -815,15 +835,20 @@ func TestStoreInvariants(t *testing.T) {
 					f.run(step{at: at - 1, reload: func(s *Settings) { s.Nodes[i].Host = host }})
 					checkInvariants(t, f, fmt.Sprintf("seed %d reload before round %d", seed, k))
 				}
-				// The state of each site before the round, after any reload.
+				// The state of each site before the round, after any reload,
+				// and the mark of each VPN (R30 point 2).
 				before := map[model.SiteName]siteBefore{}
 				for _, site := range f.store.sites {
-					before[site.name] = siteBefore{inRun: site.inRun, previous: site.previous, episode: site.episode}
+					before[site.name] = siteBefore{inRun: site.inRun, previous: site.previous, episode: site.episode, settled: site.settled}
+				}
+				vpnSettled := map[model.VPNName]bool{}
+				for _, v := range f.store.vpns {
+					vpnSettled[v.spec.Name] = v.settled
 				}
 				f.run(st)
 				label := fmt.Sprintf("seed %d round %d (%s)", seed, k, st.in)
 				checkInvariants(t, f, label)
-				checkRoundInvariants(t, f, label, before)
+				checkRoundInvariants(t, f, label, before, vpnSettled)
 				if t.Failed() {
 					return
 				}
@@ -834,11 +859,13 @@ func TestStoreInvariants(t *testing.T) {
 
 // siteBefore is the state of a site before a round, which the invariants of
 // a round are judged against: whether it is in an unbroken run of conflict
-// rounds (R30 point 5), its previous target (E33) and its episode.
+// rounds (R30 point 5), its previous target (E33), its episode and whether
+// its pair was seen settled (R30 point 2, E64).
 type siteBefore struct {
 	inRun    bool
 	previous model.NodeName
 	episode  model.SiteEpisode
+	settled  bool
 }
 
 func sameSiteEpisode(a, b model.SiteEpisode) bool {
@@ -847,8 +874,9 @@ func sameSiteEpisode(a, b model.SiteEpisode) bool {
 }
 
 // checkRoundInvariants checks what a round, as distinct from a reload's
-// re-evaluation, must leave, given the state of each site before it.
-func checkRoundInvariants(t *testing.T, f *fixture, label string, before map[model.SiteName]siteBefore) {
+// re-evaluation, must leave, given the state of each site and the mark of
+// each VPN before it.
+func checkRoundInvariants(t *testing.T, f *fixture, label string, before map[model.SiteName]siteBefore, vpnSettled map[model.VPNName]bool) {
 	t.Helper()
 	snap := f.store.Snapshot()
 	tick := snap.Round().Tick
@@ -907,6 +935,18 @@ func checkRoundInvariants(t *testing.T, f *fixture, label string, before map[mod
 				}
 			}
 		}
+		// Design 15, R30 point 2, E64: a conflict round of a site whose pair
+		// was not seen settled before it is never a dial. The episode counts
+		// the round as a conflict round when its last conflict round is this
+		// tick.
+		if s.Episode.Open && s.Episode.LastConflict.Equal(tick) && !was.settled {
+			if s.Result.Kind != model.SiteUnresolved || s.Result.Reason != model.ReasonHAConflict {
+				bad("site %s is in a conflict round, its pair was not seen settled and its result is %+v, want Unresolved(ha-conflict)", s.Name, s.Result)
+			}
+			if d := dials(s.Name); len(d) != 0 {
+				bad("site %s is in a conflict round, its pair was not seen settled and it is dialled: %v", s.Name, d)
+			}
+		}
 		// Design 15, R30 points 3 and 5: while an episode is open and past
 		// its deadline, nothing dials a node of the site unless the conflict
 		// has ended. It has not ended while the run goes on with both nodes
@@ -932,6 +972,18 @@ func checkRoundInvariants(t *testing.T, f *fixture, label string, before map[mod
 	// The same for a VPN (design 15, R30 point 3): the conflict has not ended
 	// while both sites' values are Up, current or kept.
 	for _, v := range snap.VPNs() {
+		// Design 15, R30 point 2, E64: a conflict round of a VPN that was
+		// not seen settled before it is never a dial.
+		if v.Episode.Open && v.Episode.LastConflict.Equal(tick) && !vpnSettled[v.Name] {
+			if v.Result.Reason != model.ReasonDRConflict {
+				bad("VPN %s is in a conflict round, was not seen settled and its result is %+v, want dr-conflict", v.Name, v.Result)
+			}
+			for _, slot := range model.AllSlots() {
+				if o := v.Slots[slot]; o.IsDial() {
+					bad("VPN %s is in a conflict round, was not seen settled and slot %d dials %s", v.Name, slot, o.Node)
+				}
+			}
+		}
 		ups := 0
 		for _, val := range v.Values {
 			if val.Value == model.ValueUp {
@@ -1007,6 +1059,11 @@ func checkInvariants(t *testing.T, f *fixture, label string) {
 			(!s.Episode.Open || !s.Result.Until.Equal(s.Episode.Deadline) || s.Episode.HeldNode != node):
 			bad("site %s is conflict-held outside its episode: %+v %+v", s.Name, s.Result, s.Episode)
 		}
+		// R30 point 2, E64: a conflict hold is for a pair that was seen
+		// settled. The mark is the store's own state, not in the snapshot.
+		if s.Result.Kind == model.SiteHeld && s.Result.Cause == model.ReasonHAConflict && !f.store.site(s.Name).settled {
+			bad("site %s is conflict-held and its pair was not seen settled: %+v", s.Name, s.Result)
+		}
 		if s.Standby != "" {
 			if !resolved || s.Standby == node || verdict[model.NodeID{Site: s.Name, Name: s.Standby}] != model.VerdictNotActive || InHAConflict(s.Result) {
 				bad("site %s has the standby node %s it must not have: %+v", s.Name, s.Standby, s.Result)
@@ -1067,6 +1124,10 @@ func checkInvariants(t *testing.T, f *fixture, label string) {
 		res := v.Result
 		if res.ConflictHeld && (!res.Deadline.After(round.Tick) || !v.Episode.Open || res.ActiveSite != v.Episode.HeldActive) {
 			bad("VPN %s is conflict-held outside its episode: %+v %+v", v.Name, res, v.Episode)
+		}
+		// R30 point 2, E64: the same for a VPN.
+		if res.ConflictHeld && !f.store.vpn(v.Name).settled {
+			bad("VPN %s is conflict-held and was not seen settled: %+v", v.Name, res)
 		}
 		seen := map[model.NodeID]model.Slot{}
 		for _, slot := range model.AllSlots() {

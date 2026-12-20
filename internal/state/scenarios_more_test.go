@@ -438,27 +438,30 @@ func TestSC65ProxyStartDuringConflict(t *testing.T) {
 		)
 	})
 	// The variant "nodes confirmed one round apart" of SC65 (scenarios.md
-	// 4.8), tables (A) and (B). These subtests pin the present behaviour,
-	// which is open and put to the human: the node confirmed first is
-	// resolved for one round (R13 rule 2), so the conflict declared in the
-	// next round has a held target (R30 point 2) and is held for `hold`
-	// instead of being refused at once.
+	// 4.8), tables (A) to (C) and the `dr` table. The node confirmed first
+	// is resolved for one round (R13 rule 2), but the pair was never seen as
+	// active and standby, so the conflict declared in the next round has no
+	// held target and is refused at once (R30 point 2, H41, E64).
 	for _, first := range []string{"pending", "connect"} {
 		t.Run("ha, nodes confirmed one round apart, A: a2 reads "+first+" at 0", func(t *testing.T) {
 			f := ha(t)
 			f.run(
 				step{at: 0, in: "a1=A a2=" + first, want: "a1=UNKNOWN a2=UNKNOWN A=Unresolved(signal-lost) main=refuse(starting) warm=true"},
 				// a1 is the one node confirmed: served, and warm-up is over.
-				step{at: 3, in: "a2=A", want: "a1=ACTIVE a2=UNKNOWN A=Resolved(a1) A.ep=- main=dial(a1) warm=false",
+				step{at: 3, in: "a2=A", want: "a1=ACTIVE a2=UNKNOWN A=Resolved(a1) A.ep=- A.seen=false main=dial(a1) warm=false",
 					nologs: []string{"ERROR"}},
-				// a2 is confirmed too, on fresh answers; a1 was served last.
-				step{at: 6, want: "a1=ACTIVE a2=ACTIVE A=Held(a1,21,ha-conflict) A.ep=6-21:a1 main=held(a1,21,ha-conflict) mgmt=refuse(standby-unavailable)",
-					logs: []string{"ERROR " + MsgConflict + "|kind=ha-conflict|site=a|held=a1|deadline=" + f.logTime(21)}},
-				step{at: 18, want: "main=held(a1,21,ha-conflict)", decide: "main=held(a1,21,ha-conflict)"},
-				step{at: 21, clock: true, decide: "main=refuse(ha-conflict)"},
-				step{at: 21, want: "A=Unresolved(ha-conflict) A.prev=- main=refuse(ha-conflict) mgmt=refuse(ha-conflict)",
-					logs: []string{"WARN " + MsgConflictRefuse + "|held=a1"}},
+				// a2 is confirmed too, on fresh answers. a1 was served last, but
+				// no round saw a2 answer N beside it: nothing is held, and the
+				// ERROR says why.
+				step{at: 6, want: "a1=ACTIVE a2=ACTIVE A=Unresolved(ha-conflict) A.ep=6-21:- A.prev=- main=refuse(ha-conflict) mgmt=refuse(ha-conflict)",
+					decide: "main=refuse(ha-conflict)",
+					logs:   []string{"ERROR " + MsgConflict + "|kind=ha-conflict|site=a|held=\"" + HeldNotSettled + "\"|deadline=" + f.logTime(21)}},
+				step{at: 18, want: "main=refuse(ha-conflict)", decide: "main=refuse(ha-conflict)"},
+				step{at: 21, want: "A=Unresolved(ha-conflict) main=refuse(ha-conflict) mgmt=refuse(ha-conflict)", nologs: []string{"WARN", "ERROR"}},
 			)
+			if n := f.countLogs("WARN " + MsgConflictRefuse); n != 0 {
+				t.Errorf("WARN logged %d times with nothing held", n)
+			}
 		})
 	}
 	t.Run("ha, nodes confirmed one round apart, B: a1 is pending at 3", func(t *testing.T) {
@@ -467,7 +470,7 @@ func TestSC65ProxyStartDuringConflict(t *testing.T) {
 			step{at: 0, in: "a1=A a2=A", want: "a1=UNKNOWN a2=UNKNOWN A=Unresolved(signal-lost) main=refuse(starting) warm=true"},
 			// a1's rise count is kept through its pending round (R10), but it
 			// is not ACTIVE yet: a2 is the one node confirmed.
-			step{at: 3, in: "a1=pending", want: "a1=UNKNOWN a2=ACTIVE A=Resolved(a2) A.ep=- main=dial(a2) warm=false",
+			step{at: 3, in: "a1=pending", want: "a1=UNKNOWN a2=ACTIVE A=Resolved(a2) A.ep=- A.seen=false main=dial(a2) warm=false",
 				nologs: []string{"ERROR"}},
 		)
 		// Rule 2, not an inconclusive round of rule 1.
@@ -475,13 +478,68 @@ func TestSC65ProxyStartDuringConflict(t *testing.T) {
 			t.Errorf("the round at 3 is marked inconclusive")
 		}
 		f.run(
-			// a1's second A confirms it, on fresh answers; a2 was served last.
-			step{at: 6, in: "a1=A", want: "a1=ACTIVE a2=ACTIVE A=Held(a2,21,ha-conflict) A.ep=6-21:a2 main=held(a2,21,ha-conflict) mgmt=refuse(standby-unavailable)",
-				logs: []string{"ERROR " + MsgConflict + "|kind=ha-conflict|site=a|held=a2|deadline=" + f.logTime(21)}},
-			step{at: 18, want: "main=held(a2,21,ha-conflict)", decide: "main=held(a2,21,ha-conflict)"},
-			step{at: 21, clock: true, decide: "main=refuse(ha-conflict)"},
-			step{at: 21, want: "A=Unresolved(ha-conflict) A.prev=- main=refuse(ha-conflict) mgmt=refuse(ha-conflict)",
-				logs: []string{"WARN " + MsgConflictRefuse + "|held=a2"}},
+			// a1's second A confirms it, on fresh answers. a2 was served last,
+			// but the pair was not seen settled: nothing is held.
+			step{at: 6, in: "a1=A", want: "a1=ACTIVE a2=ACTIVE A=Unresolved(ha-conflict) A.ep=6-21:- A.prev=- main=refuse(ha-conflict) mgmt=refuse(ha-conflict)",
+				decide: "main=refuse(ha-conflict)",
+				logs:   []string{"ERROR " + MsgConflict + "|kind=ha-conflict|site=a|held=\"" + HeldNotSettled + "\"|deadline=" + f.logTime(21)}},
+			step{at: 21, want: "A=Unresolved(ha-conflict) main=refuse(ha-conflict) mgmt=refuse(ha-conflict)", nologs: []string{"WARN", "ERROR"}},
+		)
+	})
+	t.Run("ha, C: a2 is unreachable at 0 and 3, then answers A", func(t *testing.T) {
+		// a2 gave no answer in the run of dial results that began at 3, so
+		// no round saw it answer N beside the dial of a1.
+		f := ha(t)
+		f.run(
+			step{at: 0, in: "a1=A a2=connect", want: "main=refuse(starting) warm=true"},
+			step{at: 3, want: "a1=ACTIVE a2=UNKNOWN A=Resolved(a1) A.seen=false main=dial(a1) warm=false"},
+			step{at: 6, in: "a2=A", want: "a2=UNKNOWN A=Resolved(a1) A.seen=false main=dial(a1)", nologs: []string{"ERROR"}},
+			step{at: 9, want: "a1=ACTIVE a2=ACTIVE A=Unresolved(ha-conflict) A.ep=9-24:- main=refuse(ha-conflict) mgmt=refuse(ha-conflict)",
+				decide: "main=refuse(ha-conflict)",
+				logs:   []string{"ERROR " + MsgConflict + "|kind=ha-conflict|site=a|held=\"" + HeldNotSettled + "\"|deadline=" + f.logTime(24)}},
+			step{at: 24, want: "main=refuse(ha-conflict)", nologs: []string{"WARN"}},
+		)
+	})
+	t.Run("ha, C, the counter-case: a2 answers N once first", func(t *testing.T) {
+		f := ha(t)
+		f.run(
+			step{at: 0, in: "a1=A a2=connect", want: "main=refuse(starting) warm=true"},
+			// One N from a2 beside the dial of a1: the pair is seen settled.
+			step{at: 3, in: "a2=N", want: "a1=ACTIVE a2=NOT_ACTIVE A=Resolved(a1) A.seen=true main=dial(a1) mgmt=dial(a2)"},
+			step{at: 6, in: "a2=A", want: "a2=NOT_ACTIVE A=Resolved(a1) A.seen=true"},
+			// The conflict has a held target, as in SC12.
+			step{at: 9, want: "a1=ACTIVE a2=ACTIVE A=Held(a1,24,ha-conflict) A.ep=9-24:a1 main=held(a1,24,ha-conflict)",
+				logs: []string{"ERROR " + MsgConflict + "|kind=ha-conflict|site=a|held=a1|deadline=" + f.logTime(24)}},
+			step{at: 24, want: "A=Unresolved(ha-conflict) main=refuse(ha-conflict)", logs: []string{"WARN " + MsgConflictRefuse + "|held=a1"}},
+		)
+	})
+	t.Run("dr, sites confirmed one round apart", func(t *testing.T) {
+		// The same for a VPN: site A is confirmed and served a round before
+		// site B, whose first reading of the VPN is Up.
+		f := newFixture(t, dr11Settings())
+		f.run(
+			step{at: 0, in: "a1=A/Up,Standby b1=pending", want: "orders=refuse(starting) warm=true"},
+			step{at: 3, in: "b1=A/Up,Up", want: "a1=ACTIVE b1=UNKNOWN @orders.val=Up/none @orders=A/- @orders.seen=false orders=dial(a1) warm=false",
+				nologs: []string{"ERROR " + MsgConflict}},
+			// No round read site B as other than Up beside the dial of A:
+			// nothing is held.
+			step{at: 6, want: "b1=ACTIVE @orders.val=Up/Up @orders=refuse(dr-conflict) @orders.ep=6-21:- orders=refuse(dr-conflict)",
+				decide: "orders=refuse(dr-conflict)",
+				logs:   []string{"ERROR " + MsgConflict + "|kind=dr-conflict|vpn=orders|held=\"" + HeldNotSettled + "\"|deadline=" + f.logTime(21)}},
+			step{at: 21, want: "orders=refuse(dr-conflict)", nologs: []string{"WARN"}},
+		)
+	})
+	t.Run("dr, the counter-case: site B reads Standby for one round first", func(t *testing.T) {
+		f := newFixture(t, dr11Settings())
+		f.run(
+			step{at: 0, in: "a1=A/Up,Standby b1=pending", want: "orders=refuse(starting) warm=true"},
+			step{at: 3, in: "b1=A/Standby,Up", want: "b1=UNKNOWN @orders=A/- @orders.seen=false orders=dial(a1)"},
+			// One current reading other than Up at B beside the dial of A:
+			// the VPN is seen settled.
+			step{at: 6, want: "b1=ACTIVE @orders.val=Up/Standby @orders=A/B @orders.seen=true orders=dial(a1)"},
+			step{at: 9, in: "b1=A/Up,Up", want: "@orders=held(A/B,24) @orders.ep=9-24:A/B orders=held(a1,24,dr-conflict)",
+				logs: []string{"ERROR " + MsgConflict + "|kind=dr-conflict|vpn=orders|held=a|deadline=" + f.logTime(24)}},
+			step{at: 24, want: "orders=refuse(dr-conflict)", logs: []string{"WARN " + MsgConflictRefuse + "|vpn=orders"}},
 		)
 	})
 }
@@ -514,9 +572,12 @@ func TestSC66BothNodesOfConflictGoUnread(t *testing.T) {
 			// No round has seen the conflict after 30.
 			step{at: 45, in: "a1=A", want: "A.open=false a1=UNKNOWN"},
 			step{at: 48, want: "A=Resolved(a1) main=dial(a1)"},
-			step{at: 51, in: "a2=A"},
-			// A new episode that holds the first one confirmed.
-			step{at: 54, want: "A=Held(a1,69,ha-conflict) A.ep=54-69:a1", logs: []string{"ERROR " + MsgConflict + "|held=a1"}},
+			step{at: 51, in: "a2=A", want: "A=Resolved(a1) A.seen=false"},
+			// A new episode. a1 was confirmed and served first, but a2 gave
+			// no N in that run of dial results: nothing is held (R30 point
+			// 2, H41).
+			step{at: 54, want: "A=Unresolved(ha-conflict) A.ep=54-69:- main=refuse(ha-conflict)",
+				logs: []string{"ERROR " + MsgConflict + "|held=\"" + HeldNotSettled + "\""}, nologs: []string{"WARN"}},
 		)
 	})
 	t.Run("SEMP back before 33: the run goes on", func(t *testing.T) {
@@ -586,9 +647,21 @@ func TestSC67ClaimerGoesUnread(t *testing.T) {
 		f.run(
 			step{at: 33}, step{at: 36}, step{at: 39, want: "A.open=true"},
 			// No conflict round after 27.
-			step{at: 42, in: "a2=A", want: "A.open=false"},
+			step{at: 42, in: "a2=A", want: "A.open=false A.seen=false"},
+			// Confirmed after 42: a new conflict. a2 gave no N since a1 was
+			// resolved again at 30, so nothing is held (R30 point 2, H41).
+			step{at: 45, want: "A=Unresolved(ha-conflict) A.ep=45-60:- main=refuse(ha-conflict)",
+				logs: []string{"ERROR " + MsgConflict + "|held=\"" + HeldNotSettled + "\""}},
+		)
+	})
+	t.Run("a2 reads N once after 30, then A: a1 is held again", func(t *testing.T) {
+		f := unread(t)
+		f.run(
+			// One N from a2 beside the dial of a1: seen settled again.
+			step{at: 33, in: "a2=N", want: "a2=NOT_ACTIVE A=Resolved(a1) A.seen=true"},
+			step{at: 36, in: "a2=timeout"}, step{at: 39}, step{at: 42, in: "a2=A", want: "A.open=false A.seen=true"},
 			// Confirmed after 42: a new conflict, a1 held again.
-			step{at: 45, want: "A=Held(a1,60,ha-conflict)"},
+			step{at: 45, want: "A=Held(a1,60,ha-conflict) A.ep=45-60:a1", logs: []string{"ERROR " + MsgConflict + "|held=a1"}},
 		)
 	})
 	t.Run("a2 confirmed again by 42", func(t *testing.T) {

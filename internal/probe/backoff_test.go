@@ -1,6 +1,7 @@
 package probe
 
 import (
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -181,7 +182,9 @@ func TestCredStoreErrors(t *testing.T) {
 	if err := os.Remove(e.passF); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newCredStore(e.p.d.LoadSecret, e.userF, e.passF); err == nil || !contains(err.Error(), "password_file") || !contains(err.Error(), e.passF) {
+	// The secret error quotes the path with %+q, which doubles the backslashes
+	// of a Windows path, so the test looks for the quoted form.
+	if _, err := newCredStore(e.p.d.LoadSecret, e.userF, e.passF); err == nil || !contains(err.Error(), "password_file") || !contains(err.Error(), fmt.Sprintf("%+q", e.passF)) {
 		t.Errorf("error %v", err)
 	}
 	if _, err := newCredStore(e.p.d.LoadSecret, e.userF+".none", e.passF); err == nil || !contains(err.Error(), "username_file") {

@@ -569,3 +569,115 @@ func TestPanicInOneConnectionPathEndsOnlyThatConnection(t *testing.T) {
 		})
 	}
 }
+
+// startPanickingListener runs an accept loop on a loopback socket whose
+// handler closes the connection and panics, on a limiter of the given clock
+// (one line per key and minute). It returns the listener, its log and the
+// count of connections the handler has ended.
+func startPanickingListener(t *testing.T, clock model.Clock, bind string) (*Listener, *logBuffer, *atomic.Int32) {
+	t.Helper()
+	sock, err := Listen(context.Background(), "127.0.0.1:0", model.KeepaliveLeg{})
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	log, buf := newTestLog(slog.LevelDebug)
+	ended := new(atomic.Int32)
+	handle := func(c *net.TCPConn, _ string) {
+		defer ended.Add(1)
+		defer func() { _ = c.Close() }()
+		panic("boom")
+	}
+	// The listener deadline is a socket deadline, so the listener's clock
+	// reads wall time; only the limiter runs on the given clock.
+	o := listenerOptions(sock, model.NewSystemClock(), log, handle)
+	o.Bind = bind
+	o.Limiter = model.NewLogLimiter(clock, time.Minute)
+	l, err := StartListener(o)
+	if err != nil {
+		_ = sock.Close()
+		t.Fatalf("StartListener: %v", err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	return l, buf, ended
+}
+
+// panicStorm connects n times to l and waits until the handler has ended
+// every connection, past the count of before.
+func panicStorm(t *testing.T, l *Listener, ended *atomic.Int32, n int) {
+	t.Helper()
+	want := ended.Load() + int32(n)
+	for range n {
+		c := testkit.Dial(t, l.Addr().String(), testkit.Wait)
+		_ = c.Close()
+	}
+	deadline := time.Now().Add(testkit.Wait)
+	for ended.Load() < want {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of %d connections ended after %v", ended.Load(), want, testkit.Wait)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestPanicLineIsRateLimitedPerListener(t *testing.T) {
+	clock := testkit.NewFakeClock(time.Time{})
+	l, buf, ended := startPanickingListener(t, clock, bindPlain)
+
+	// A storm inside the window: every connection ends, one line is written.
+	panicStorm(t, l, ended, 5)
+	awaitLog(t, buf, "connection path panicked")
+	// The recovered step runs after the handler's own deferred steps; wait
+	// for the counter of the suppressed panics before reading the log.
+	deadline := time.Now().Add(testkit.Wait)
+	for l.suppressed.Load() != 4 {
+		if time.Now().After(deadline) {
+			t.Fatalf("suppressed = %d, want 4", l.suppressed.Load())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if n := strings.Count(buf.String(), "connection path panicked"); n != 1 {
+		t.Fatalf("%d panic lines for 5 panics in one window, want 1: %q", n, buf.String())
+	}
+	if strings.Contains(buf.String(), "suppressed=") {
+		t.Errorf("the first line carries a suppressed count: %q", buf.String())
+	}
+
+	// After the window the next panic logs, with the number held back.
+	clock.Advance(time.Minute)
+	panicStorm(t, l, ended, 1)
+	deadline = time.Now().Add(testkit.Wait)
+	for strings.Count(buf.String(), "connection path panicked") != 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("no second panic line after the window: %q", buf.String())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	lines := buf.lines()
+	var last string
+	for _, ln := range lines {
+		if strings.Contains(ln, "connection path panicked") {
+			last = ln
+		}
+	}
+	for _, want := range []string{"level=ERROR", "bind=" + bindPlain, "suppressed=4"} {
+		if !strings.Contains(last, want) {
+			t.Errorf("second panic line %q lacks %q", last, want)
+		}
+	}
+	if got := l.suppressed.Load(); got != 0 {
+		t.Errorf("suppressed = %d after the line carried it, want 0", got)
+	}
+}
+
+func TestPanicStormOnOneListenerDoesNotSilenceAnother(t *testing.T) {
+	clock := testkit.NewFakeClock(time.Time{})
+	a, bufA, endedA := startPanickingListener(t, clock, "127.0.0.1:55001")
+	b, bufB, endedB := startPanickingListener(t, clock, "127.0.0.1:55002")
+	panicStorm(t, a, endedA, 3)
+	awaitLog(t, bufA, "connection path panicked")
+	panicStorm(t, b, endedB, 1)
+	awaitLog(t, bufB, "bind=127.0.0.1:55002")
+	if strings.Contains(bufB.String(), "suppressed=") {
+		t.Errorf("the first line of listener b carries a suppressed count: %q", bufB.String())
+	}
+}

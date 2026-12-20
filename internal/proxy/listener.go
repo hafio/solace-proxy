@@ -9,6 +9,7 @@ import (
 	"os"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hafio/solace-proxy/internal/model"
@@ -91,6 +92,9 @@ type Listener struct {
 	loop chan struct{}
 	// conns counts the connection goroutines the loop started.
 	conns sync.WaitGroup
+	// suppressed counts the panics of the connection path whose line the
+	// limiter held back since the last panic line of this listener.
+	suppressed atomic.Int64
 }
 
 // StartListener starts the accept loop of a bound socket on a goroutine of
@@ -253,17 +257,29 @@ func (l *Listener) serve(conn net.Conn) {
 // it. The handler has closed its sockets and given back its registry entry
 // and its slots in its own deferred steps; here the panic is logged, with a
 // fixed message, and the goroutine ends. The panic value can quote bytes of
-// the client, so it is cut like broker text.
+// the client, so it is cut like broker text. A bug that every connection
+// meets would write one stack per connection, so the line is rate-limited
+// per listener: the panics inside the window are counted, and the next line
+// carries their number as suppressed.
 func (l *Listener) recovered() {
 	v := recover()
 	if v == nil {
 		return
 	}
-	l.log.LogAttrs(context.Background(), slog.LevelError,
-		"connection path panicked: the connection is closed, the proxy goes on",
+	if !l.limiter.Allow("panic|" + l.bind) {
+		l.suppressed.Add(1)
+		return
+	}
+	attrs := []slog.Attr{
 		slog.String("bind", l.bind),
 		slog.String("panic", model.BrokerText(fmt.Sprint(v))),
-		slog.String("stack", string(debug.Stack())))
+		slog.String("stack", string(debug.Stack())),
+	}
+	if n := l.suppressed.Swap(0); n > 0 {
+		attrs = append(attrs, slog.Int64("suppressed", n))
+	}
+	l.log.LogAttrs(context.Background(), slog.LevelError,
+		"connection path panicked: the connection is closed, the proxy goes on", attrs...)
 }
 
 // pause waits for the backoff. It reports false when Close ended the wait.

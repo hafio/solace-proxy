@@ -974,12 +974,27 @@ out lighter or heavier (H20); the change is stated in that work order.
     for up to 21 s after its last current round and ending then (R29, R21
     rule 1), and the default slot resetting with `ha-conflict` while the held
     active site counts `Up` only through the other node of its HA conflict
-    (R23); and the log, metric
+    (R23); the mark of H41 (R30 point 2, E64), per site and per VPN: set
+    by one fresh `N` of the other node beside a dial, or by one current
+    reading other than `Up` at the other site beside a served site; not
+    by the dialled node's own `N`, a kept reading, a watchdog round or a
+    reload's re-evaluation; kept through a `Held`, an H40 switch, a held
+    picture and a change of the target; cleared by each kind of
+    `Unresolved` and by a VPN refusal; on reload cleared for a site or
+    VPN computed again, kept otherwise; a conflict that opens or returns
+    with the mark unset refused at once, the ERROR saying that the pair
+    was not seen as active and standby: the staggered starts of SC65
+    (nodes confirmed one round apart, variants A and B refused at 6,
+    variant C at 9, the `dr` table at 6; the counter-cases with one `N`
+    or one `Standby` first, held until 24), SC27 after a reload that
+    points a2 at a1, SC35 with the VPN `Up` from the node's
+    confirmation, SC39 with the other site unread, SC66 and SC67 after
+    the episode closed; and the log, metric
     and `/status` lines of E43: an ERROR at the opening and at each return,
     the WARN once per episode in the first conflict round at or after the
     deadline with a held target (also when the conflict is absent at the
     deadline and returns later, and when only a return set the held target),
-    and none when nothing was held; E41 to E46, E48 and E62 are named in those tests; each case named by rule and row (`TestR13/rule4`). The timing
+    and none when nothing was held; E41 to E46, E48, E62 and E64 are named in those tests; each case named by rule and row (`TestR13/rule4`). The timing
     figures TM1 to TM12 on a fake clock, each with its stated range.
   - One test per scenario SC1 to SC71 that is not a "removed" stub (SC25
     and SC26 are; 69 live scenarios), named after its id, SC63 to SC70 (the
@@ -998,7 +1013,7 @@ out lighter or heavier (H20); the change is stated in that work order.
     targets; the four slots of one VPN never share a node; an
     `Unresolved` conflict refuses every slot, while a conflict hold follows
     the held target or picture until its deadline; no slot dials a node of
-    the conflict after the deadline while the conflict lasts, unless it ended on an answer or a claim or a kept reading ended (R30 points 3 to 5); an excluded node is never a target; no node has two
+    the conflict after the deadline while the conflict lasts, unless it ended on an answer or a claim or a kept reading ended (R30 points 3 to 5); a conflict hold implies that its pair was seen settled, and a conflict round whose pair was not seen settled is never a dial (E64); an excluded node is never a target; no node has two
     `pending` rounds in a row except across a ticker restart on reload
     (E38); past `valid_until`, a hold deadline or the
     end of a kept reading the route refuses).

@@ -1,7 +1,9 @@
 package proxy
 
 import (
+	"errors"
 	"net"
+	"os"
 	"testing"
 	"time"
 
@@ -115,6 +117,32 @@ func result(t *testing.T, ch <-chan RelayResult) RelayResult {
 		t.Fatalf("the relay did not return within %v", testkit.Wait)
 		return RelayResult{}
 	}
+}
+
+// fillUntilBlocked writes to c until a write times out, which means that the
+// send buffer of c and the receive buffer of its peer are full and that the
+// peer does not read. It fails when 64 MiB were accepted without a block. The
+// write deadline of c is cleared at the end.
+func fillUntilBlocked(t *testing.T, c *net.TCPConn) {
+	t.Helper()
+	chunk := make([]byte, 64<<10)
+	for sent := 0; sent < 64<<20; {
+		if err := c.SetWriteDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+			t.Fatalf("set write deadline: %v", err)
+		}
+		n, err := c.Write(chunk)
+		sent += n
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			if err := c.SetWriteDeadline(time.Time{}); err != nil {
+				t.Fatalf("clear write deadline: %v", err)
+			}
+			return
+		}
+		if err != nil {
+			t.Fatalf("fill the socket: %v", err)
+		}
+	}
+	t.Fatalf("the socket accepted 64 MiB without a write blocking")
 }
 
 func write(t *testing.T, c *net.TCPConn, s string) {

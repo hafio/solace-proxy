@@ -84,7 +84,8 @@ What exists so far, and what each package must not do:
   last gets at most the time left to the handshake deadline divided by
   the addresses left (`dialShare`). A panic in the path of one connection
   is recovered by its connection goroutine, which logs it at ERROR with
-  the stack; `Handle` closes both sockets in a deferred step, so the
+  the stack, at most one line per listener and minute, the next line
+  carrying the count held back; `Handle` closes both sockets in a deferred step, so the
   panic ends only that connection. A shutdown stop reaches a connection
   in its handshake too: the peek sets its read deadline through the
   `Stopper`, which keeps the deadline of a stop, and the dial registers
@@ -192,9 +193,9 @@ tick, not against the time of publication.
 | sample of each node | R8, R11, R12 | `SampleOf`, `FailedSample` (`sample.go`) |
 | debounce, verdict | R10, R11 | `Debounce.Next` (`debounce.go`) |
 | latest answer and claim end, readings, mate's view | R30, R29, R17 | `applyNode` (`store.go`), `CurrentReadings`, `KeptReadings` (`vpn.go`), `MateOf` (`site.go`) |
-| site result, hold, standby node, HA episode | R13 to R15, R30 | `ResolveSite`, `StandbyOf`, `NextPrevious` (`site.go`) |
+| site result, hold, standby node, HA episode, seen settled | R13 to R15, R30 | `ResolveSite`, `StandbyOf`, `NextPrevious`, `NextSettled` (`site.go`) |
 | warm-up count | R26 | `Apply` (`store.go`) |
-| VPN values, VPN result, DR episode | R19 to R22, R29, R30 | `SiteValue`, `ResolveVPN` (`vpn.go`) |
+| VPN values, VPN result, DR episode, seen settled | R19 to R22, R29, R30 | `SiteValue`, `ResolveVPN`, `NextSettledVPN` (`vpn.go`) |
 | the four slots of each VPN | R23 rows 2 to 8 | `SlotsOf` (`slots.go`), `SlotOutcome` (`route.go`) |
 | round record with `valid_until` | R28 | `Apply` (`store.go`) |
 | route outcomes and deadlines | R23, R24 | `SelectionOf` (`slots.go`), `NodeOutcome`, `ApplyStarting`, `Earliest` (`route.go`) |
@@ -213,10 +214,11 @@ and writes the log lines and the metrics.
   end of the last `A`, the hold start, the readings of its last P2a
   answer, the mate's view and the last P1 and P2a outcomes.
 - Per site: the result (`Resolved`, `Held` with its deadline and cause, or
-  `Unresolved` with a reason), the standby node, the previous target and
-  the HA conflict episode.
+  `Unresolved` with a reason), the standby node, the previous target,
+  the HA conflict episode and the mark "seen settled" (below).
 - Per VPN (`dr` mode): the site values, the result with the active and the
-  standby site, the DR conflict episode and the four slots. A route is an
+  standby site, the DR conflict episode, the mark "seen settled" and the
+  four slots. A route is an
   index into the slots, or a named site; `SelectionOf` maps a route's
   selector once, at `New` and at `Reload`.
 - A dial carries one deadline and its cause: the earliest of the site's
@@ -230,6 +232,16 @@ and writes the log lines and the metrics.
 - Every slot of a VPN rests on the active site: a slot on the standby site
   carries the hold of the active site as well, and no slot dials while the
   active site's value is not `Up`.
+- Seen settled (R30 point 2, design E64): one mark per site and one per
+  VPN, kept by the store only and not part of a snapshot. `NextSettled`
+  sets a site's mark in a round whose result is a dial while another
+  node of the site has the sample `N`; `NextSettledVPN` sets a VPN's in a
+  round whose result names an active site while the other site has a
+  current value other than `Up`. Every result that is not a dial clears
+  it. `ResolveSite` and `ResolveVPN` take the mark as input: a conflict
+  that opens or returns with the mark unset has no held target and is
+  refused at once, and the outcome says so (`NotSettled`) for the ERROR
+  line, whose held target then reads `HeldNotSettled`.
 
 ### Reload
 
@@ -241,7 +253,8 @@ ends of kept readings and episode deadlines are lowered to the new `fall`,
 `interval` and `hold`, never raised. A site whose nodes changed, and a VPN
 whose inputs changed, is computed again at the tick of the round the
 snapshot rests on, without samples: it opens, continues and closes no
-episode, and a conflict it meets is refused at once with nothing held. The
+episode, a conflict it meets is refused at once with nothing held, and it
+loses the mark "seen settled", which a re-evaluation never sets. The
 snapshot keeps the round number, tick, publish time and `valid_until`.
 
 A hold of R14 is judged at the commit with the `hold` in force until then,

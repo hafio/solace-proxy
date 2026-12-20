@@ -100,7 +100,9 @@ func TestTM6ConflictDeclared(t *testing.T) {
 	t.Run("dr-conflict for a returning node: at its confirmation", func(t *testing.T) {
 		f := newFixture(t, dr11Settings())
 		f.steady("a1=connect b1=A/Up,Up")
-		f.run(step{at: 3, in: "a1=A/Up,Standby", want: "@orders.open=false"}, step{at: 6, want: "@orders.ep=6-21:B/-"})
+		// No round read site A as other than Up beside the dial of B, so the
+		// episode holds nothing (R30 point 2, H41).
+		f.run(step{at: 3, in: "a1=A/Up,Standby", want: "@orders.open=false"}, step{at: 6, want: "@orders.ep=6-21:-"})
 	})
 }
 
@@ -218,11 +220,19 @@ func TestTM12ConflictRefused(t *testing.T) {
 			t.Errorf("vpn_state dr-conflict = %v, want 1", got)
 		}
 	})
-	t.Run("a returning node: `hold` after its confirmation", func(t *testing.T) {
+	t.Run("a returning node read as not Up first: `hold` after the declaration", func(t *testing.T) {
+		// SC35: confirmed at 6 with the VPN not Up yet, Up at both from 9.
 		f := newFixture(t, dr11Settings())
 		f.steady("a1=connect b1=A/Up,Up")
-		f.run(step{at: 3, in: "a1=A/Up,Standby"}, step{at: 6, want: "orders=held(b1,21,dr-conflict)"},
-			step{at: 21, want: "orders=refuse(dr-conflict)"})
+		f.run(step{at: 3, in: "a1=A/Down,Standby"}, step{at: 6, want: "orders=dial(b1)"},
+			step{at: 9, in: "a1=A/Up,Standby", want: "orders=held(b1,24,dr-conflict)"},
+			step{at: 24, want: "orders=refuse(dr-conflict)"})
+	})
+	t.Run("a returning node that reads Up from its confirmation: at once", func(t *testing.T) {
+		// The VPN was not seen settled: nothing is held (R30 point 2, H41).
+		f := newFixture(t, dr11Settings())
+		f.steady("a1=connect b1=A/Up,Up")
+		f.run(step{at: 3, in: "a1=A/Up,Standby", want: "orders=dial(b1)"}, step{at: 6, want: "orders=refuse(dr-conflict)"})
 	})
 	t.Run("nothing held: refused at the declaration", func(t *testing.T) {
 		f := ha(t)

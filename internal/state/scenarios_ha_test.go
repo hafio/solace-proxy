@@ -770,12 +770,16 @@ func TestSC27TwoNodesReachOneBroker(t *testing.T) {
 	t.Run("a reload points a2 at a1", func(t *testing.T) {
 		f := haSteady(t)
 		f.run(
-			step{at: 1, reload: func(s *Settings) { s.Nodes[1].ProbeHost = "a1.example" }, want: "a2=UNKNOWN A=Resolved(a1) main=dial(a1)"},
-			step{at: 3, in: "a2=AP", want: "A=Resolved(a1)"},
-			// A conflict that a reload causes but a round detects is held
-			// like any other.
-			step{at: 6, want: "A=Held(a1,21,ha-conflict) main=held(a1,21,ha-conflict)"},
-			step{at: 21, want: "main=refuse(ha-conflict)"},
+			// The changed a2 makes a new pair, which loses the mark of R30
+			// point 2.
+			step{at: 1, reload: func(s *Settings) { s.Nodes[1].ProbeHost = "a1.example" }, want: "a2=UNKNOWN A=Resolved(a1) A.seen=false main=dial(a1)"},
+			step{at: 3, in: "a2=AP", want: "A=Resolved(a1) A.seen=false"},
+			// A conflict that a reload causes and a round detects: the new
+			// a2 was never seen as not active beside a1, so nothing is held
+			// (R30 points 2 and 6, H41).
+			step{at: 6, want: "A=Unresolved(ha-conflict) A.ep=6-21:- main=refuse(ha-conflict)",
+				logs: []string{"ERROR " + MsgConflict + "|site=a|held=\"" + HeldNotSettled + "\""}},
+			step{at: 21, want: "main=refuse(ha-conflict)", nologs: []string{"WARN"}},
 		)
 	})
 }
