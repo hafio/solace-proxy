@@ -430,6 +430,11 @@ func sameDurations(got []float64, want ...float64) bool {
 // their own timers are held, so that on the fake clock nothing but the
 // runner finds the limit that falls on the tick.
 func TestR3RequestEndingAtATickHasEnded(t *testing.T) {
+	// This subtest guards the order alone: the answer is reported before the
+	// tick is handled, and the runner takes reports in before it ends
+	// requests at their limit. TestE36TickHandledAfterTheLimit and the
+	// real-clock test are the ones that tell a tick-counted limit from a
+	// send-counted one.
 	t.Run("by its answer", func(t *testing.T) {
 		e := newEnv(t)
 		e.holdRequestTimers()
@@ -751,6 +756,7 @@ func TestE36TickHandledAfterTheLimit(t *testing.T) {
 // request (R27, E38).
 func TestE38ReloadKeepsTheLimitOfARequestInFlight(t *testing.T) {
 	e := newEnv(t)
+	e.holdRequestTimers() // both limits fall on a round close: the runner alone finds them
 	node, spec := e.startNode("a", "a1")
 	node.Update(func(s *fakebroker.Script) { s.Failure.Hang = true })
 	t0 := e.clock.Now()
