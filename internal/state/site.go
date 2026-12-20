@@ -19,9 +19,10 @@ type NodeFacts struct {
 	Sample model.NodeSample
 	// Claims is the kept claim of R30 point 5 (see Claims).
 	Claims bool
-	// HoldStart is the tick of the round in which the node left ACTIVE to
-	// UNKNOWN, while the hold of R14 that started there has not ended; zero
-	// otherwise.
+	// HoldStart is the tick of the round in which the node, then the site's
+	// previous target, left ACTIVE to UNKNOWN, while the hold of R14 that
+	// started there has not ended; zero otherwise. The hold belongs to the
+	// target: no other node has one (R14, E62).
 	HoldStart time.Time
 }
 
@@ -153,6 +154,28 @@ func rule1(in SiteInput) int {
 	return rule1Inconclusive
 }
 
+// freshAnswerer is the node that an inconclusive round resolves (R13 rule 1,
+// H40, E62): outside a run of conflict rounds, the one node that answered A
+// in the round while the other's answer is still running. The brokers elect
+// one active node between them, so an A is positive confirmation and wins
+// over an answer that has not come. ok is false when no node answered A --
+// both answers are running, or a reload's re-evaluation, which has no
+// samples -- and inside a run, where only two claims decide and the round a
+// lowered claim end leaves inconclusive changes nothing.
+func freshAnswerer(in SiteInput) (model.NodeName, bool) {
+	if in.InRun {
+		return "", false
+	}
+	a, b := in.Nodes[0], in.Nodes[1]
+	switch {
+	case a.Sample.Sample == model.SampleA && IsPending(b.Sample):
+		return a.Name, true
+	case b.Sample.Sample == model.SampleA && IsPending(a.Sample):
+		return b.Name, true
+	}
+	return "", false
+}
+
 // heldNode is the held target of R30 point 2: the node of the result
 // published last before the conflict, if that result was a dial.
 func heldNode(in SiteInput) model.NodeName {
@@ -256,12 +279,21 @@ func ResolveSite(in SiteInput) SiteOutcome {
 			out.Result = model.UnresolvedResult(model.ReasonHAConflict)
 		}
 	case rule1Inconclusive:
-		// R13 rule 1, E48: the site result published last stands, deadlines
-		// included; not a conflict round.
+		// R13 rule 1, E48: not a conflict round. The site result published
+		// last stands, deadlines included ...
 		out.Rule = 1
 		out.Result = model.UnresolvedResult(model.ReasonSignalLost)
 		if in.HasLast {
 			out.Result = in.Last
+		}
+		if n, ok := freshAnswerer(in); ok {
+			// ... unless one node gave a fresh A beside a running answer: it
+			// is resolved at once (H40, E62). The mark and the episode below
+			// are those of any inconclusive round, so the round after applies
+			// the out-of-step test as before (E48), and a conflict it
+			// declares holds this node, the result published last before the
+			// run (R30 point 2).
+			out.Result = model.ResolvedResult(n)
 		}
 		if !in.Reeval {
 			out.Inconclusive, out.Running = true, pendingNodes(in.Nodes)
@@ -320,9 +352,11 @@ func rules2to5(in SiteInput) (int, model.SiteResult) {
 		// without one is a suspect on its way out and does not count (O5
 		// item 6).
 		return 2, model.ResolvedResult(withA[0].Name)
-	case len(actives) == 1:
-		// Rule 3: one node ACTIVE without a latest A, a suspect: the fall
-		// tolerance (O5 item 5).
+	case len(actives) == 1 && actives[0].Name == in.Previous:
+		// Rule 3: one node ACTIVE without a latest A, a suspect, that is the
+		// previous target: the fall tolerance (O5 item 5). A lone suspect
+		// that is not the previous target is not dialled: it is passed over
+		// and rule 5 decides (E62).
 		return 3, model.ResolvedResult(actives[0].Name)
 	case len(actives) >= 2:
 		// Rule 4: two nodes ACTIVE, neither with a latest A: the previous
@@ -334,7 +368,8 @@ func rules2to5(in SiteInput) (int, model.SiteResult) {
 		}
 		return 4, model.UnresolvedResult(model.ReasonSignalLost)
 	}
-	// Rule 5: no node ACTIVE.
+	// Rule 5: no node ACTIVE, or only a suspect that rule 3 passed over. Such
+	// a suspect is ACTIVE, so the site is not none-active while it lasts.
 	definite := true
 	for _, n := range in.Nodes {
 		if n.Name == in.Previous && n.Verdict == model.VerdictUnknown && HoldRuns(n.HoldStart, in.Hold, in.Tick) {
@@ -355,7 +390,7 @@ func rules2to5(in SiteInput) (int, model.SiteResult) {
 // HoldRuns reports whether the hold of a silent target runs at tick (R14):
 // it started at start, the tick of the round in which the target left ACTIVE
 // to UNKNOWN, and ends at start + hold. With hold 0 it never runs (design
-// 4.5).
+// 4.5). Only the site's previous target has a start (E62).
 func HoldRuns(start time.Time, hold time.Duration, tick time.Time) bool {
 	return !start.IsZero() && tick.Before(start.Add(hold))
 }

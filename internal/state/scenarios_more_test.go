@@ -344,8 +344,9 @@ func TestSC64ConflictThatComesAndGoes(t *testing.T) {
 	t.Run("a takeover while a2 is still ACTIVE", func(t *testing.T) {
 		f := gone(t)
 		f.run(
-			// a1's pending round gives no fresh answer: inconclusive.
-			step{at: 15, in: "a1=pending a2=A", want: "a1=ACTIVE a2=ACTIVE A=Resolved(a1) main=dial(a1)", nologs: []string{"ERROR"}},
+			// a1's pending round gives no fresh answer: inconclusive, no
+			// conflict. a2's fresh A is resolved at once (H40).
+			step{at: 15, in: "a1=pending a2=A", want: "a1=ACTIVE a2=ACTIVE A=Resolved(a2) main=dial(a2)", nologs: []string{"ERROR"}},
 			step{at: 18, in: "a1=timeout", want: "a1=ACTIVE* A=Resolved(a2) main=dial(a2)"},
 			// The inconclusive round counts as a round without the conflict.
 			step{at: 21, in: "a1=pending", want: "a1=UNKNOWN A=Resolved(a2) A.open=false"},
@@ -356,7 +357,9 @@ func TestSC64ConflictThatComesAndGoes(t *testing.T) {
 		f.run(
 			step{at: 3, in: "a1=N a2=A", want: "a1=ACTIVE* a2=NOT_ACTIVE A=Resolved(a1)"},
 			step{at: 6, want: "a1=ACTIVE* a2=ACTIVE A=Resolved(a2) main=dial(a2)"},
-			step{at: 9, in: "a1=A a2=pending", want: "a1=ACTIVE a2=ACTIVE A=Resolved(a2) main=dial(a2)"},
+			// a1 answers A again while a2's answer is running: a1 is the one
+			// fresh answerer and is resolved (H40).
+			step{at: 9, in: "a1=A a2=pending", want: "a1=ACTIVE a2=ACTIVE A=Resolved(a1) main=dial(a1)"},
 			step{at: 12, in: "a2=timeout", want: "a2=ACTIVE* A=Resolved(a1) A.open=false main=dial(a1)"},
 		)
 		if n := f.countLogs("ERROR"); n != 0 {
@@ -528,8 +531,9 @@ func TestSC68HeldNodeGoesUnread(t *testing.T) {
 		f := haSteady(t)
 		f.run(
 			step{at: 3, in: "a2=A"},
-			// a1's request is still running in the round that confirms a2.
-			step{at: 6, in: "a1=pending", want: "a1=ACTIVE a2=ACTIVE A=Resolved(a1) main=dial(a1)"},
+			// a1's request is still running in the round that confirms a2:
+			// a2 is resolved on its fresh A (H40).
+			step{at: 6, in: "a1=pending", want: "a1=ACTIVE a2=ACTIVE A=Resolved(a2) main=dial(a2)"},
 			step{at: 9, in: "a1=timeout", want: "a1=ACTIVE* A=Resolved(a2) main=dial(a2)"},
 			step{at: 12, in: "a1=pending", want: "a1=UNKNOWN A=Resolved(a2) A.open=false main=dial(a2)"},
 		)
@@ -773,5 +777,114 @@ func TestSC70ReloadDuringConflict(t *testing.T) {
 			step{at: 15, want: "@orders=refuse(dr-conflict) @orders.ep=6-21:- orders=refuse(dr-conflict)"},
 			step{at: 18, want: "orders=refuse(dr-conflict)"},
 		)
+	})
+}
+
+// TestSC71TargetSilentWhileOtherConfirmed is the case of H40 (E62) at fall 2:
+// a2 is confirmed on a fresh A while the answer of the target a1 is running.
+func TestSC71TargetSilentWhileOtherConfirmed(t *testing.T) {
+	// fall 2: a node leaves ACTIVE on its second sample in a row without an A.
+	start := func(t *testing.T) *fixture {
+		t.Helper()
+		set := haSettings()
+		set.Probes.Fall = 2
+		return newFixture(t, set)
+	}
+	// a2 reads A from 3. The round at 6 confirms it while a1's answer is
+	// still running: the brokers elect one active node between them, so the
+	// A is positive confirmation and a2 is dialled at once (R13 rule 1).
+	confirmed := func(t *testing.T) *fixture {
+		t.Helper()
+		f := start(t)
+		f.steady("a1=A a2=N")
+		f.run(
+			step{at: 3, in: "a1=A a2=A", want: "a1=ACTIVE a2=NOT_ACTIVE A=Resolved(a1) A.sb=a2 main=dial(a1) mgmt=dial(a2)"},
+			step{at: 6, in: "a1=pending", want: "a1=ACTIVE a2=ACTIVE A=Resolved(a2) A.sb=- A.prev=a2 A.ep=- main=dial(a2) mgmt=refuse(standby-unavailable)",
+				decide: "main=dial(a2) mgmt=refuse(standby-unavailable)",
+				logs:   []string{"INFO " + MsgSiteResult + "|site=a|result=Resolved|node=a2|state=resolved", "INFO " + MsgRouteTarget + "|listener=main|route=r|from=a/a1|to=a/a2|state=dial"},
+				nologs: []string{"ERROR", "WARN", "INFO " + MsgHoldStart}},
+			// A connection between the rounds is dialled to a2.
+			step{at: 7.5, clock: true, decide: "main=dial(a2)"},
+		)
+		// Not a conflict round: it is marked inconclusive, with a1 running.
+		s, _ := f.store.Snapshot().Site("a")
+		if !s.Inconclusive || len(s.InconclusiveNodes) != 1 || s.InconclusiveNodes[0] != "a1" {
+			t.Fatalf("mark %v %v, want inconclusive with a1 running", s.Inconclusive, s.InconclusiveNodes)
+		}
+		return f
+	}
+	t.Run("a1 goes silent and a2 reads N: refused from 12", func(t *testing.T) {
+		f := confirmed(t)
+		f.run(
+			// a1 leaves ACTIVE unread. It is not the target, so no hold starts
+			// (R14, E62). a2 answers N once: a suspect that is the previous
+			// target, still dialled (R13 rule 3).
+			step{at: 9, in: "a1=timeout a2=N", want: "a1=UNKNOWN a2=ACTIVE* A=Resolved(a2) A.sb=- A.prev=a2 main=dial(a2) mgmt=refuse(standby-unavailable)",
+				decide: "main=dial(a2)",
+				nologs: []string{"ERROR", "WARN", "INFO " + MsgHoldStart, "INFO " + MsgSiteResult, "INFO " + MsgRouteTarget}},
+			step{at: 10.5, clock: true, decide: "main=dial(a2)"},
+		)
+		if got := holdStartOf(f, "a1"); got != "-" {
+			t.Errorf("a1's hold start %s, want none: a1 is not the target", got)
+		}
+		f.run(
+			// a2 leaves ACTIVE on its second N. No node is ACTIVE and a1 is
+			// unread: refused, with nothing to hold (R13 rule 5).
+			step{at: 12, want: "a1=UNKNOWN a2=NOT_ACTIVE A=Unresolved(signal-lost) A.sb=- A.prev=a2 main=refuse(signal-lost) mgmt=refuse(signal-lost)",
+				decide: "main=refuse(signal-lost)",
+				logs:   []string{"INFO " + MsgSiteResult + "|site=a|state=signal-lost", "INFO " + MsgRouteTarget + "|listener=main|route=r|from=a/a2|state=signal-lost"},
+				nologs: []string{"ERROR", "WARN", "INFO " + MsgHoldStart}},
+			step{at: 13.5, clock: true, decide: "main=refuse(signal-lost)"},
+			step{at: 15, want: "a1=UNKNOWN a2=NOT_ACTIVE A=Unresolved(signal-lost) main=refuse(signal-lost) mgmt=refuse(signal-lost)",
+				nologs: []string{"INFO " + MsgSiteResult, "INFO " + MsgRouteTarget}},
+			step{at: 18, want: "A=Unresolved(signal-lost) main=refuse(signal-lost)", decide: "main=refuse(signal-lost)"},
+		)
+		// The first dial, a1 to a2 at 6, and a2 to no node at 12.
+		if got := f.rec.Counter(model.CounterRouteTargetChanges, "main", "r"); got != 3 {
+			t.Errorf("route_target_changes_total = %v, want 3", got)
+		}
+		if n := f.countLogs("INFO "+MsgHoldStart) + f.countLogs("ERROR") + f.countLogs("WARN"); n != 0 {
+			t.Errorf("%d hold, ERROR and WARN lines, want none", n)
+		}
+	})
+	t.Run("a1 goes silent and a2 keeps answering A: the takeover stands", func(t *testing.T) {
+		f := confirmed(t)
+		f.run(
+			// a2 is the one node confirmed (R13 rule 2): nothing changes for
+			// a connection, and nothing is held for a1.
+			step{at: 9, in: "a1=timeout", want: "a1=UNKNOWN a2=ACTIVE A=Resolved(a2) A.sb=- main=dial(a2) mgmt=refuse(standby-unavailable)",
+				decide: "main=dial(a2)",
+				nologs: []string{"ERROR", "WARN", "INFO " + MsgHoldStart, "INFO " + MsgSiteResult, "INFO " + MsgRouteTarget}},
+			// a1 answers N: it is the standby node.
+			step{at: 12, in: "a1=N", want: "a1=NOT_ACTIVE a2=ACTIVE A=Resolved(a2) A.sb=a1 main=dial(a2) mgmt=dial(a1)"},
+		)
+		if got := f.rec.Counter(model.CounterRouteTargetChanges, "main", "r"); got != 2 {
+			t.Errorf("route_target_changes_total = %v, want 2", got)
+		}
+	})
+	t.Run("a1 answers A after all: the conflict holds a2", func(t *testing.T) {
+		f := confirmed(t)
+		f.run(
+			// Fresh answers from both: a conflict. The held target is the
+			// node of the result published last before it, a2 (R30 point 2).
+			step{at: 9, in: "a1=A", want: "a1=ACTIVE a2=ACTIVE A=Held(a2,24,ha-conflict) A.ep=9-24:a2 main=held(a2,24,ha-conflict)",
+				decide: "main=held(a2,24,ha-conflict)",
+				logs:   []string{"ERROR " + MsgConflict + "|site=a|held=a2|deadline=" + f.logTime(24)},
+				nologs: []string{"INFO " + MsgRouteTarget + "|listener=main"}},
+			step{at: 24, want: "A=Unresolved(ha-conflict) main=refuse(ha-conflict)", decide: "main=refuse(ha-conflict)"},
+		)
+	})
+	t.Run("both nodes read A from the start: refused at once", func(t *testing.T) {
+		// SC65 at fall 2: nothing was dialled before, so nothing is held.
+		f := start(t)
+		f.run(
+			step{at: 0, in: "a1=A a2=A", want: "main=refuse(starting) warm=true"},
+			step{at: 3, want: "a1=ACTIVE a2=ACTIVE A=Unresolved(ha-conflict) A.ep=3-18:- A.prev=- main=refuse(ha-conflict) mgmt=refuse(ha-conflict) warm=false",
+				logs: []string{"ERROR " + MsgConflict + "|site=a|held=\"" + HeldNone + "\""}},
+			step{at: 6, want: "A=Unresolved(ha-conflict) main=refuse(ha-conflict)", decide: "main=refuse(ha-conflict)"},
+		)
+		if got := f.rec.Counter(model.CounterRouteTargetChanges, "main", "r"); got != 0 {
+			t.Errorf("route_target_changes_total = %v, want 0: no node was dialled", got)
+		}
 	})
 }

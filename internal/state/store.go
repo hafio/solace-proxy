@@ -178,7 +178,7 @@ type nodeState struct {
 	latestAnswerTick time.Time
 	claimEnd         time.Time
 	leftActive       time.Time // tick of the verdict that left ACTIVE
-	holdStart        time.Time // set while a hold of R14 that started there runs
+	holdStart        time.Time // set on the site's previous target while its hold of R14 runs
 	backoffUntil     time.Time
 	mate             model.MateView
 	p1               model.P1Outcome
@@ -413,9 +413,11 @@ func (s *Store) applyNode(site *siteState, n *nodeState, r model.RoundResult, ti
 	}
 	if prev == model.VerdictActive && n.deb.Verdict != model.VerdictActive {
 		n.leftActive = tick
-		if n.deb.Verdict == model.VerdictUnknown {
+		if n.deb.Verdict == model.VerdictUnknown && n.spec.Name == site.previous {
 			// R14: the hold starts when the target leaves ACTIVE to UNKNOWN,
 			// counted from the tick of the round that carried that verdict.
+			// The hold belongs to the target: a node that is not the site's
+			// previous target then starts none (E62).
 			n.holdStart = tick
 		}
 	}
@@ -489,24 +491,6 @@ func (s *Store) siteInput(site *siteState, tick time.Time, reeval bool) SiteInpu
 // R30, the episode and its log lines (E43).
 func (s *Store) applySite(site *siteState, tick time.Time) {
 	out := ResolveSite(s.siteInput(site, tick, false))
-	for _, n := range site.nodes {
-		if !out.Conflict && n.deb.Verdict == model.VerdictActive {
-			// R14: the hold ends when another node of the site is confirmed
-			// ACTIVE; in a run of conflict rounds it does not.
-			for _, m := range site.nodes {
-				if m != n {
-					m.holdStart = time.Time{}
-				}
-			}
-		}
-	}
-	for _, n := range site.nodes {
-		if !n.holdStart.IsZero() && !HoldRuns(n.holdStart, s.hold(), tick) {
-			// The hold has run out. It is forgotten, so that a longer hold set
-			// by a later reload applies to a running hold only (R27).
-			n.holdStart = time.Time{}
-		}
-	}
 	if out.Opened {
 		site.warned = false
 	}
@@ -531,8 +515,32 @@ func (s *Store) applySite(site *siteState, tick time.Time) {
 	site.inRun = out.InRun
 	site.inconclusive, site.running = out.Inconclusive, out.Running
 	site.episode = out.Episode
+	s.endHolds(site, tick)
 	s.publishSite(site, out.Result)
 	s.endKept(site, tick)
+}
+
+// endHolds forgets the hold starts of R14 that a site's result has ended, at
+// the tick of a round or the commit of a reload. The hold belongs to the
+// target (E62): only the site's previous target keeps a start, and only
+// while its hold runs.
+//
+//   - The hold ends when another node of the site is confirmed ACTIVE, that
+//     is ACTIVE with a latest A: R13 rule 2 resolves that node, which makes
+//     it the previous target. A suspect is no confirmation: rule 3 passes it
+//     over, rule 5 holds the silent target, and its hold goes on.
+//   - While a run of conflict rounds holds the target, another node's being
+//     ACTIVE does not end the hold: Held(ha-conflict) keeps the previous
+//     target. An Unresolved(ha-conflict) clears it (E33), and no rule holds
+//     a node that is not the previous target, so the start is forgotten.
+//   - A hold that has run out is forgotten, so that a longer hold set by a
+//     later reload applies to a running hold only (R27).
+func (s *Store) endHolds(site *siteState, at time.Time) {
+	for _, n := range site.nodes {
+		if n.spec.Name != site.previous || !HoldRuns(n.holdStart, s.hold(), at) {
+			n.holdStart = time.Time{}
+		}
+	}
 }
 
 // endKept is R29 for one site, after its result is published (design 4.6):
@@ -1323,15 +1331,13 @@ func (s *Store) Reload(set Settings) error {
 			// episode keeps its held target.
 			r = model.UnresolvedResult(r.Cause)
 		}
-		for _, n := range site.nodes {
-			if !n.holdStart.IsZero() && !HoldRuns(n.holdStart, s.hold(), commit) {
-				// The hold of R14 has ended with the commit; a later, longer
-				// hold applies to a running hold only (R27).
-				n.holdStart = time.Time{}
-			}
-		}
 		site.result = r
 		site.previous = NextPrevious(site.previous, r)
+		// A hold of R14 that has ended with the commit is forgotten: a later,
+		// longer hold applies to a running hold only (R27). So is the hold of
+		// a node that the re-evaluation left without the previous target
+		// (E62).
+		s.endHolds(site, commit)
 		s.publishSite(site, r)
 		s.endKept(site, tick)
 	}

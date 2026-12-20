@@ -88,8 +88,9 @@ func TestTM6ConflictDeclared(t *testing.T) {
 	})
 	t.Run("a running answer: one round later when it is A", func(t *testing.T) {
 		f := haSteady(t)
-		f.run(step{at: 3, in: "a2=A"}, step{at: 6, in: "a1=pending", want: "A=Resolved(a1) A.open=false"},
-			step{at: 9, in: "a1=A", want: "A.ep=9-24:a1"})
+		// The round at 6 resolves a2 on its fresh A (H40), so a2 is held.
+		f.run(step{at: 3, in: "a2=A"}, step{at: 6, in: "a1=pending", want: "A=Resolved(a2) A.open=false"},
+			step{at: 9, in: "a1=A", want: "A.ep=9-24:a2"})
 	})
 	t.Run("a running answer that ends in a failure: no conflict", func(t *testing.T) {
 		f := haSteady(t)
@@ -199,7 +200,7 @@ func TestTM12ConflictRefused(t *testing.T) {
 	})
 	t.Run("with a running answer: one round more", func(t *testing.T) {
 		f := haSteady(t)
-		f.run(step{at: 3, in: "a2=A"}, step{at: 6, in: "a1=pending"}, step{at: 9, in: "a1=A", want: "main=held(a1,24,ha-conflict)"},
+		f.run(step{at: 3, in: "a2=A"}, step{at: 6, in: "a1=pending"}, step{at: 9, in: "a1=A", want: "main=held(a2,24,ha-conflict)"},
 			step{at: 24, want: "main=refuse(ha-conflict)"})
 	})
 	t.Run("dr-conflict 15 to 18 s after the second site reads Up", func(t *testing.T) {

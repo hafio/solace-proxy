@@ -811,8 +811,22 @@ func TestStoreInvariants(t *testing.T) {
 					f.run(step{at: at - 1, reload: func(s *Settings) { s.Nodes[i].Host = host }})
 					checkInvariants(t, f, fmt.Sprintf("seed %d reload before round %d", seed, k))
 				}
+				// The sites in an unbroken run of conflict rounds before the round.
+				inRun := map[model.SiteName]bool{}
+				for _, site := range f.store.sites {
+					inRun[site.name] = site.inRun
+				}
 				f.run(st)
 				checkInvariants(t, f, fmt.Sprintf("seed %d round %d (%s)", seed, k, st.in))
+				// R13 rule 1, H40: outside a run, an inconclusive round in which
+				// one answer is running resolves the other node, which answered A.
+				for _, s := range f.store.Snapshot().Sites() {
+					if s.Inconclusive && len(s.InconclusiveNodes) == 1 && !inRun[s.Name] &&
+						(s.Result.Kind != model.SiteResolved || s.Result.Node == s.InconclusiveNodes[0]) {
+						t.Errorf("seed %d round %d (%s): site %s is inconclusive with %s running and its result is %+v, want Resolved of the other node",
+							seed, k, st.in, s.Name, s.InconclusiveNodes[0], s.Result)
+					}
+				}
 				if t.Failed() {
 					return
 				}
@@ -858,6 +872,25 @@ func checkInvariants(t *testing.T, f *fixture, label string) {
 		if s.Standby != "" {
 			if !resolved || s.Standby == node || verdict[model.NodeID{Site: s.Name, Name: s.Standby}] != model.VerdictNotActive || InHAConflict(s.Result) {
 				bad("site %s has the standby node %s it must not have: %+v", s.Name, s.Standby, s.Result)
+			}
+		}
+	}
+	// R14, E62: the hold belongs to the target. The store keeps a hold start
+	// on the site's previous target only, while that node is UNKNOWN and its
+	// hold runs, and a site held on a silent target is held on that node
+	// until the end of that hold.
+	for _, site := range f.store.sites {
+		for _, n := range site.nodes {
+			if !n.holdStart.IsZero() && (n.spec.Name != site.previous || n.deb.Verdict != model.VerdictUnknown ||
+				!HoldRuns(n.holdStart, f.store.hold(), round.Tick)) {
+				bad("node %s keeps the hold start %s it must not have (previous target %q, verdict %s)",
+					n.spec.Name, f.secs(n.holdStart), site.previous, n.deb.Verdict)
+			}
+		}
+		if r := sites[site.name].Result; r.Kind == model.SiteHeld && r.Cause == model.ReasonSignalLost {
+			n := f.store.nodes[model.NodeID{Site: site.name, Name: r.Node}]
+			if r.Node != site.previous || n.holdStart.IsZero() || !r.Until.Equal(n.holdStart.Add(f.store.hold())) {
+				bad("site %s is held on %s outside the hold of its previous target %q: %+v", site.name, r.Node, site.previous, r)
 			}
 		}
 	}

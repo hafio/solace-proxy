@@ -253,15 +253,49 @@ func TestR13(t *testing.T) {
 				t.Errorf("outcome %+v, want nothing held", out)
 			}
 		})
-		t.Run("a running answer: inconclusive, the last result stands", func(t *testing.T) {
-			b := activeA()
-			b.Sample = samplePending()
-			in := base(two(activeA(), b))
-			in.Last, in.HasLast, in.Previous = model.ResolvedResult("a1"), true, "a1"
+		t.Run("H40: a fresh A beside a running answer resolves the fresh answerer", func(t *testing.T) {
+			// Both orders: the answer of the target a1 is running (the round
+			// at 6 of SC71), or that of the other node. From round sequences
+			// it is always the target's (TestR13Rule1FreshAnswers).
+			for _, tc := range []struct{ running, fresh model.NodeName }{{"a1", "a2"}, {"a2", "a1"}} {
+				a, b := activeA(), activeA()
+				if tc.running == "a1" {
+					a.Sample = samplePending()
+				} else {
+					b.Sample = samplePending()
+				}
+				in := base(two(a, b))
+				in.Last, in.HasLast, in.Previous = model.ResolvedResult("a1"), true, "a1"
+				in.Episode.Episode = model.Episode{Open: true, Opened: ts(-30), Deadline: ts(-15), LastConflict: ts(-30), RoundsSince: 9}
+				out := ResolveSite(in)
+				// The previous target and the standby node follow the result:
+				// the other node is ACTIVE, so there is no standby node.
+				if !sameSiteResult(out.Result, model.ResolvedResult(tc.fresh)) || out.Previous != tc.fresh || out.Standby != "" || out.Rule != 1 {
+					t.Errorf("running %s: outcome %+v, want Resolved(%s) by rule 1", tc.running, out, tc.fresh)
+				}
+				// Everything else is as in any inconclusive round: the mark
+				// with the node whose answer is running, no conflict round.
+				if out.Conflict || out.Opened || out.Returned || out.InRun || !out.Inconclusive ||
+					len(out.Running) != 1 || out.Running[0] != tc.running {
+					t.Errorf("running %s: outcome %+v, want an inconclusive mark and no conflict", tc.running, out)
+				}
+				// It counts as a round without the conflict, never closes and
+				// re-times nothing.
+				if out.Closed || !out.Episode.Open || out.Episode.RoundsSince != 10 ||
+					!out.Episode.Deadline.Equal(ts(-15)) || !out.Episode.LastConflict.Equal(ts(-30)) {
+					t.Errorf("running %s: episode %+v, want open with 10 rounds since", tc.running, out.Episode)
+				}
+			}
+		})
+		t.Run("both answers running: inconclusive, the last result stands", func(t *testing.T) {
+			a, b := activeA(), activeA()
+			a.Sample, b.Sample = samplePending(), samplePending()
+			in := base(two(a, b))
+			in.Last, in.HasLast, in.Previous = model.ResolvedResult("a2"), true, "a2"
 			in.Episode.Episode = model.Episode{Open: true, Opened: ts(-30), Deadline: ts(-15), LastConflict: ts(-30), RoundsSince: 9}
 			out := ResolveSite(in)
-			if !sameSiteResult(out.Result, model.ResolvedResult("a1")) || out.Conflict || !out.Inconclusive ||
-				len(out.Running) != 1 || out.Running[0] != "a2" || out.InRun || out.Rule != 1 {
+			if !sameSiteResult(out.Result, model.ResolvedResult("a2")) || out.Previous != "a2" || out.Conflict || !out.Inconclusive ||
+				len(out.Running) != 2 || out.InRun || out.Rule != 1 {
 				t.Errorf("outcome %+v, want the last result and an inconclusive mark", out)
 			}
 			// It counts as a round without the conflict and never closes.
@@ -270,10 +304,14 @@ func TestR13(t *testing.T) {
 			}
 		})
 		t.Run("inconclusive before any publication", func(t *testing.T) {
-			b := activeA()
+			a, b := activeA(), activeA()
 			b.Sample = samplePending()
-			out := ResolveSite(base(two(activeA(), b)))
-			if !sameSiteResult(out.Result, model.UnresolvedResult(model.ReasonSignalLost)) {
+			// H40 needs no result published before.
+			if out := ResolveSite(base(two(a, b))); !sameSiteResult(out.Result, model.ResolvedResult("a1")) || !out.Inconclusive {
+				t.Errorf("outcome %+v, want Resolved(a1), inconclusive", out)
+			}
+			a.Sample = samplePending()
+			if out := ResolveSite(base(two(a, b))); !sameSiteResult(out.Result, model.UnresolvedResult(model.ReasonSignalLost)) {
 				t.Errorf("result %+v, want Unresolved(signal-lost)", out.Result)
 			}
 		})
@@ -281,25 +319,53 @@ func TestR13(t *testing.T) {
 			b := activeA()
 			b.Sample = sampleTimeout() // cannot be: a failure takes the latest A away; guards the test
 			b.LatestA = true
-			out := ResolveSite(base(two(activeA(), b)))
+			in := base(two(activeA(), b))
+			in.Last, in.HasLast = model.ResolvedResult("a2"), true
+			out := ResolveSite(in)
 			if out.Conflict || !out.Inconclusive {
 				t.Errorf("outcome %+v, want inconclusive", out)
+			}
+			// H40 needs the other answer to be running: a1's A does not win
+			// here and the last result stands.
+			if !sameSiteResult(out.Result, model.ResolvedResult("a2")) {
+				t.Errorf("result %+v, want the last result Resolved(a2)", out.Result)
+			}
+		})
+		t.Run("inside a run without two claims: the last result stands", func(t *testing.T) {
+			// A reload has just lowered a2's claim end, so the round is no
+			// conflict round; H40 applies outside a run only.
+			b := activeA()
+			b.Sample, b.Claims = samplePending(), false
+			in := base(two(activeA(), b))
+			in.InRun = true
+			in.Last, in.HasLast, in.Previous = model.HeldResult("a2", ts(18), model.ReasonHAConflict), true, "a2"
+			in.Episode = model.SiteEpisode{Episode: model.Episode{Open: true, Opened: ts(3), Deadline: ts(18), LastConflict: ts(3)}, HeldNode: "a2"}
+			out := ResolveSite(in)
+			if !sameSiteResult(out.Result, model.HeldResult("a2", ts(18), model.ReasonHAConflict)) || out.Conflict || !out.Inconclusive || out.InRun {
+				t.Errorf("outcome %+v, want the last result Held(a2, 18, ha-conflict), inconclusive", out)
 			}
 		})
 		t.Run("out of step after an inconclusive round", func(t *testing.T) {
 			for _, running := range []model.NodeName{"a1", "a2"} {
+				// The round before resolved the node that answered A then
+				// (H40): it is the held target (R30 point 2).
 				a, b := activeA(), activeA()
+				fresh := model.NodeName("a1")
 				if running == "a1" {
 					b.Sample = samplePending()
+					fresh = "a2"
 				} else {
 					a.Sample = samplePending()
 				}
 				in := base(two(a, b))
 				in.WasInconclusive, in.Running = true, []model.NodeName{running}
-				in.Last, in.HasLast = model.ResolvedResult("a1"), true
+				in.Last, in.HasLast, in.Previous = model.ResolvedResult(fresh), true, fresh
 				out := ResolveSite(in)
 				if !out.Conflict || !out.Opened || out.Inconclusive || out.Running != nil {
 					t.Errorf("running %s: outcome %+v, want a conflict", running, out)
+				}
+				if !sameSiteResult(out.Result, model.HeldResult(fresh, ts(21), model.ReasonHAConflict)) || out.Episode.HeldNode != fresh {
+					t.Errorf("running %s: outcome %+v, want Held(%s, 21, ha-conflict)", running, out, fresh)
 				}
 			}
 		})
@@ -352,9 +418,11 @@ func TestR13(t *testing.T) {
 			}
 		})
 		t.Run("E35: a stale Held that stands is published as Unresolved", func(t *testing.T) {
-			b := activeA()
-			b.Sample = samplePending()
-			in := base(two(activeA(), b))
+			// Both answers are running, so the last result stands (with one
+			// fresh A the round resolves that node, H40).
+			a, b := activeA(), activeA()
+			a.Sample, b.Sample = samplePending(), samplePending()
+			in := base(two(a, b))
 			in.Last, in.HasLast = model.HeldResult("a1", ts(6), model.ReasonSignalLost), true
 			if out := ResolveSite(in); !sameSiteResult(out.Result, model.UnresolvedResult(model.ReasonSignalLost)) {
 				t.Errorf("result %+v, want Unresolved(signal-lost)", out.Result)
@@ -399,9 +467,37 @@ func TestR13(t *testing.T) {
 	})
 	t.Run("rule3", func(t *testing.T) {
 		suspect := NodeFacts{Verdict: model.VerdictActive, Sample: sampleTimeout()}
-		out := ResolveSite(base(two(suspect, NodeFacts{Verdict: model.VerdictNotActive, Sample: sampleN()})))
+		notActive := NodeFacts{Verdict: model.VerdictNotActive, Sample: sampleN()}
+		// The fall tolerance: a lone suspect that is the previous target.
+		in := base(two(suspect, notActive))
+		in.Previous = "a1"
+		out := ResolveSite(in)
 		if !sameSiteResult(out.Result, model.ResolvedResult("a1")) || out.Rule != 3 || out.Standby != "a2" {
 			t.Errorf("outcome %+v, want Resolved(a1) by rule 3 with a2 standby", out)
+		}
+		// A lone suspect that is not the previous target is passed over and
+		// rule 5 decides (E62): the silent previous target is held while its
+		// hold runs, and the suspect, being ACTIVE, keeps the site from
+		// none-active.
+		silent := NodeFacts{Verdict: model.VerdictUnknown, Sample: sampleTimeout(), HoldStart: ts(0)}
+		for _, tc := range []struct {
+			name     string
+			nodes    []NodeFacts
+			previous model.NodeName
+			hold     time.Duration
+			want     model.SiteResult
+		}{
+			{"no previous target", two(suspect, notActive), "", 15 * sec, model.UnresolvedResult(model.ReasonSignalLost)},
+			{"the previous target is NOT_ACTIVE", two(suspect, notActive), "a2", 15 * sec, model.UnresolvedResult(model.ReasonSignalLost)},
+			{"the hold of the silent previous target runs", two(suspect, silent), "a2", 15 * sec, model.HeldResult("a2", ts(15), model.ReasonSignalLost)},
+			{"the hold of the silent previous target is over", two(suspect, silent), "a2", 6 * sec, model.UnresolvedResult(model.ReasonSignalLost)},
+		} {
+			in := base(tc.nodes)
+			in.Previous, in.Hold = tc.previous, tc.hold
+			out := ResolveSite(in)
+			if !sameSiteResult(out.Result, tc.want) || out.Rule != 5 || out.Previous != tc.previous || out.Standby != "" {
+				t.Errorf("%s: outcome %+v, want %+v by rule 5", tc.name, out, tc.want)
+			}
 		}
 	})
 	t.Run("rule4", func(t *testing.T) {
@@ -497,6 +593,91 @@ func TestR14Hold(t *testing.T) {
 			step{at: 12, in: "a1=A"}, step{at: 15, in: "a1=connect", want: "A=Held(a1,24)"},
 			step{at: 24, want: "A=Unresolved(signal-lost)"})
 	})
+	t.Run("a suspect does not end the hold of a silent target", func(t *testing.T) {
+		// The held a1 of a conflict goes silent at 9 and a2 reads N from 12:
+		// a2 is then a suspect that was never the target.
+		f := conflictSC12(t)
+		f.run(
+			step{at: 9, in: "a1=timeout", want: "a1=ACTIVE* a2=ACTIVE A=Held(a1,21,ha-conflict)"},
+			// Two suspects: the previous target (R13 rule 4).
+			step{at: 12, in: "a2=N", want: "a1=ACTIVE* a2=ACTIVE* A=Resolved(a1) A.prev=a1 main=dial(a1)"},
+			// a1 leaves ACTIVE unread and its hold starts. The lone suspect a2
+			// is not the previous target: R13 rule 3 passes it over and rule 5
+			// holds a1 (E62) ...
+			step{at: 15, want: "a1=UNKNOWN a2=ACTIVE* A=Held(a1,30) A.sb=- main=held(a1,30) mgmt=refuse(standby-unavailable)",
+				logs: []string{"INFO " + MsgHoldStart + "|node=a1|cause=signal-lost"}, nologs: []string{"INFO " + MsgRouteTarget + "|listener=main"}},
+			// ... and a2, ACTIVE without a latest A, has not ended that hold.
+			step{at: 18, want: "a1=UNKNOWN a2=NOT_ACTIVE A=Held(a1,30) A.sb=a2 main=held(a1,30) mgmt=held(a2,30)"},
+		)
+		if got := holdStartOf(f, "a1"); got != "15" {
+			t.Errorf("a1's hold start %s, want 15", got)
+		}
+		f.run(step{at: 27, want: "A=Held(a1,30)"},
+			step{at: 30, want: "A=Unresolved(signal-lost) main=refuse(signal-lost)", logs: []string{"INFO " + MsgHoldEnd}})
+	})
+	t.Run("a node that is not the target starts no hold", func(t *testing.T) {
+		f := haSteady(t)
+		f.run(
+			// a2 takes over while a1's SEMP fails: a2 is the target from 6.
+			step{at: 3, in: "a1=connect a2=A"}, step{at: 6, want: "a1=ACTIVE* a2=ACTIVE A=Resolved(a2)"},
+			// a1 leaves ACTIVE unread, but the hold belongs to the target (E62).
+			step{at: 9, want: "a1=UNKNOWN A=Resolved(a2) A.prev=a2", nologs: []string{"INFO " + MsgHoldStart}},
+		)
+		if got := holdStartOf(f, "a1"); got != "-" {
+			t.Errorf("a1's hold start %s, want none: a1 is not the target", got)
+		}
+		// When the target a2 goes silent in its turn, the hold is a2's.
+		f.run(step{at: 12, in: "a2=connect", want: "a2=ACTIVE* A=Resolved(a2)"}, step{at: 15},
+			step{at: 18, want: "a1=UNKNOWN a2=UNKNOWN A=Held(a2,33) main=held(a2,33)"})
+		if a1, a2 := holdStartOf(f, "a1"), holdStartOf(f, "a2"); a1 != "-" || a2 != "18" {
+			t.Errorf("hold starts a1 %s, a2 %s; want none and 18", a1, a2)
+		}
+		// Nor does the node that a conflict does not hold: a2 goes silent in
+		// a run of conflict rounds, which its kept claim continues.
+		g := conflictSC12(t)
+		g.run(step{at: 9, in: "a2=timeout"}, step{at: 12},
+			step{at: 15, want: "a2=UNKNOWN A=Held(a1,21,ha-conflict) A.prev=a1", nologs: []string{"INFO " + MsgHoldStart}})
+		if got := holdStartOf(g, "a2"); got != "-" {
+			t.Errorf("a2's hold start %s, want none: the held target is a1", got)
+		}
+	})
+	t.Run("the hold goes with the target", func(t *testing.T) {
+		// The held a1 of a conflict goes silent: its hold starts at 15 and
+		// bounds nothing while the conflict lasts (R13 rule 1).
+		silent := func(t *testing.T) *fixture {
+			t.Helper()
+			f := conflictSC12(t)
+			f.run(step{at: 9, in: "a1=timeout"}, step{at: 12}, step{at: 15, want: "a1=UNKNOWN A=Held(a1,21,ha-conflict) A.prev=a1"})
+			if got := holdStartOf(f, "a1"); got != "15" {
+				t.Fatalf("a1's hold start %s, want 15", got)
+			}
+			return f
+		}
+		// From the deadline the site has no previous target (E33) and no rule
+		// can hold a1 again: its start is forgotten, in a round ...
+		f := silent(t)
+		f.run(step{at: 18, want: "A=Held(a1,21,ha-conflict)"}, step{at: 21, want: "a1=UNKNOWN A=Unresolved(ha-conflict) A.prev=-"})
+		if got := holdStartOf(f, "a1"); got != "-" {
+			t.Errorf("a1's hold start %s after the round at 21, want none", got)
+		}
+		// ... and at the commit of a reload that puts the deadline behind it.
+		g := silent(t)
+		g.run(step{at: 16, reload: func(s *Settings) { s.Resolution.Hold = 5 * sec }, want: "a1=UNKNOWN A=Unresolved(ha-conflict) A.prev=-"})
+		if got := holdStartOf(g, "a1"); got != "-" {
+			t.Errorf("a1's hold start %s after the reload, want none", got)
+		}
+	})
+}
+
+// holdStartOf renders the hold start the store keeps for a node of site a, in
+// seconds of the scenario; "-" when it keeps none. A snapshot shows the start
+// of the previous target only, so the tests of R14 read the store itself.
+func holdStartOf(f *fixture, name model.NodeName) string {
+	n := f.store.nodes[model.NodeID{Site: "a", Name: name}]
+	if n.holdStart.IsZero() {
+		return "-"
+	}
+	return f.secs(n.holdStart)
 }
 
 func TestR15Standby(t *testing.T) {

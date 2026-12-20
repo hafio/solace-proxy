@@ -313,15 +313,16 @@ func TestSC12BothNodesReportActive(t *testing.T) {
 		f := haSteady(t)
 		f.run(
 			step{at: 3, in: "a1=A a2=A", want: "A=Resolved(a1)"},
-			// a1's answer is still running: inconclusive, the result of the
-			// round at 3 stands.
-			step{at: 6, in: "a1=pending", want: "a1=ACTIVE a2=ACTIVE A=Resolved(a1) A.ep=- main=dial(a1)",
+			// a1's answer is still running: inconclusive. a2 answered A in
+			// the round and is resolved at once (H40).
+			step{at: 6, in: "a1=pending", want: "a1=ACTIVE a2=ACTIVE A=Resolved(a2) A.ep=- main=dial(a2)",
 				nologs: []string{"ERROR"}},
-			step{at: 9, in: "a1=A", want: "A=Held(a1,24,ha-conflict) main=held(a1,24,ha-conflict)",
-				logs: []string{"ERROR " + MsgConflict}},
+			// The held target is the node resolved last before the run, a2.
+			step{at: 9, in: "a1=A", want: "A=Held(a2,24,ha-conflict) main=held(a2,24,ha-conflict)",
+				logs: []string{"ERROR " + MsgConflict + "|held=a2"}},
 			// Inside the run a pending round is a conflict round.
-			step{at: 12, in: "a1=pending", want: "A=Held(a1,24,ha-conflict)"},
-			step{at: 21, in: "a1=A", want: "A=Held(a1,24,ha-conflict)"},
+			step{at: 12, in: "a1=pending", want: "A=Held(a2,24,ha-conflict)"},
+			step{at: 21, in: "a1=A", want: "A=Held(a2,24,ha-conflict)"},
 			step{at: 24, in: "a1=pending", want: "A=Unresolved(ha-conflict) main=refuse(ha-conflict)"},
 		)
 	})
@@ -331,20 +332,24 @@ func TestSC12BothNodesReportActive(t *testing.T) {
 			step{at: 3, in: "a1=A a2=pending", want: "A=Resolved(a1)"},
 			step{at: 6, in: "a1=pending a2=A", want: "a2=NOT_ACTIVE A=Resolved(a1)"},
 			step{at: 9, in: "a1=A a2=pending", want: "A=Resolved(a1)"},
-			// a2 confirmed while a1 is pending: inconclusive.
-			step{at: 12, in: "a1=pending a2=A", want: "a1=ACTIVE a2=ACTIVE A=Resolved(a1) A.ep=-"},
+			// a2 confirmed while a1 is pending: inconclusive, and a2's fresh A
+			// resolves it (H40).
+			step{at: 12, in: "a1=pending a2=A", want: "a1=ACTIVE a2=ACTIVE A=Resolved(a2) A.ep=-"},
 			// a1 answered A at 9 and 15, around a2's A at 12: fresh answers.
-			step{at: 15, in: "a1=A a2=pending", want: "A=Held(a1,30,ha-conflict) A.ep=15-30:a1",
-				logs: []string{"ERROR " + MsgConflict}},
+			// The held target is a2, the node resolved at 12.
+			step{at: 15, in: "a1=A a2=pending", want: "A=Held(a2,30,ha-conflict) A.ep=15-30:a2",
+				logs: []string{"ERROR " + MsgConflict + "|held=a2"}},
 		)
 	})
 	t.Run("the running answer ends in a failure", func(t *testing.T) {
 		f := haSteady(t)
 		f.run(
 			step{at: 3, in: "a1=A a2=A"},
-			step{at: 6, in: "a1=pending", want: "A=Resolved(a1)"},
-			// No conflict is declared: rule 2 serves the other node.
-			step{at: 9, in: "a1=timeout", want: "a1=ACTIVE* A=Resolved(a2) A.ep=- main=dial(a2)"},
+			// a2's fresh A is resolved while a1's answer is running (H40).
+			step{at: 6, in: "a1=pending", want: "A=Resolved(a2) main=dial(a2)"},
+			// No conflict is declared: rule 2 keeps the other node.
+			step{at: 9, in: "a1=timeout", want: "a1=ACTIVE* A=Resolved(a2) A.ep=- main=dial(a2)",
+				nologs: []string{"INFO " + MsgRouteTarget + "|listener=main"}},
 		)
 		if n := f.countLogs("ERROR"); n != 0 {
 			t.Errorf("%d ERROR lines, want none", n)
