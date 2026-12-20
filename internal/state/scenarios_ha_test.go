@@ -292,8 +292,9 @@ func TestSC12BothNodesReportActive(t *testing.T) {
 		f := haSteady(t)
 		f.run(
 			step{at: 3, in: "a2=A", want: "a1=ACTIVE a2=NOT_ACTIVE A=Resolved(a1) main=dial(a1)"},
+			// The ERROR names the held a1 and the deadline 21.
 			step{at: 6, want: "a1=ACTIVE a2=ACTIVE A=Held(a1,21,ha-conflict) A.sb=- A.ep=6-21:a1 main=held(a1,21,ha-conflict) mgmt=refuse(standby-unavailable)",
-				logs: []string{"ERROR " + MsgConflict + "|kind=ha-conflict|site=a|held=a1"}},
+				logs: []string{"ERROR " + MsgConflict + "|kind=ha-conflict|site=a|held=a1|deadline=" + f.logTime(21)}},
 			step{at: 9, want: "A=Held(a1,21,ha-conflict)", nologs: []string{"ERROR", "WARN"}},
 			step{at: 18, want: "main=held(a1,21,ha-conflict)", decide: "main=held(a1,21,ha-conflict)"},
 			// From 21 by the clock (R24).

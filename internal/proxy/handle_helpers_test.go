@@ -80,6 +80,9 @@ type scriptDialer struct {
 	conn net.Conn
 	// closeDialled closes the dialled connection before it is returned.
 	closeDialled bool
+	// dialled runs when a dial for real has connected, before the connection
+	// is returned: the instant between the dial and the next step.
+	dialled func()
 
 	entered chan model.DialSpec
 	release chan struct{}
@@ -92,7 +95,7 @@ func newScriptDialer() *scriptDialer {
 func (d *scriptDialer) DialContext(ctx context.Context, spec model.DialSpec) (net.Conn, error) {
 	d.mu.Lock()
 	d.calls = append(d.calls, spec)
-	fail, hole, conn, closeDialled := d.fail, d.hole, d.conn, d.closeDialled
+	fail, hole, conn, closeDialled, dialled := d.fail, d.hole, d.conn, d.closeDialled, d.dialled
 	d.mu.Unlock()
 	if hole != nil && hole(spec) {
 		d.entered <- spec
@@ -113,6 +116,9 @@ func (d *scriptDialer) DialContext(ctx context.Context, spec model.DialSpec) (ne
 	c, err := d.real.DialContext(ctx, spec)
 	if err == nil && closeDialled {
 		_ = c.Close()
+	}
+	if err == nil && dialled != nil {
+		dialled()
 	}
 	return c, err
 }
@@ -400,6 +406,24 @@ func (g *pathRig) awaitPeeks(listener string, n int64) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+}
+
+// awaitDial waits until a blackholed dial of the scripted dialer has begun
+// and returns its spec.
+func (g *pathRig) awaitDial() model.DialSpec {
+	g.t.Helper()
+	select {
+	case spec := <-g.dialer.entered:
+		return spec
+	case <-time.After(testkit.Wait):
+		g.t.Fatalf("no blackholed dial began within %v", testkit.Wait)
+		return model.DialSpec{}
+	}
+}
+
+// dialSlots returns the dial slots in use of a node.
+func (g *pathRig) dialSlots(name string) int64 {
+	return g.h.node(node(name)).slots.Load()
 }
 
 // awaitTimers waits until n timers or tickers are armed on the clock. Like

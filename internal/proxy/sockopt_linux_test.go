@@ -112,6 +112,25 @@ func TestSetLegOptionsSetsTheKeepaliveOfTheLeg(t *testing.T) {
 	}
 }
 
+func TestSetLegOptionsTriesTheUserTimeoutAfterAKeepaliveError(t *testing.T) {
+	g := newRig(t)
+	if err := g.pc.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	// On a closed connection neither option can be set: the keepalive error
+	// does not end the call, and both errors are reported (E60).
+	ka := defaultKeepalive()
+	err := SetLegOptions(g.pc, ka.Client, ka.UserTimeoutFor(ka.Client))
+	if err == nil {
+		t.Fatal("SetLegOptions on a closed connection = nil, want both errors")
+	}
+	for _, want := range []string{"set keepalive 15s / 5s / 3", "set TCP_USER_TIMEOUT to 10000 ms"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("SetLegOptions on a closed connection = %v, want it to name %q", err, want)
+		}
+	}
+}
+
 func TestSetUserTimeoutRoundsAFractionOfAMillisecondUp(t *testing.T) {
 	for d, want := range map[time.Duration]int{
 		500 * time.Microsecond:  1,

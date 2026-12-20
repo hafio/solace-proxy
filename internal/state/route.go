@@ -106,6 +106,31 @@ func NodeOutcome(sel model.Selector, site SiteSide) model.RouteOutcome {
 // SlotOutcome is R23 rows 2 to 8 for one slot of a VPN (dr mode). active and
 // standby are the sides of the VPN result's active and standby site; a side
 // the result does not name is not read.
+//
+// What a slot rests on (R21, R23, R24, E42):
+//
+//   - Every slot rests on the VPN result, and so on the active site: rows 2
+//     and 3 apply to every slot, "the active site must be known to know which
+//     site is the standby" (R23). The result names an active site while that
+//     site's value is Up (R21 rule 2, R22), and the value is the reading of
+//     the site's resolved node (R19). It ends with that node's Resolved or
+//     Held result and with the end of its kept reading (R29): the next round
+//     then gives R21 rule 3 and row 3 refuses every slot. So every slot
+//     carries the active site's hold deadline (R14 or R30) and the end of its
+//     kept reading, and no slot dials once the active site's value is no
+//     longer Up.
+//   - A standby-site slot rests on the standby site too: its value Standby
+//     (R21 rule 2; a kept one until its end, then row 4) and its own result
+//     (rows 5 to 8).
+//   - An active-site slot does not rest on the standby site: when that is
+//     lost the active site stays served (design 4.6, SC57).
+//   - During a VPN conflict hold every slot rests on its deadline as well
+//     (R30), and the held picture keeps every other rule (R30 point 4), with
+//     one exception: a held active site that is in an HA conflict counts Up
+//     through a node of its conflict, also past its own deadline (R21 rule 1,
+//     R30 point 9). The standby-site slots then follow the picture until the
+//     VPN's deadline and take no deadline from that site (SC69); the
+//     active-site slots take it by row 8 and refuse by row 5 after it.
 func SlotOutcome(slot model.Slot, vpn model.VPNResult, active, standby SiteSide) model.RouteOutcome {
 	if vpn.Reason == model.ReasonDRConflict {
 		// Row 2: applies to every slot bound to the VPN, the standby slots
@@ -115,6 +140,18 @@ func SlotOutcome(slot model.Slot, vpn model.VPNResult, active, standby SiteSide)
 	if vpn.ActiveSite == "" {
 		// Row 3: the VPN result has no active site (R21 rules 3 and 4).
 		return model.RefuseOutcome(vpn.Reason).WithDetail(vpn.Detail)
+	}
+	// viaConflict: the active site counts Up through the nodes of its HA
+	// conflict, not through the reading of its resolved node (see above).
+	viaConflict := vpn.ConflictHeld && InHAConflict(active.Result)
+	if active.Value.Value != model.ValueUp && !viaConflict {
+		// A result of a round names an active site whose value is Up (R21). A
+		// reload that lowered the end of the kept reading the result rests on
+		// can leave a kept result without it (R27, E59): the next round gives
+		// R21 rule 3 and row 3, so until then no slot dials. Past the end of
+		// a kept reading the reason is signal-lost (R24).
+		return model.RefuseOutcome(model.ReasonSignalLost).
+			WithDetail("the reading of site " + string(active.Name) + " has ended")
 	}
 	standbySite := slot == model.SlotStandbyActive || slot == model.SlotStandbyStandby
 	standbyNode := slot == model.SlotActiveStandby || slot == model.SlotStandbyStandby
@@ -148,19 +185,26 @@ func SlotOutcome(slot model.Slot, vpn model.VPNResult, active, standby SiteSide)
 		// During a DR conflict hold whose held active site counts Up only
 		// through the other node of its HA conflict, the route resets with
 		// ha-conflict (R23, R21 rule 1).
-		if vpn.ConflictHeld && InHAConflict(active.Result) {
+		if viaConflict {
 			return model.RefuseOutcome(model.ReasonHAConflict).
 				WithDetail("site " + string(active.Name) + " counts Up only through the other node of its HA conflict")
 		}
-		// Otherwise the active site's value is Up by construction (R21). A
-		// reload that lowered the end of the kept reading the result rests on
-		// can leave a kept result without it (R27): past the end of a kept
-		// reading the reason is signal-lost (R24).
+		// Otherwise the value is Up (see above) and comes from the site's
+		// resolved node by construction (R19); a value that is not the
+		// reading of the node dialled is refused, never dialled.
 		return model.RefuseOutcome(model.ReasonSignalLost).
-			WithDetail("the reading of site " + string(active.Name) + " has ended")
+			WithDetail("the value of site " + string(active.Name) + " is not the reading of its resolved node")
 	}
 	// Rows 7 and 8: the deadlines the outcome rests on (R24, E42).
 	ds := holdDeadline(chosen.Result, nil)
+	onHold := chosen.Result.Kind == model.SiteHeld || vpn.ConflictHeld
+	if standbySite && !viaConflict && active.Result.Kind == model.SiteHeld {
+		// A standby-site slot rests on the active site's hold as well (see
+		// above): from its `until` the active site has no value, and R21 rule
+		// 3 refuses every slot with the cause of that hold.
+		ds = holdDeadline(active.Result, ds)
+		onHold = true
+	}
 	if vpn.ConflictHeld {
 		// During a VPN conflict hold, until its deadline (R30).
 		ds = append(ds, Deadline{At: vpn.Deadline, Cause: model.ReasonDRConflict})
@@ -174,8 +218,7 @@ func SlotOutcome(slot model.Slot, vpn model.VPNResult, active, standby SiteSide)
 	if standbySite && standby.Value.Kept {
 		ds = append(ds, Deadline{At: standby.Value.KeptUntil, Cause: model.ReasonSignalLost})
 	}
-	return dial(model.NodeID{Site: chosen.Name, Name: node},
-		chosen.Result.Kind == model.SiteHeld || vpn.ConflictHeld, ds, vpn.Detail)
+	return dial(model.NodeID{Site: chosen.Name, Name: node}, onHold, ds, vpn.Detail)
 }
 
 // ApplyStarting is R23 row 1 (R26, R27; O5 item 27): while starting is true

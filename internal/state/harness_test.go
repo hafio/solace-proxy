@@ -156,6 +156,12 @@ func (f *fixture) secs(t time.Time) string {
 	return strconv.FormatFloat(t.Sub(f.zero).Seconds(), 'g', -1, 64)
 }
 
+// logTime renders second t of the scenario as the text handler of slog
+// writes a time attribute: RFC 3339 with milliseconds.
+func (f *fixture) logTime(t float64) string {
+	return f.at(t).Format("2006-01-02T15:04:05.000Z07:00")
+}
+
 func (f *fixture) moveTo(t float64) {
 	f.t.Helper()
 	d := f.at(t).Sub(f.clock.Now())

@@ -68,6 +68,22 @@ func KeptReadings(prev []model.Reading) []model.Reading {
 	return out
 }
 
+// EndKept returns the readings of a node that has stopped being its site's
+// resolved node (R29, design 4.6): a reading that is kept and has not ended
+// gets the tick as its end, so it is not in force again when the node is the
+// resolved node again. A current reading and a reading that has ended stay as
+// they are; every reading stays for /status.
+func EndKept(prev []model.Reading, tick time.Time) []model.Reading {
+	out := make([]model.Reading, len(prev))
+	for i, r := range prev {
+		if !r.Current && r.KeptUntil.After(tick) {
+			r.KeptUntil = tick
+		}
+		out[i] = r
+	}
+	return out
+}
+
 // FindReading returns a node's reading of one VPN; ok is false when the node
 // never answered P2a for it.
 func FindReading(rs []model.Reading, vpn model.VPNName) (model.Reading, bool) {

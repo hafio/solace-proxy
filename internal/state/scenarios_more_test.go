@@ -17,7 +17,9 @@ func conflictSC12(t *testing.T) *fixture {
 	f := haSteady(t)
 	f.run(
 		step{at: 3, in: "a2=A"},
-		step{at: 6, want: "A=Held(a1,21,ha-conflict) A.ep=6-21:a1 main=held(a1,21,ha-conflict)"},
+		// The ERROR of the declaration names the held a1 and the deadline 21.
+		step{at: 6, want: "A=Held(a1,21,ha-conflict) A.ep=6-21:a1 main=held(a1,21,ha-conflict)",
+			logs: []string{"ERROR " + MsgConflict + "|held=a1|deadline=" + f.logTime(21)}},
 	)
 	return f
 }
@@ -233,6 +235,23 @@ func TestSC61VPNListFailsWhileP1Answers(t *testing.T) {
 		f := dr11(t)
 		f.run(step{at: 3, in: "a1=A/parse", want: "@orders.val=Up~24/Standby @audit.val=Standby~24/Up"})
 	})
+	t.Run("the mirror case: P1 fails while the list answers", func(t *testing.T) {
+		// Held, then signal-lost (SC15, SC41). The readings stay current, so
+		// no slot has a kept reading to end with: every slot of the VPN, the
+		// standby-site slots included, rests on the hold of the active site,
+		// since from 24 the VPN has no active site (R21 rule 3, R24).
+		const refused = "orders=refuse(signal-lost) orders.as=refuse(signal-lost) orders.sa=refuse(signal-lost) orders.ss=refuse(signal-lost)"
+		f := dr22(t)
+		f.run(
+			step{at: 3, in: "a1=connect/Up,Standby", want: "a1=ACTIVE* @orders.val=Up/Standby orders=dial(a1) orders.sa=dial(b1) orders.ss=dial(b2)"},
+			step{at: 6},
+			step{at: 9, want: "a1=UNKNOWN A=Held(a1,24) @orders.val=Up/Standby @orders=A/B " +
+				"orders=held(a1,24) orders.as=held(a2,24) orders.sa=held(b1,24) orders.ss=held(b2,24)"},
+			step{at: 21, want: "orders=held(a1,24) orders.sa=held(b1,24) orders.ss=held(b2,24)"},
+			step{at: 24, clock: true, decide: refused},
+			step{at: 24, want: "A=Unresolved(signal-lost) @orders.val=none/Standby @orders=refuse(signal-lost) " + refused},
+		)
+	})
 }
 
 func TestSC62PlannedMaintenanceOfHAPair(t *testing.T) {
@@ -291,9 +310,10 @@ func TestSC64ConflictThatComesAndGoes(t *testing.T) {
 	t.Run("one hold per episode", func(t *testing.T) {
 		f := gone(t)
 		f.run(
-			// The conflict returns in the same episode and keeps its deadline.
+			// The conflict returns in the same episode and keeps its deadline;
+			// the ERROR of the return names a1 and the deadline 21 again.
 			step{at: 15, in: "a2=A", want: "a2=ACTIVE A=Held(a1,21,ha-conflict) main=held(a1,21,ha-conflict)",
-				logs: []string{"ERROR " + MsgConflictReturn + "|held=a1"}},
+				logs: []string{"ERROR " + MsgConflictReturn + "|held=a1|deadline=" + f.logTime(21)}},
 			step{at: 18, want: "A=Held(a1,21,ha-conflict)", nologs: []string{"ERROR", "WARN"}},
 			step{at: 21, want: "A=Unresolved(ha-conflict) main=refuse(ha-conflict)", logs: []string{"WARN " + MsgConflictRefuse}},
 			step{at: 24, want: "main=refuse(ha-conflict)", nologs: []string{"ERROR", "WARN"}},
@@ -425,6 +445,18 @@ func TestSC66BothNodesOfConflictGoUnread(t *testing.T) {
 				logs: []string{"ERROR " + MsgConflictReturn}},
 		)
 	})
+	t.Run("back after the episode closed, both confirmed in one round", func(t *testing.T) {
+		f := unread(t)
+		f.run(
+			step{at: 30}, step{at: 33}, step{at: 36}, step{at: 39}, step{at: 42}, step{at: 45, want: "A.open=true"},
+			// No round has seen the conflict after 33: the episode closes.
+			step{at: 48, in: "a1=A a2=A", want: "a1=UNKNOWN a2=UNKNOWN A=Unresolved(signal-lost) A.open=false main=refuse(signal-lost)"},
+			// A new episode with nothing held, since the result before it was
+			// a refusal (R30 point 2): ha-conflict at once, and no WARN.
+			step{at: 51, want: "a1=ACTIVE a2=ACTIVE A=Unresolved(ha-conflict) A.ep=51-66:- main=refuse(ha-conflict)",
+				logs: []string{"ERROR " + MsgConflict + "|kind=ha-conflict|site=a|held=\"" + HeldNone + "\""}, nologs: []string{"WARN"}},
+		)
+	})
 	t.Run("back later, one confirmed first", func(t *testing.T) {
 		f := unread(t)
 		f.run(
@@ -523,7 +555,8 @@ func TestSC69HAConflictAndDRConflictAtOnce(t *testing.T) {
 		f := dr21(t)
 		f.run(
 			step{at: 3, in: "a2=A/Up,Standby"},
-			step{at: 6, want: "A=Held(a1,21,ha-conflict) @orders=A/B orders=held(a1,21,ha-conflict)"},
+			// The standby-site slots rest on the hold of the active site too.
+			step{at: 6, want: "A=Held(a1,21,ha-conflict) @orders=A/B orders=held(a1,21,ha-conflict) orders.sa=held(b1,21,ha-conflict)"},
 			step{at: 9},
 			// The route's deadline is the earlier of the two holds.
 			step{at: 12, in: "b1=A/Up,Up", want: "A=Held(a1,21,ha-conflict) @orders.val=Up/Up @orders=held(A/B,27) " +
@@ -551,6 +584,21 @@ func TestSC69HAConflictAndDRConflictAtOnce(t *testing.T) {
 			step{at: 15, in: "a2=N/Down,Down", want: "A=Resolved(a1) @orders=held(A/B,27) orders=held(a1,27,dr-conflict)"},
 			// A site that stops reading Up ends the DR conflict.
 			step{at: 18, in: "b1=A/Standby,Up", want: "@orders=A/B orders=dial(a1)"},
+		)
+	})
+	t.Run("the HA conflict alone bounds the standby-site slots", func(t *testing.T) {
+		// Without the promotion at B the VPN result is not held: from 21 site
+		// A is Unresolved(ha-conflict), its value is none and every slot of
+		// orders resets with ha-conflict (R21 rule 3). So standby/active
+		// rests on A's hold as the default slot does (R24).
+		f := dr21(t)
+		f.run(
+			step{at: 3, in: "a2=A/Up,Standby"},
+			step{at: 6, want: "A=Held(a1,21,ha-conflict) @orders=A/B orders=held(a1,21,ha-conflict) orders.sa=held(b1,21,ha-conflict)"},
+			step{at: 18, want: "orders=held(a1,21,ha-conflict) orders.sa=held(b1,21,ha-conflict)"},
+			step{at: 21, clock: true, decide: "orders=refuse(ha-conflict) orders.sa=refuse(ha-conflict)"},
+			step{at: 21, want: "A=Unresolved(ha-conflict) @orders.val=none/Standby @orders=refuse(ha-conflict) " +
+				"orders=refuse(ha-conflict) orders.sa=refuse(ha-conflict)"},
 		)
 	})
 }

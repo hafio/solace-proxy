@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -151,6 +152,36 @@ func closeWithin(t *testing.T, l *Listener) error {
 	case <-time.After(testkit.Wait):
 		t.Fatalf("the accept loop did not end within %v of Close", testkit.Wait)
 		return nil
+	}
+}
+
+// joinWithin joins the accept loop and the connections of a listener and
+// fails when they do not end.
+func joinWithin(t *testing.T, l *Listener) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		l.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(testkit.Wait):
+		t.Fatalf("the accept loop and its connections did not end within %v", testkit.Wait)
+	}
+}
+
+// awaitLog waits until the log holds want. The line is written on a
+// goroutine of the listener, which gives no other signal, so this polls; it
+// never assumes that a wait was long enough.
+func awaitLog(t *testing.T, buf *logBuffer, want string) {
+	t.Helper()
+	deadline := time.Now().Add(testkit.Wait)
+	for !strings.Contains(buf.String(), want) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the log does not hold %q after %v: %q", want, testkit.Wait, buf.String())
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -364,5 +395,177 @@ func TestStartListenerRejectsMissingDependencies(t *testing.T) {
 		if l, err := StartListener(o); err == nil || l != nil || !strings.Contains(err.Error(), "proxy: listener:") {
 			t.Errorf("StartListener without %s = %v, %v; want an error", name, l, err)
 		}
+	}
+}
+
+func TestListenerLogsASocketClosedOutsideTheProxy(t *testing.T) {
+	clock := newNotifyClock()
+	sock := newFakeSocket()
+	log, buf := newTestLog(slog.LevelDebug)
+	l, err := StartListener(listenerOptions(sock, clock, log, newServed().handle))
+	if err != nil {
+		t.Fatalf("StartListener: %v", err)
+	}
+	// Not through the listener's Close: the loop meets net.ErrClosed on its
+	// own and ends.
+	if err := sock.Close(); err != nil {
+		t.Fatalf("close the socket: %v", err)
+	}
+	joinWithin(t, l)
+	lines := buf.lines()
+	if len(lines) != 1 {
+		t.Fatalf("log lines = %q, want the one line of the stopped listener", lines)
+	}
+	for _, want := range []string{"level=ERROR", "listener stopped: its socket was closed outside the proxy",
+		"component=proxy", "bind=127.0.0.1:55555"} {
+		if !strings.Contains(lines[0], want) {
+			t.Errorf("log line %q lacks %q", lines[0], want)
+		}
+	}
+	// A Close after that finds the loop ended and adds no line.
+	if err := closeWithin(t, l); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if lines := buf.lines(); len(lines) != 1 {
+		t.Fatalf("log lines = %q after Close, want no second line", lines)
+	}
+}
+
+// startPathListener runs an accept loop on a loopback socket over the
+// connection path of the rig: every connection it accepts is handled on the
+// rig's plain listener. It returns the listener and its log.
+func startPathListener(t *testing.T, g *pathRig) (*Listener, *logBuffer) {
+	t.Helper()
+	sock, err := Listen(context.Background(), "127.0.0.1:0", g.cfg.settings.Keepalive.Client)
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	log, buf := newTestLog(slog.LevelDebug)
+	// The listener deadline is a socket deadline, so this clock reads wall
+	// time.
+	o := listenerOptions(sock, model.NewSystemClock(), log, g.h.Handle)
+	o.Bind = bindPlain
+	l, err := StartListener(o)
+	if err != nil {
+		_ = sock.Close()
+		t.Fatalf("StartListener: %v", err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	return l, buf
+}
+
+// panicInTheDial makes the first dial of the rig panic with value: a panic
+// before the connection has an upstream leg. The panic waits for gate, so the
+// test's connect has returned before the path resets the client: a reset
+// that arrives during the connect makes the connect itself fail.
+func panicInTheDial(g *pathRig, value string, gate <-chan struct{}) {
+	var dials atomic.Int32
+	g.dialer.set(func(d *scriptDialer) {
+		d.fail = func(model.DialSpec) error {
+			if dials.Add(1) == 1 {
+				<-gate
+				panic(value)
+			}
+			return nil
+		}
+	})
+}
+
+// panicRecorder is a recorder that panics once, when the connection path
+// counts a connection as relayed: after the dial and before the relay. The
+// panic waits for gate, as in panicInTheDial.
+type panicRecorder struct {
+	model.Recorder
+	armed *atomic.Bool
+	value string
+	gate  <-chan struct{}
+}
+
+func (r panicRecorder) Inc(id model.CounterID, labels ...string) {
+	if id == model.CounterConnections && r.armed.CompareAndSwap(true, false) {
+		<-r.gate
+		panic(r.value)
+	}
+	r.Recorder.Inc(id, labels...)
+}
+
+// panicAfterTheDial makes the path of the first connection that reaches the
+// relay panic with value: a panic while the connection has both legs.
+func panicAfterTheDial(g *pathRig, value string, gate <-chan struct{}) {
+	armed := new(atomic.Bool)
+	armed.Store(true)
+	g.h.rec = panicRecorder{Recorder: g.rec, armed: armed, value: value, gate: gate}
+}
+
+func TestPanicInOneConnectionPathEndsOnlyThatConnection(t *testing.T) {
+	// Longer than the cut of the panic value, so its tail must not be logged.
+	const tail = "tail-of-the-panic-value"
+	value := strings.Repeat("x", model.BrokerTextMax) + tail
+	for _, tc := range []struct {
+		name    string
+		arm     func(g *pathRig, value string, gate <-chan struct{})
+		dialled bool
+	}{
+		{"in the dial", panicInTheDial, false},
+		{"after the dial", panicAfterTheDial, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newPathRig(t, nil)
+			gate := make(chan struct{})
+			release := sync.OnceFunc(func() { close(gate) })
+			tc.arm(g, value, gate)
+			l, buf := startPathListener(t, g)
+			// Registered after the listener's cleanup, so it runs before it:
+			// a test that fails early must not leave the path waiting.
+			t.Cleanup(release)
+
+			// The panic ends its own connection with a reset, on both legs
+			// when the upstream leg exists already. It is let go only when
+			// the connect has returned.
+			c := tcp(t, testkit.Dial(t, l.Addr().String(), testkit.Wait))
+			release()
+			if tc.dialled {
+				g.reset(g.upstream())
+			}
+			g.reset(c)
+			// The line is written after the deferred steps of the path, so
+			// the registry entry and the dial slot are free by then.
+			awaitLog(t, buf, "connection path panicked")
+			if got := g.reg.OpenTotal(); got != 0 {
+				t.Fatalf("%d connections open after the panic, want 0", got)
+			}
+			if got := g.dialSlots("a"); got != 0 {
+				t.Fatalf("%d dial slots taken after the panic, want 0", got)
+			}
+			line := buf.String()
+			for _, want := range []string{"level=ERROR", "component=proxy", "bind=" + bindPlain,
+				"panic=" + strings.Repeat("x", model.BrokerTextMax), "stack=", "(*Handler).Handle"} {
+				if !strings.Contains(line, want) {
+					t.Errorf("log line %q lacks %q", line, want)
+				}
+			}
+			if strings.Contains(line, tail) {
+				t.Errorf("the panic value was not cut to %d bytes: %q", model.BrokerTextMax, line)
+			}
+
+			// The process goes on: the next connection relays.
+			next := tcp(t, testkit.Dial(t, l.Addr().String(), testkit.Wait))
+			up := g.upstream()
+			g.relays(next, up)
+			if got := g.relayedCount("smf"); got != 1 {
+				t.Fatalf("connections_total{relayed} = %v, want 1: the connection after the panic", got)
+			}
+			if n := strings.Count(buf.String(), "connection path panicked"); n != 1 {
+				t.Fatalf("%d panic lines, want 1", n)
+			}
+
+			// Both ends close, so the accept loop and the path can be joined.
+			_ = next.Close()
+			_ = up.Close()
+			if err := closeWithin(t, l); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			joinWithin(t, l)
+		})
 	}
 }

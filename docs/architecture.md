@@ -79,7 +79,16 @@ What exists so far, and what each package must not do:
   (`RouteTables.WithSettings`), so one atomic pointer publishes both and
   a reload applies to new connections only. `Handler` is also the
   `model.ListenerStatusSource` of the admin endpoint, and `NewDialer` is
-  the `model.Dialer` on `net.Dialer`.
+  the `model.Dialer` on `net.Dialer`. A node address that connected
+  last is tried first until a dial to it fails, and each address but the
+  last gets at most the time left to the handshake deadline divided by
+  the addresses left (`dialShare`). A panic in the path of one connection
+  is recovered by its connection goroutine, which logs it at ERROR with
+  the stack; `Handle` closes both sockets in a deferred step, so the
+  panic ends only that connection. A shutdown stop reaches a connection
+  in its handshake too: the peek sets its read deadline through the
+  `Stopper`, which keeps the deadline of a stop, and the dial registers
+  the cancel of its context with `Stopper.OnStop`.
   `Relayer` relays one connection on two raw
   `*net.TCPConn` and reports the bytes each way and a close reason; the
   copy step is a function value. A `Stopper` is the handle through which
@@ -207,6 +216,13 @@ and writes the log lines and the metrics.
   hold, the deadline of a conflict-held result and the end of a kept
   reading it rests on. `model.Snapshot.Decide` compares it, and
   `valid_until`, with the clock for every connection.
+- Per node the store also keeps whether the node is the site's resolved
+  node; when it stops being that, outside an HA conflict, its kept
+  readings end at that tick (`endKept`, `EndKept`), so they are not in
+  force again when the node is the resolved node again.
+- Every slot of a VPN rests on the active site: a slot on the standby site
+  carries the hold of the active site as well, and no slot dials while the
+  active site's value is not `Up`.
 
 ### Reload
 
@@ -220,6 +236,12 @@ whose inputs changed, is computed again at the tick of the round the
 snapshot rests on, without samples: it opens, continues and closes no
 episode, and a conflict it meets is refused at once with nothing held. The
 snapshot keeps the round number, tick, publish time and `valid_until`.
+
+A hold of R14 is judged at the commit with the `hold` in force until then,
+so only a hold that still runs takes the new value; one that has run out
+by the clock is not revived. A kept VPN takes its new spec when the
+settings are installed, so a `pinned_site` changed before the first round
+applies to that round.
 
 ### Checks, logs and metrics
 

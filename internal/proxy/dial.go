@@ -35,7 +35,8 @@ func (netDialer) DialContext(ctx context.Context, spec model.DialSpec) (net.Conn
 
 // nodeDial is the dial state of one node: its dial slots in use (design 6.4:
 // max_dials_per_node, so a blackholed node cannot take handshake capacity
-// from other nodes) and the address that connected last.
+// from other nodes) and the address that connected last, which is cleared
+// when a dial to it fails (E60).
 type nodeDial struct {
 	slots    atomic.Int64
 	lastGood atomic.Pointer[netip.Addr]
@@ -54,6 +55,9 @@ type dialRequest struct {
 	deadline  time.Time
 	timeout   time.Duration
 	keepalive model.KeepaliveLeg
+	// stop is the stop handle of the connection: a stop cancels the dial
+	// (E60).
+	stop *Stopper
 }
 
 // dialOrder returns the addresses in the order they are tried: the one that
@@ -95,12 +99,36 @@ func dialErrorReason(err error) model.DialErrorReason {
 	}
 }
 
+// dialShare is the timeout of one dial attempt (design 6.4, E60):
+// dial_timeout, and never more than the attempt's share of the time left to
+// the handshake deadline. Every attempt but the last gets the time left
+// divided by the addresses left, the rule of the prober (E57), so a dead
+// address cannot use the whole budget and the next one is still tried; the
+// last attempt gets all that is left. left is positive and remaining counts
+// this attempt. A share is at least 1 ns: a net.Dialer reads a timeout of 0
+// as no timeout.
+func dialShare(timeout, left time.Duration, remaining int) time.Duration {
+	if remaining > 1 {
+		left = max(left/time.Duration(remaining), time.Nanosecond)
+	}
+	return min(timeout, left)
+}
+
 // dial opens the upstream leg (design 6.4): the node's addresses are tried
-// in dialOrder, each with dial_timeout, all inside the handshake deadline.
+// in dialOrder, each with its dialShare, all inside the handshake deadline.
 // Every failed dial is counted in dial_errors_total under its reason, so a
 // connection that tries two addresses in vain counts twice there and once,
 // as dial-failed, in connection_rejects_total (design 9: "failed dials to a
 // broker node"). The error names every address tried and wraps the causes.
+//
+// The address that connected last is tried first only while it connects:
+// when the dial to it fails it is cleared, so a blackholed address does not
+// take the first share of every later connection (E60).
+//
+// A shutdown stop cancels the dial in flight (E60). That is not a failure of
+// the node: no dial error is counted, the address that connected last stays
+// and no further address is tried; the caller closes the connection as a
+// stopped one (E58).
 func (h *Handler) dial(nd *nodeDial, q dialRequest) (*net.TCPConn, error) {
 	listener := string(q.listener)
 	if len(q.addrs) == 0 {
@@ -110,8 +138,14 @@ func (h *Handler) dial(nd *nodeDial, q dialRequest) (*net.TCPConn, error) {
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), q.deadline)
 	defer cancel()
+	// The stop runs the cancel while the dial lasts; the registration ends
+	// with the dial (E60).
+	q.stop.OnStop(cancel)
+	defer q.stop.OnStop(nil)
+	last := nd.lastGood.Load()
+	order := dialOrder(q.addrs, last)
 	var errs []error
-	for _, addr := range dialOrder(q.addrs, nd.lastGood.Load()) {
+	for i, addr := range order {
 		target := netip.AddrPortFrom(addr, uint16(q.port))
 		left := q.deadline.Sub(h.clock.Now())
 		if left <= 0 {
@@ -121,7 +155,7 @@ func (h *Handler) dial(nd *nodeDial, q dialRequest) (*net.TCPConn, error) {
 		}
 		conn, err := h.dialer.DialContext(ctx, model.DialSpec{
 			Addr:      target,
-			Timeout:   min(q.timeout, left),
+			Timeout:   dialShare(q.timeout, left, len(order)-i),
 			Keepalive: q.keepalive,
 		})
 		if err == nil {
@@ -132,6 +166,16 @@ func (h *Handler) dial(nd *nodeDial, q dialRequest) (*net.TCPConn, error) {
 			// The relay runs on raw *net.TCPConn only (F-G1, F-G5).
 			_ = conn.Close()
 			err = fmt.Errorf("the dialer returned a %T, the relay needs a *net.TCPConn", conn)
+		}
+		if q.stop.Stopped() {
+			// Stop sets its flag before it runs the cancel, so a dial that the
+			// stop cancelled always finds the flag set here.
+			return nil, fmt.Errorf("dial node %s: stopped by shutdown at %s: %w", q.node, target, err)
+		}
+		if last != nil && addr == *last {
+			// Only the value this dial started with is cleared, so an address
+			// that another connection stored meanwhile stays.
+			nd.lastGood.CompareAndSwap(last, nil)
 		}
 		h.rec.Inc(model.CounterDialErrors, listener, dialErrorReason(err).String())
 		errs = append(errs, fmt.Errorf("dial %s: %w", target, err))

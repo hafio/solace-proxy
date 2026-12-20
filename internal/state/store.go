@@ -190,6 +190,7 @@ type nodeState struct {
 	readings         []model.Reading
 	addresses        model.Addresses
 	kept             bool // the readings are kept and in force (for the INFO lines)
+	wasResolved      bool // the site's resolved node, until its kept readings ended (R29)
 }
 
 // siteState is the state the store keeps per site (design 4.5, 4.10).
@@ -531,6 +532,34 @@ func (s *Store) applySite(site *siteState, tick time.Time) {
 	site.inconclusive, site.running = out.Inconclusive, out.Running
 	site.episode = out.Episode
 	s.publishSite(site, out.Result)
+	s.endKept(site, tick)
+}
+
+// endKept is R29 for one site, after its result is published (design 4.6):
+// the kept readings of a node end when it stops being the site's resolved
+// node, so they are not in force again when it is the resolved node again.
+// While the site is in an HA conflict its nodes keep their readings for R21
+// rule 1, whether or not they are the resolved node (R30 point 9; the test is
+// that of vpnInput), so the end waits for the first result outside the
+// conflict. A reading that is current is never ended, and the readings of a
+// node that was not the resolved node are left as they are. tick is the tick
+// of the round the result rests on.
+func (s *Store) endKept(site *siteState, tick time.Time) {
+	resolved, ok := site.published.ResolvedNode()
+	conflict := InHAConflict(site.published) && site.episode.Open
+	for _, n := range site.nodes {
+		switch {
+		case ok && n.spec.Name == resolved:
+			n.wasResolved = true
+		case n.wasResolved && !conflict:
+			n.wasResolved = false
+			n.readings = EndKept(n.readings, tick)
+			if n.kept {
+				n.kept = false
+				s.log.Info(MsgKeptEnd, "site", string(site.name), "node", string(n.spec.Name))
+			}
+		}
+	}
 }
 
 // logConflict is the ERROR of E43 at the opening of an episode and at each
@@ -1177,6 +1206,9 @@ func (s *Store) install(set Settings, commit time.Time) (changed map[model.NodeI
 			// until the first round after the reload has been published.
 			v = &vpnState{spec: spec, added: !commit.IsZero()}
 		}
+		// R27: a kept VPN takes its new spec here, the pinned_site included,
+		// so that a reload committed before the first round is not lost.
+		v.spec = spec
 		v.episode.Episode = ShortenDeadline(v.episode.Episode, s.hold())
 		if s.site(v.episode.HeldActive) == nil || (v.episode.HeldStandby != "" && s.site(v.episode.HeldStandby) == nil) {
 			v.episode.HeldActive, v.episode.HeldStandby = "", ""
@@ -1235,6 +1267,16 @@ func (s *Store) Reload(set Settings) error {
 	for _, v := range s.vpns {
 		oldPins[v.spec.Name] = v.spec.PinnedSite
 	}
+	// R27, R14: a changed hold applies to a hold of R14 that still runs. A
+	// hold is judged first with the hold in force until now, at the commit:
+	// one that has run out by the clock has ended, in force from the deadline
+	// itself (E35), also when the round that would end it is not applied yet.
+	// It is forgotten here, before the new value could revive it.
+	for _, n := range s.nodes {
+		if !n.holdStart.IsZero() && !HoldRuns(n.holdStart, old.Resolution.Hold, commit) {
+			n.holdStart = time.Time{}
+		}
+	}
 	_, siteChanged := s.install(set, commit)
 	s.forget(old)
 	if !s.applied {
@@ -1257,15 +1299,18 @@ func (s *Store) Reload(set Settings) error {
 		} else {
 			// A site whose nodes and their identity are unchanged keeps the
 			// result the last round left it (R27). A changed hold applies to
-			// its deadline: start plus the new value for the hold of R14, the
-			// episode's deadline for R30.
+			// its deadline: start plus the new value for a hold of R14 that
+			// still runs at the commit, the episode's deadline for R30. A
+			// hold of R14 that had run out at the commit has no start any
+			// more and keeps its old deadline, which is at or before the
+			// commit.
 			r = site.result
 			if r.Kind == model.SiteHeld {
 				if r.Cause == model.ReasonHAConflict {
 					r.Until = site.episode.Deadline
 				} else {
 					for _, n := range site.nodes {
-						if n.spec.Name == r.Node {
+						if n.spec.Name == r.Node && !n.holdStart.IsZero() {
 							r.Until = n.holdStart.Add(s.hold())
 						}
 					}
@@ -1288,14 +1333,11 @@ func (s *Store) Reload(set Settings) error {
 		site.result = r
 		site.previous = NextPrevious(site.previous, r)
 		s.publishSite(site, r)
+		s.endKept(site, tick)
 	}
 	for _, v := range s.vpns {
+		// install gave the VPN its new spec; oldPins holds the pins of before.
 		pin, existed := oldPins[v.spec.Name]
-		for _, spec := range s.set.VPNs {
-			if spec.Name == v.spec.Name {
-				v.spec = spec
-			}
-		}
 		recompute := !existed || pin != v.spec.PinnedSite
 		// R30 point 6: the inputs of a VPN are the resolved node of each
 		// site, as the sites' results after the commit give it, and its

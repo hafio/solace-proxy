@@ -1101,6 +1101,12 @@ func TestR23(t *testing.T) {
 		isDial(t, NodeOutcome(model.SelectorActive, heldA), a1, ts(24), model.ReasonSignalLost, true)
 		isDial(t, NodeOutcome(model.SelectorStandby, heldA), a2, ts(24), model.ReasonSignalLost, true)
 		isDial(t, SlotOutcome(model.SlotActiveActive, picture, heldA, siteB), a1, ts(24), model.ReasonSignalLost, true)
+		// The hold of the active site bounds the standby-site slots too: from
+		// its end the VPN has no active site (R21 rule 3, R24).
+		isDial(t, SlotOutcome(model.SlotStandbyActive, picture, heldA, siteB), b1, ts(24), model.ReasonSignalLost, true)
+		conflictA := siteA
+		conflictA.Result = model.HeldResult("a1", ts(21), model.ReasonHAConflict)
+		isDial(t, SlotOutcome(model.SlotStandbyActive, picture, conflictA, siteB), b1, ts(21), model.ReasonHAConflict, true)
 		// A kept reading at the active site bounds every slot (R29).
 		keptA := siteA
 		keptA.Value.Kept, keptA.Value.KeptUntil = true, ts(21)
@@ -1114,6 +1120,13 @@ func TestR23(t *testing.T) {
 		held := model.VPNResult{ActiveSite: "a", StandbySite: "b", ConflictHeld: true, Deadline: ts(18)}
 		isDial(t, SlotOutcome(model.SlotActiveStandby, held, siteA, siteB), a2, ts(18), model.ReasonDRConflict, true)
 		isDial(t, SlotOutcome(model.SlotActiveActive, held, heldA, siteB), a1, ts(18), model.ReasonDRConflict, true)
+		// During it the held site's own hold of R14 still bounds the
+		// standby-site slots (R30 point 4), but its HA conflict hold does not:
+		// the site counts Up through the nodes of its conflict past that
+		// deadline (R30 point 9, SC69).
+		later := model.VPNResult{ActiveSite: "a", StandbySite: "b", ConflictHeld: true, Deadline: ts(27)}
+		isDial(t, SlotOutcome(model.SlotStandbyActive, later, heldA, siteB), b1, ts(24), model.ReasonSignalLost, true)
+		isDial(t, SlotOutcome(model.SlotStandbyActive, later, conflictA, siteB), b1, ts(27), model.ReasonDRConflict, true)
 	})
 	t.Run("the default slot dials only a node that reads Up, R19", func(t *testing.T) {
 		// The held active site counts Up only through the other node of
@@ -1122,9 +1135,14 @@ func TestR23(t *testing.T) {
 			Value: model.VPNSiteValue{Site: "a", Value: model.ValueNotUp, Node: "a1"}}
 		held := model.VPNResult{ActiveSite: "a", StandbySite: "b", ConflictHeld: true, Deadline: ts(27)}
 		refuses(t, SlotOutcome(model.SlotActiveActive, held, conflictA, siteB), model.ReasonHAConflict)
-		// A kept result whose reading a reload has ended.
-		ended := SiteSide{Name: "a", Result: model.ResolvedResult("a1"), Value: model.VPNSiteValue{Site: "a", Value: model.ValueNone}}
-		refuses(t, SlotOutcome(model.SlotActiveActive, picture, ended, siteB), model.ReasonSignalLost)
+		// A kept result whose reading a reload has ended (E59): every slot
+		// rests on the active site's value, so none dials, also during a DR
+		// conflict hold whose held site is in no HA conflict (R30 point 4).
+		ended := SiteSide{Name: "a", Result: model.ResolvedResult("a1"), Standby: "a2", Value: model.VPNSiteValue{Site: "a", Value: model.ValueNone}}
+		for _, s := range model.AllSlots() {
+			refuses(t, SlotOutcome(s, picture, ended, siteB), model.ReasonSignalLost)
+			refuses(t, SlotOutcome(s, held, ended, siteB), model.ReasonSignalLost)
+		}
 		// The reading of another node than the one dialled.
 		other := siteA
 		other.Value.Node = "a2"
@@ -1258,6 +1276,83 @@ func TestR29KeptReadings(t *testing.T) {
 		if got := f.gauge(model.GaugeVPNSiteValueKept, "orders", "a"); got != 1 {
 			t.Errorf("vpn_site_value_kept = %v, want 1", got)
 		}
+	})
+	t.Run("a reload that lowers the end to the tick or before it refuses every slot", func(t *testing.T) {
+		// The VPN keeps the result of the last round, site a active, but the
+		// kept Up it rests on has ended: no slot dials until the next round
+		// gives R21 rule 3 (E59), the standby-site slots included.
+		const refused = "orders=refuse(signal-lost) orders.as=refuse(signal-lost) orders.sa=refuse(signal-lost) orders.ss=refuse(signal-lost)"
+		// The end was 0 + 9 + 15; the tick of the last round is 12.
+		for name, hold := range map[string]time.Duration{"to the tick": 3 * sec, "before the tick": 0} {
+			t.Run(name, func(t *testing.T) {
+				f := dr22(t)
+				f.run(step{at: 3, in: "a1=A/timeout", want: "@orders.val=Up~24/Standby orders=dial(a1,24) orders.as=dial(a2,24) orders.sa=dial(b1,24) orders.ss=dial(b2,24)"},
+					step{at: 6}, step{at: 9}, step{at: 12, want: "orders=dial(a1,24) orders.sa=dial(b1,24)"},
+					step{at: 13, reload: func(s *Settings) { s.Resolution.Hold = hold },
+						want: "A=Resolved(a1) @orders.val=none/Standby @orders=A/B " + refused, decide: refused},
+					step{at: 15, want: "A=Resolved(a1) @orders.val=none/Standby @orders=refuse(signal-lost) " + refused})
+			})
+		}
+	})
+	t.Run("kept readings end when the node stops being the resolved node", func(t *testing.T) {
+		// A kept reading that has not ended gets the tick as its end; a
+		// current one and one that has ended stay as they are.
+		rs := []model.Reading{reading("orders", model.ValueUp, false, ts(24)), reading("audit", model.ValueStandby, true, ts(24)),
+			reading("billing", model.ValueUp, false, ts(3))}
+		got := EndKept(rs, ts(6))
+		if len(got) != 3 || !got[0].KeptUntil.Equal(ts(6)) || !got[1].KeptUntil.Equal(ts(24)) || !got[2].KeptUntil.Equal(ts(3)) ||
+			!rs[0].KeptUntil.Equal(ts(24)) {
+			t.Errorf("EndKept: %+v, from %+v", got, rs)
+		}
+		// a1's VPN list fails from 3 on; its last current round is 0, so its
+		// readings would be kept until 24.
+		f := dr21(t)
+		f.run(
+			// A suspect is still the resolved node: its kept Up counts.
+			step{at: 3, in: "a1=N/timeout a2=A/Up,Standby", want: "a1=ACTIVE* A=Resolved(a1) @orders.val=Up~24/Standby orders=dial(a1,24)"},
+			// a2 is confirmed: the kept readings of a1 end here ...
+			step{at: 6, want: "A=Resolved(a2) @orders.val=Up/Standby orders=dial(a2)",
+				logs: []string{"INFO " + MsgKeptEnd + "|site=a|node=a1"}},
+			// ... and do not come back when a1 is the resolved node again:
+			// the value is none until its VPN list answers.
+			step{at: 9, in: "a1=A a2=N/Down,Down", want: "A=Resolved(a1) @orders.val=none/Standby @orders=refuse(signal-lost) orders=refuse(signal-lost)",
+				nologs: []string{"INFO " + MsgKeptStart, "INFO " + MsgKeptEnd}},
+			step{at: 12, want: "A=Resolved(a1) @orders.val=none/Standby orders=refuse(signal-lost)"},
+			step{at: 15, in: "a1=A/Up,Standby", want: "@orders.val=Up/Standby @orders=A/B orders=dial(a1)"},
+		)
+	})
+	t.Run("a node of an HA conflict keeps its readings, R30 point 9", func(t *testing.T) {
+		// a2 claims activity and reads orders Down, so site a counts Up only
+		// through a1, whose VPN list fails from 12 on (last current round 9,
+		// end 33).
+		conflict := func(t *testing.T) *fixture {
+			t.Helper()
+			f := dr21(t)
+			f.run(step{at: 3, in: "a2=A/Down,Standby"}, step{at: 6, want: "A=Held(a1,21,ha-conflict)"}, step{at: 9})
+			return f
+		}
+		f := conflict(t)
+		f.run(
+			step{at: 12, in: "a1=A/timeout b1=A/Up,Up", want: "@orders.val=Up~33/Up @orders=held(A/B,27) orders=held(a1,21,ha-conflict)"},
+			// From the deadline a1 is no longer the resolved node, but it is a
+			// node of the conflict: its kept Up keeps the DR conflict alive.
+			step{at: 21, want: "A=Unresolved(ha-conflict) @orders.val=none/Up @orders=held(A/B,27) orders=refuse(ha-conflict)",
+				nologs: []string{"INFO " + MsgKeptEnd}},
+			step{at: 27, want: "A=Unresolved(ha-conflict) @orders=refuse(dr-conflict)"},
+			// The kept Up of a1 ends at 9 + 24.
+			step{at: 33, want: "A=Unresolved(ha-conflict) @orders.val=none/Up @orders=B/- orders=dial(b1)"},
+		)
+		// The end waits for the first result outside the conflict: a1 reads N
+		// at 24, a2 is the resolved node and a1's kept readings end. They do
+		// not come back with a1 at 27.
+		g := conflict(t)
+		g.run(
+			step{at: 12, in: "a1=A/timeout", want: "@orders.val=Up~33/Standby @orders=A/B orders=held(a1,21,ha-conflict)"},
+			step{at: 21, want: "A=Unresolved(ha-conflict) @orders=refuse(ha-conflict)", nologs: []string{"INFO " + MsgKeptEnd}},
+			step{at: 24, in: "a1=N", want: "a1=ACTIVE* A=Resolved(a2) @orders.val=not-up/Standby @orders=refuse(vpn-not-up)",
+				logs: []string{"INFO " + MsgKeptEnd + "|site=a|node=a1"}},
+			step{at: 27, in: "a1=A a2=N", want: "A=Resolved(a1) @orders.val=none/Standby @orders=refuse(signal-lost) orders=refuse(signal-lost)"},
+		)
 	})
 }
 

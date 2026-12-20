@@ -144,12 +144,20 @@ func (d direction) peer() string {
 // function calls at shutdown (design 8 step 5). A stop does not close a
 // socket. It sets a read deadline in the past on both legs, so each copy
 // direction ends at a clean point, after it has written what it had read.
+// During the handshake the same stop ends the peek and the dial (E60): the
+// read deadlines of the peek go through SetReadDeadline, which never
+// replaces the deadline of a stop, and the dial registers the cancel of its
+// context with OnStop.
 type Stopper struct {
 	stopped atomic.Bool
-	// mu guards upstream and orders SetUpstream against Stop.
+	// mu guards upstream and onStop, and orders SetUpstream, SetReadDeadline
+	// and OnStop against Stop.
 	mu       sync.Mutex
 	client   *net.TCPConn
 	upstream *net.TCPConn
+	// onStop is what a stop runs besides setting the deadlines: the cancel
+	// of a dial in flight. It is nil outside the dial.
+	onStop func()
 }
 
 // NewStopper returns the stop handle of a connection that has only its
@@ -169,14 +177,51 @@ func (s *Stopper) SetUpstream(up *net.TCPConn) {
 	}
 }
 
+// SetReadDeadline sets a read deadline of the handshake on the client leg:
+// the deadline of the peek and the call that clears it (design 6.3). It
+// takes the lock of Stop, so the two cannot cross: once the connection is
+// stopped the call changes nothing and reports no error, and the deadline of
+// the stop stays in place whichever of the two came first (E60). The relay
+// does not use it: it clears the deadlines itself and reads the flag after
+// that.
+func (s *Stopper) SetReadDeadline(t time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped.Load() {
+		return nil
+	}
+	return s.client.SetReadDeadline(t)
+}
+
+// OnStop registers fn, which a stop runs once; nil clears it. When the
+// connection is stopped already, fn runs at once. fn runs under the lock of
+// the Stopper, so it must not block and must not call the Stopper. The
+// accept path registers the cancel of the dial's context for the time of the
+// dial, so a stop ends a dial in flight without a goroutine per connection
+// (E60).
+func (s *Stopper) OnStop(fn func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if fn != nil && s.stopped.Load() {
+		fn()
+		return
+	}
+	s.onStop = fn
+}
+
 // Stop stops the connection; a second call changes nothing. The flag is set
-// first and the deadlines after it: Relay relies on that order.
+// first and the deadlines after it: Relay relies on that order, and so does
+// the dial, which reads the flag to tell a dial the stop cancelled.
 func (s *Stopper) Stop() {
 	s.stopped.Store(true)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	stopReads(s.client)
 	stopReads(s.upstream)
+	if s.onStop != nil {
+		s.onStop()
+		s.onStop = nil
+	}
 }
 
 // Stopped reports whether Stop was called.
@@ -190,6 +235,20 @@ func stopReads(c *net.TCPConn) {
 		return
 	}
 	_ = c.SetReadDeadline(time.Unix(1, 0))
+}
+
+// stopGuard is the client connection as the peek gets it: the raw
+// connection, with every read deadline call sent through the Stopper, so
+// that a deadline of the handshake never replaces the one of a stop (E60).
+// Only the handshake uses it; the relay runs on the raw connection (F-G5).
+type stopGuard struct {
+	*net.TCPConn
+	stop *Stopper
+}
+
+// SetReadDeadline asks the Stopper instead of the connection.
+func (g stopGuard) SetReadDeadline(t time.Time) error {
+	return g.stop.SetReadDeadline(t)
 }
 
 // Relay runs the relay of one connection and returns when both sockets are

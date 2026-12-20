@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -170,6 +171,9 @@ func (l *Listener) Wait() {
 // rate-limited: under EMFILE or ENFILE Accept returns at once without
 // taking the pending connection, so a loop without a pause would spin
 // (F-G10). The listener deadline that drives the heartbeat is not an error.
+// A socket that reports net.ErrClosed although Close has not run was closed
+// outside the proxy: the loop ends as well, and says so at ERROR, since the
+// bind address takes no connection from then on (E60).
 func (l *Listener) run() {
 	defer close(l.loop)
 	var delay time.Duration
@@ -187,6 +191,13 @@ func (l *Listener) run() {
 			delay = 0
 			l.serve(conn)
 		case errors.Is(err, net.ErrClosed):
+			select {
+			case <-l.done:
+			default:
+				l.log.LogAttrs(context.Background(), slog.LevelError,
+					"listener stopped: its socket was closed outside the proxy",
+					slog.String("bind", l.bind))
+			}
 			return
 		case errors.Is(err, os.ErrDeadlineExceeded):
 			// The listener deadline: the loop is alive and nothing arrived.
@@ -214,7 +225,7 @@ func (l *Listener) accept() (net.Conn, error) {
 }
 
 // serve starts the connection path of one accepted connection on its own
-// goroutine (design 6.1).
+// goroutine (design 6.1). A panic of the path ends in recovered.
 func (l *Listener) serve(conn net.Conn) {
 	tc, ok := conn.(*net.TCPConn)
 	if !ok {
@@ -230,8 +241,29 @@ func (l *Listener) serve(conn net.Conn) {
 	l.conns.Add(1)
 	go func() {
 		defer l.conns.Done()
+		defer l.recovered()
 		l.handle(tc, l.bind)
 	}()
+}
+
+// recovered is the deferred step of a connection goroutine that ends a panic
+// of the connection path (E60). The path handles the bytes of an untrusted
+// client, among others in the TLS stack of the peek, and a panic that left
+// the goroutine would end the process and every established connection with
+// it. The handler has closed its sockets and given back its registry entry
+// and its slots in its own deferred steps; here the panic is logged, with a
+// fixed message, and the goroutine ends. The panic value can quote bytes of
+// the client, so it is cut like broker text.
+func (l *Listener) recovered() {
+	v := recover()
+	if v == nil {
+		return
+	}
+	l.log.LogAttrs(context.Background(), slog.LevelError,
+		"connection path panicked: the connection is closed, the proxy goes on",
+		slog.String("bind", l.bind),
+		slog.String("panic", model.BrokerText(fmt.Sprint(v))),
+		slog.String("stack", string(debug.Stack())))
 }
 
 // pause waits for the backoff. It reports false when Close ended the wait.

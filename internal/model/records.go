@@ -112,7 +112,9 @@ type Reading struct {
 	// current.
 	LastCurrent time.Time
 	// KeptUntil is the end of a kept reading: set in each current round to its
-	// tick + fall * interval + hold, lowered by a reload, never raised (R29).
+	// tick + fall * interval + hold, lowered by a reload, never raised (R29);
+	// it is set to the tick of the round in which the node stopped being its
+	// site's resolved node (R29).
 	KeptUntil time.Time
 }
 

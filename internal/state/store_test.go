@@ -250,6 +250,90 @@ func TestR27Reload(t *testing.T) {
 		}
 		f.run(step{at: 3, in: "a1=A a2=N"}, step{at: 6, want: "extra=dial(a1)"})
 	})
+	t.Run("a pinned_site changed before the first round", func(t *testing.T) {
+		// Both sites read orders Up, so only the pin tells a pinned VPN (R22)
+		// from a DR conflict with nothing held (R21 rule 1). With rise 1 the
+		// first round resolves both sites; a route that is not a dial resets
+		// with starting until warm-up ends with the round at 6.
+		for name, tc := range map[string]struct {
+			before, after model.SiteName
+			first, later  string
+		}{
+			"removed": {"a", "", "@orders=refuse(dr-conflict) @orders.ep=0-15:- orders=refuse(starting)", "@orders=refuse(dr-conflict) orders=refuse(dr-conflict)"},
+			"added":   {"", "a", "@orders=A/- @orders.open=false orders=dial(a1)", "@orders=A/- orders=dial(a1)"},
+			"moved":   {"a", "b", "@orders=B/- @orders.open=false orders=dial(b1)", "@orders=B/- orders=dial(b1)"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				set := dr11Settings()
+				set.Probes.Rise = 1
+				set.VPNs[0].PinnedSite = tc.before
+				f := newFixture(t, set)
+				f.run(step{at: -1, reload: func(s *Settings) { s.VPNs[0].PinnedSite = tc.after }, want: "warm=true orders=refuse(starting)"},
+					step{at: 0, in: "a1=A/Up,Standby b1=A/Up,Up", want: "A=Resolved(a1) B=Resolved(b1) @orders.val=Up/Up " + tc.first},
+					step{at: 3}, step{at: 6, want: "warm=false " + tc.later})
+				if v, _ := f.store.Snapshot().VPN("orders"); v.PinnedSite != tc.after {
+					t.Errorf("pinned site %q in the snapshot, want %q", v.PinnedSite, tc.after)
+				}
+			})
+		}
+	})
+	t.Run("a changed hold applies to a hold of R14 that still runs, never to one that has run out", func(t *testing.T) {
+		// a1 goes silent: UNKNOWN at 9, held until 24 with hold 15 s.
+		silent := func(t *testing.T) *fixture {
+			t.Helper()
+			f := haSteady(t)
+			f.run(step{at: 3, in: "a1=connect"}, step{at: 6}, step{at: 9, want: "A=Held(a1,24)"},
+				step{at: 12}, step{at: 15}, step{at: 18}, step{at: 21, want: "A=Held(a1,24) main=held(a1,24)"})
+			return f
+		}
+		// The site keeps the result of the last round, or it is computed again
+		// because its other node changed: the hold is judged alike.
+		for name, also := range map[string]func(*Settings){
+			"the site is kept": func(*Settings) {},
+			"the site changed": func(s *Settings) { s.Nodes[1].Host = "other.example" },
+		} {
+			hold := func(d time.Duration) func(*Settings) {
+				return func(s *Settings) {
+					s.Resolution.Hold = d
+					also(s)
+				}
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Run("run out by the clock, then raised", func(t *testing.T) {
+					f := silent(t)
+					f.run(
+						// The round at 24 is not applied yet; a new connection is
+						// refused from the deadline itself (R14, R24).
+						step{at: 24.5, clock: true, decide: "main=refuse(signal-lost)"},
+						// Judged with the old hold at the commit the hold has
+						// ended (E35), and the longer one does not revive it.
+						step{at: 24.5, reload: hold(60 * sec), want: "A=Unresolved(signal-lost) A.prev=a1 main=refuse(signal-lost)",
+							decide: "main=refuse(signal-lost)"},
+						step{at: 24, lag: 1, want: "A=Unresolved(signal-lost) main=refuse(signal-lost)"},
+						step{at: 27, want: "A=Unresolved(signal-lost) main=refuse(signal-lost)"},
+					)
+				})
+				t.Run("still running, raised", func(t *testing.T) {
+					f := silent(t)
+					f.run(
+						// Start (9) plus the new value.
+						step{at: 23.5, reload: hold(60 * sec), want: "A=Held(a1,69) main=held(a1,69)", decide: "main=held(a1,69)"},
+						step{at: 24, want: "A=Held(a1,69) main=held(a1,69)"},
+					)
+				})
+				t.Run("still running, lowered to end before the commit", func(t *testing.T) {
+					f := silent(t)
+					f.run(
+						// Start (9) plus 6 s is 15, before the commit at 22.
+						step{at: 22, reload: hold(6 * sec), want: "A=Unresolved(signal-lost) A.prev=a1 main=refuse(signal-lost)"},
+						// Raised again, it stays ended.
+						step{at: 23, reload: hold(60 * sec), want: "A=Unresolved(signal-lost) main=refuse(signal-lost)"},
+						step{at: 24, want: "A=Unresolved(signal-lost) main=refuse(signal-lost)"},
+					)
+				})
+			})
+		}
+	})
 	t.Run("refused settings leave the running ones in force", func(t *testing.T) {
 		f := haSteady(t)
 		before := f.store.Snapshot()

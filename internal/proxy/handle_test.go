@@ -162,6 +162,47 @@ func TestR24PeekOutlastsAHoldDeadline(t *testing.T) {
 	}
 }
 
+func TestR24SnapshotIsReadAfterThePeek(t *testing.T) {
+	t.Run("a Dial replaced by a Refuse resets", func(t *testing.T) {
+		g := newPathRig(t, nil)
+		h := hello(t, hostSNI)
+		c := g.connect(bindSNI)
+		write(t, c, string(h[:10]))
+		g.awaitPeeks("tls", 1)
+		// The outcome changes while the client is mid-hello: the connection
+		// gets the one in force when its hello is complete (R24, 4.9).
+		g.publish(time.Time{}, model.RefuseOutcome(model.ReasonHAConflict))
+		write(t, c, string(h[10:]))
+		g.reset(c)
+		g.rejected("tls", 1, map[model.RejectReason]float64{model.RejectHAConflict: 1})
+		if n := len(g.dialer.dials()); n != 0 {
+			t.Fatalf("%d dials for a route that refuses since the peek began, want none", n)
+		}
+		if got := g.relayedCount("tls"); got != 0 {
+			t.Fatalf("connections_total{relayed} = %v, want 0", got)
+		}
+	})
+	t.Run("a Refuse replaced by a Dial relays", func(t *testing.T) {
+		g := newPathRig(t, nil)
+		g.publish(time.Time{}, model.RefuseOutcome(model.ReasonHAConflict))
+		h := hello(t, hostSNI)
+		c := g.connect(bindSNI)
+		write(t, c, string(h[:10]))
+		g.awaitPeeks("tls", 1)
+		g.publish(time.Time{}, model.DialOutcome(node("a"), time.Time{}, ""))
+		write(t, c, string(h[10:]))
+		up := g.upstream()
+		if got := read(t, up, len(h)); got != string(h) {
+			t.Fatal("the upstream did not get the peeked hello unchanged")
+		}
+		g.relays(c, up)
+		g.rejected("tls", 0, nil)
+		if got := g.relayedCount("tls"); got != 1 {
+			t.Fatalf("connections_total{relayed} = %v, want 1", got)
+		}
+	})
+}
+
 func TestR24ExpiredHoldResets(t *testing.T) {
 	g := newPathRig(t, nil)
 	until := g.clock.Now().Add(3 * time.Second)
@@ -554,12 +595,11 @@ func TestShutdownStopDuringTheHandshake(t *testing.T) {
 		}
 	})
 	t.Run("during the peek", func(t *testing.T) {
-		// A short peek_timeout: a stop that lands in the instant between the
-		// slot and the peek's own deadline is set over by the peek (E56), and
-		// the peek then ends on its timeout, with the same result.
-		g := newPathRig(t, func(c *pathConfig, port int) {
-			c.listeners = []model.ListenerSpec{sniListener("tls", bindSNI, port, 200*time.Millisecond)}
-		})
+		// peek_timeout is 30 s, far beyond the wait of this test. The stop
+		// can land before or after the peek sets its own deadline: the peek
+		// sets it through the Stopper, which keeps the stop's deadline in
+		// both orders, so the peek ends at once (E60).
+		g := newPathRig(t, nil)
 		c := g.connect(bindSNI)
 		g.awaitPeeks("tls", 1)
 		// The stop ends the peek through the read deadline; the connection
@@ -575,13 +615,70 @@ func TestShutdownStopDuringTheHandshake(t *testing.T) {
 			t.Fatalf("%d peek slots taken after the stop, want 0", got)
 		}
 	})
-	t.Run("during the dial", func(t *testing.T) {
+	t.Run("while the client is mid-hello", func(t *testing.T) {
+		g := newPathRig(t, nil)
+		c := g.connect(bindSNI)
+		write(t, c, string(hello(t, hostSNI)[:10]))
+		g.awaitPeeks("tls", 1)
+		g.reg.CloseAll(0)
+		// Well before peek_timeout (30 s). When the stop cut the peek before
+		// it read the start of the hello, the proxy closes with those bytes
+		// unread and the client sees a reset instead of the FIN (F-L28), so
+		// only the end of the connection is checked.
+		_ = testkit.ExpectClosed(t, c, testkit.Wait)
+		g.wait()
+		g.rejected("tls", 0, nil)
+		for _, result := range []string{"timeout", "not-tls", "matched"} {
+			if got := g.rec.Counter(model.CounterSNIPeek, "tls", result); got != 0 {
+				t.Fatalf("sni_peek_total{%s} = %v for a stopped peek, want 0", result, got)
+			}
+		}
+		if got := g.h.peekSlots("tls").Load(); got != 0 {
+			t.Fatalf("%d peek slots taken after the stop, want 0", got)
+		}
+		if got := g.reg.OpenTotal(); got != 0 {
+			t.Fatalf("%d connections open after the stop, want 0", got)
+		}
+	})
+	t.Run("during a dial that never completes", func(t *testing.T) {
 		g := newPathRig(t, nil)
 		g.dialer.set(func(d *scriptDialer) {
-			d.fail = func(model.DialSpec) error {
-				g.reg.CloseAll(0)
-				return nil
+			d.hole = func(model.DialSpec) bool { return true }
+		})
+		c := g.connect(bindPlain)
+		g.awaitDial()
+		// Nothing releases the blackholed dial and its timeouts are far away
+		// (dial_timeout 5 s on a dialer that ignores it, handshake_timeout
+		// 1 min): only the stop's cancel ends it (E60).
+		g.reg.CloseAll(0)
+		g.finClosed(c)
+		g.wait()
+		// A stopped connection, not a failed dial (E58).
+		g.rejected("smf", 0, nil)
+		for _, reason := range model.AllDialErrorReasons() {
+			if got := g.dialErrors("smf", reason); got != 0 {
+				t.Fatalf("dial_errors_total{%s} = %v for a dial the stop cancelled, want 0", reason, got)
 			}
+		}
+		if got := g.relayedCount("smf"); got != 0 {
+			t.Fatalf("connections_total{relayed} = %v, want 0", got)
+		}
+		if got := g.reg.OpenTotal(); got != 0 {
+			t.Fatalf("%d connections open after the stop, want 0", got)
+		}
+		if got := g.dialSlots("a"); got != 0 {
+			t.Fatalf("%d dial slots taken after the stop, want 0", got)
+		}
+		if got := g.log.String(); !strings.Contains(got, "closed by shutdown during the handshake") {
+			t.Fatalf("the stop is not logged: %q", got)
+		}
+	})
+	t.Run("between the dial and the relay", func(t *testing.T) {
+		g := newPathRig(t, nil)
+		// The stop lands when the dial has connected: the cancel of the dial
+		// has nothing left to end, and the new leg is stopped with the other.
+		g.dialer.set(func(d *scriptDialer) {
+			d.dialled = func() { g.reg.CloseAll(0) }
 		})
 		c := g.connect(bindPlain)
 		g.finClosed(g.upstream())

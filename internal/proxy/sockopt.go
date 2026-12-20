@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"time"
@@ -29,9 +30,14 @@ func KeepAliveConfig(leg model.KeepaliveLeg) net.KeepAliveConfig {
 // interval * count of the leg for `auto`; 0 sets no user timeout. Where the
 // operating system has no TCP_USER_TIMEOUT only the keepalive is set: the
 // product runs on Linux and the other systems only run the tests (design 12).
+//
+// Both options are tried and both errors are reported, joined: a keepalive
+// that cannot be set must not leave the leg without its user timeout
+// unnoticed (E60).
 func SetLegOptions(c *net.TCPConn, leg model.KeepaliveLeg, userTimeout time.Duration) error {
+	var keepalive error
 	if err := c.SetKeepAliveConfig(KeepAliveConfig(leg)); err != nil {
-		return fmt.Errorf("set keepalive %v / %v / %d: %w", leg.Idle, leg.Interval, leg.Count, err)
+		keepalive = fmt.Errorf("set keepalive %v / %v / %d: %w", leg.Idle, leg.Interval, leg.Count, err)
 	}
-	return legUserTimeout(c, userTimeout)
+	return errors.Join(keepalive, legUserTimeout(c, userTimeout))
 }

@@ -764,6 +764,115 @@ func TestStopBeforeSetUpstreamReachesTheUpstreamLeg(t *testing.T) {
 	}
 }
 
+func TestStopperKeepsItsDeadlineOverTheDeadlinesOfTheHandshake(t *testing.T) {
+	g := newRig(t)
+	stop := NewStopper(g.pc)
+	guard := stopGuard{TCPConn: g.pc, stop: stop}
+	blocked := func(when string) {
+		t.Helper()
+		if _, err := g.pc.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("read %s = %v, want the deadline error", when, err)
+		}
+	}
+
+	// Before a stop the guard sets the deadline of the connection: a past
+	// one fails the read, a later one replaces it.
+	if err := guard.SetReadDeadline(time.Unix(1, 0)); err != nil {
+		t.Fatalf("set a past read deadline: %v", err)
+	}
+	blocked("under a past deadline")
+	if err := guard.SetReadDeadline(time.Now().Add(testkit.Wait)); err != nil {
+		t.Fatalf("set a later read deadline: %v", err)
+	}
+	write(t, g.client, "a")
+	if n, err := g.pc.Read(make([]byte, 1)); n != 1 || err != nil {
+		t.Fatalf("read under the later deadline = %d, %v; want the byte", n, err)
+	}
+
+	// The deadline is set first and the stop comes after it: the stop wins.
+	stop.Stop()
+	write(t, g.client, "b")
+	blocked("after the stop")
+	// The stop came first and the deadline calls of the peek come after it,
+	// the one that sets and the one that clears: both leave the stop in place
+	// and report no error.
+	if err := guard.SetReadDeadline(time.Now().Add(testkit.Wait)); err != nil {
+		t.Fatalf("set a read deadline after the stop: %v", err)
+	}
+	blocked("after a deadline was set over the stop")
+	if err := guard.SetReadDeadline(time.Time{}); err != nil {
+		t.Fatalf("clear the read deadline after the stop: %v", err)
+	}
+	blocked("after the deadline was cleared over the stop")
+
+	// A connection that is closed reports its error through the guard.
+	closed := NewStopper(g.pu)
+	if err := g.pu.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if err := closed.SetReadDeadline(time.Now().Add(testkit.Wait)); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("SetReadDeadline on a closed connection = %v, want net.ErrClosed", err)
+	}
+}
+
+func TestStopBeforeThePeekSetsItsDeadlineEndsThePeek(t *testing.T) {
+	g := newRig(t)
+	stop := NewStopper(g.pc)
+	// The client is mid-hello and the stop comes before the peek has set its
+	// read deadline: the order that the accept path cannot force.
+	write(t, g.client, string(hello(t, hostSNI)[:10]))
+	stop.Stop()
+	out := make(chan PeekResult, 1)
+	go func() {
+		out <- Peek(stopGuard{TCPConn: g.pc, stop: stop}, time.Now().Add(time.Minute))
+	}()
+	select {
+	case res := <-out:
+		if res.Kind != HelloTimeout {
+			t.Errorf("peek of a stopped connection = kind %d, want the timeout class", res.Kind)
+		}
+	case <-time.After(testkit.Wait):
+		t.Fatalf("the peek of a stopped connection did not end within %v; its own deadline is a minute away", testkit.Wait)
+	}
+	// Neither the deadline of the peek nor its clearing call replaced the
+	// one of the stop.
+	if _, err := g.pc.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("read after the peek = %v, want the stop's deadline error", err)
+	}
+}
+
+func TestStopperRunsTheRegisteredFunctionOnce(t *testing.T) {
+	g := newRig(t)
+	ran := 0
+	count := func() { ran++ }
+
+	// A function that was cleared again does not run.
+	cleared := NewStopper(g.pc)
+	cleared.OnStop(count)
+	cleared.OnStop(nil)
+	cleared.Stop()
+	if ran != 0 {
+		t.Fatalf("a cleared function ran %d times, want 0", ran)
+	}
+
+	stop := NewStopper(g.pc)
+	stop.OnStop(count)
+	stop.Stop()
+	stop.Stop()
+	if ran != 1 {
+		t.Fatalf("the registered function ran %d times after two stops, want 1", ran)
+	}
+	// Registered after the stop, a function runs at once and is not kept.
+	stop.OnStop(count)
+	if ran != 2 {
+		t.Fatalf("a function registered after the stop ran %d times in all, want 2", ran)
+	}
+	stop.Stop()
+	if ran != 2 {
+		t.Fatalf("a third stop ran the function again: %d times in all, want 2", ran)
+	}
+}
+
 func TestRelayBothDirectionsEndingAtTheSameTime(t *testing.T) {
 	relayer := newTestRelayer(t, testkit.NewFakeClock(time.Time{}), nil)
 	for i := 0; i < 200; i++ {

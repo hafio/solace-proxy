@@ -560,7 +560,10 @@ completeness; the proxy asks none of them (H31, H32, section 1).
   were current + `fall * interval + hold` (24 s), stored in that round
   with the values in force then, which a reload can lower to the new
   formula but never raise (R27, `design.md` E38); then, or when the node
-  stops being the resolved node, the site's value is `none`. With a silent
+  stops being the resolved node, the site's value is `none`; its kept
+  readings then end for good and are not in force again if it becomes the
+  resolved node again; while the site is in an HA conflict the end waits
+  for the first result outside the conflict. With a silent
   node they end with the hold (TM3; a reload that raises `hold` lengthens
   that hold, R27, but not the readings, SC70) when P1's last `A` and the
   last good VPN list fell in the same round; with a slow VPN list that
@@ -656,7 +659,7 @@ completeness; the proxy asks none of them (H31, H32, section 1).
   | 5 | the chosen site's result is `Unresolved(r)` | reset: `r` |
   | 6 | the slot needs the standby node and there is none (R15) | reset: `standby-unavailable` |
   | 7 | `Resolved(n)` | dial `n`; with a kept reading, until it ends (R29), and during a VPN conflict hold until its deadline (R30), whichever is first (R24) |
-  | 8 | `Held(n, until)` | dial `n` until `until` (R14 or R30), the end of its kept reading or the deadline of a VPN conflict hold, whichever is first (R24) |
+  | 8 | `Held(n, until)` | dial `n` until `until` (R14 or R30), the end of its kept reading or the deadline of a VPN conflict hold, whichever is first (R24); a `standby/*` slot also carries the `until` of a `Held` active site (see below) |
 
   Row 1 applies to every route and is judged per route: during warm-up
   every route whose outcome is not a dial resets with `starting`,
@@ -664,7 +667,11 @@ completeness; the proxy asks none of them (H31, H32, section 1).
   ...); a route that already resolves to a dial is served. After warm-up
   the real reason is used (agent default, O5). Rows 2 and 3 apply to every
   slot bound to a VPN, the standby slots included: the active site must
-  be known to know which site is the standby. In `dr` mode row 5 is
+  be known to know which site is the standby. A `standby/*` slot also
+  carries the `until` of a `Held` active site, and a kept result whose
+  active site's value is not `Up` refuses every slot with `signal-lost`
+  until the next round; exception: a conflict-held result whose held
+  active site is in an HA conflict (R30 point 9). In `dr` mode row 5 is
   reached by a VPN-bound slot only during a DR conflict hold whose held
   site is `Unresolved(ha-conflict)` (R21 rule 1, R30 point 9): the route
   resets with `ha-conflict`; otherwise a site whose value is `Up` or
@@ -689,7 +696,8 @@ completeness; the proxy asks none of them (H31, H32, section 1).
   (rows 5 to 8) and has no standby node (row 6).
 - R24 Deadlines. Every new connection compares with the clock the
   deadlines its route rests on: the hold of a silent target (R14), the
-  conflict hold (R30) and the end of a kept reading (R29). A route past
+  conflict hold (R30) and the end of a kept reading (R29); a slot of a VPN
+  rests on the VPN's active site whatever site it dials. A route past
   one of them resets even before the next round is published, with the
   cause of the deadline that passed: `signal-lost` for R14 and R29,
   `ha-conflict` or `dr-conflict` for R30; on a tie the conflict reason
@@ -711,7 +719,9 @@ completeness; the proxy asks none of them (H31, H32, section 1).
   `signal-lost` at once and is never held -- with `ha-conflict` instead
   while its site is in a run of conflict rounds and it and the other node
   both claim activity (R30 points 5 and 6). A changed `hold` applies to a
-  running hold of R14 (start plus the new value) and can shorten an open
+  hold of R14 that still runs at the commit, judged with the `hold` in force
+  until then (start plus the new value; one that has run out by the clock
+  has ended and is not revived), and can shorten an open
   conflict episode's deadline, never lengthen it; a changed `fall`,
   `interval` or `hold` can lower a node's claim end and the end of a kept
   reading (R29), never raise them; episode state is kept across a reload,
@@ -727,7 +737,8 @@ completeness; the proxy asks none of them (H31, H32, section 1).
   routes reset with `starting` until the first round after the reload has
   been published, then follow the rules (`signal-lost` if it still has no
   reading). A route added over an existing VPN follows R23 at once. A
-  reload never re-enters warm-up (R26). A changed `interval`, `rise`,
+  reload never re-enters warm-up (R26). A reload committed before the first
+  round takes effect in full, `pinned_site` included. A changed `interval`, `rise`,
   `fall` or `semp.timeout` is applied as `design.md` 7 states (E38).
 - R28 Backstops. If no round result arrives within `(fall + 1) * interval`
   (12 s), a watchdog feeds rounds in which every node is `U`; every
@@ -1040,7 +1051,7 @@ SC3 Config reload.
 | --- | --- |
 | nothing about a node | unchanged; every route is re-evaluated and published at the commit |
 | the target's site, name, host, probe host, scheme or port | reset: `signal-lost` at once (never held), dialled again 3 to 6 s later (TM1); `ha-conflict` instead while its site is in a run of conflict rounds and both nodes claim (R27) |
-| `hold` | a running hold of R14 ends at start + the new value; a conflict hold ends at the earlier of its deadline and its opening tick + the new value, never later; a claim end and the end of a kept reading are lowered, never raised, also by a changed `fall` or `interval` (R29, SC70) |
+| `hold` | a hold of R14 that still runs at the commit, judged with the `hold` in force until then, ends at start + the new value (one that has run out by the clock has ended and is not revived); a conflict hold ends at the earlier of its deadline and its opening tick + the new value, never later; a claim end and the end of a kept reading are lowered, never raised, also by a changed `fall` or `interval` (R29, SC70) |
 | anything, during an open conflict episode | the episode is kept and the re-evaluation is not a round; a site whose nodes and their identity are unchanged, or a VPN whose sites' resolved nodes and their identity, HA-conflict nodes and `pinned_site` are unchanged, keeps its result (a held result whose deadline the reload moved to or before the commit is published as `Unresolved`, or for a VPN refused), a running conflict hold with its deadline included; one whose inputs changed and that meets a conflict (a node's identity changed while its site is in a run of conflict rounds and both nodes claim; `pinned_site` removed while both sites read the VPN `Up`): refused at once, nothing held, open episode or not (SC70) |
 | a credential file, or any reload | re-read; every SEMP backoff ends; next round asks again |
 | a timeout | applies to the next request |
@@ -1758,7 +1769,7 @@ site; the node's own VPN reading is not checked (R23).
 SC57 `standby/active` (to the resolved node of the standby site): needs a
 VPN result with an active site (R23 rows 2 and 3), B's value `Standby`
 (current or kept; row 4) and B's site result. P1 decides the node; its
-own reading is not checked beyond the site's `Standby`. With SEMP lost at
+own reading is not checked beyond the site's `Standby`; it also rests on the active site's hold and kept reading (R23, R24). With SEMP lost at
 B, B's `Standby` is kept until 21 to 24 s, then the route resets with
 `standby-unavailable`; the active site stays served (R21 rule 2), and
 every standby-site slot gives `standby-unavailable`. `standby/standby`
@@ -2056,8 +2067,9 @@ SC12; the operator promotes `orders` at B at 10; a1 and a2 both read
 - Without counting site A as `Up` through the nodes of its conflict, A's
   value would be `none` from 21 and B would be served while A's nodes
   still serve `orders`: the DR conflict would be lost (R21 rule 1).
-- `standby/active` follows the held picture: b1 until 27, then
-  `dr-conflict`. `active/standby` needs A's standby node: none during the
+- `standby/active` dials b1 until 21 with the cause `ha-conflict` from 6 to
+  12 (the hold of the active site, R24); from 12 it follows the held
+  picture: b1 until 27, then `dr-conflict`. `active/standby` needs A's standby node: none during the
   HA conflict, so `standby-unavailable` until 21, `ha-conflict` until 27,
   then `dr-conflict` (R23 rows 2, 5 and 6).
 - A node of A that reads `N` ends the HA conflict, and a site that stops

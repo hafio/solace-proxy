@@ -201,7 +201,26 @@ func (h *Handler) node(id model.NodeID) *nodeDial {
 // Every refusal resets the client (R25: accept and reset at once); an
 // established connection is never closed by a routing change, since nothing
 // after the dial reads a snapshot again (R25).
+//
+// A shutdown stop reaches the connection in every step (E56, E60): the peek
+// sets its read deadline through the Stopper, which keeps the deadline of a
+// stop, and the stop cancels a dial in flight. Such a connection is closed
+// with a FIN, without a reject reason (E58).
+//
+// Both sockets are closed on every way out, a panic included: the accept
+// loop recovers a panic of this path, logs it and goes on (E60).
 func (h *Handler) Handle(client *net.TCPConn, bind string) {
+	// Every return below has closed its sockets already, so this step does
+	// something only when the path panicked: the path handles the bytes of
+	// an untrusted client, and a panic must end this connection and no other
+	// (E60). The close is abortive then, as for an error (design 6.4).
+	var up *net.TCPConn
+	defer func() {
+		resetConn(client)
+		if up != nil {
+			resetConn(up)
+		}
+	}()
 	tables := h.tables.Load()
 	table, ok := tables.ForBind(bind)
 	if !ok {
@@ -251,8 +270,8 @@ func (h *Handler) Handle(client *net.TCPConn, bind string) {
 	}
 	defer entry.Release()
 	// A connection admitted after the close of the rest has begun is stopped
-	// at once (design 8 step 5): Admit has run the stop already, and the
-	// peek would set its own deadline over it (E56).
+	// at once (design 8 step 5): Admit has run the stop already, so no step
+	// of the handshake is started (E56).
 	if stop.Stopped() {
 		h.closeStopped(listener, client, nil)
 		return
@@ -279,16 +298,19 @@ func (h *Handler) Handle(client *net.TCPConn, bind string) {
 		if deadline.Before(peekDeadline) {
 			peekDeadline, byHandshake = deadline, true
 		}
+		// The peek gets the connection behind its stop guard: the read
+		// deadline it sets and clears never replaces the one of a stop (E60).
 		var slot bool
-		peek, slot = h.peekWithSlot(client, spec.Name, set.Limits.MaxPeeks, peekDeadline)
+		peek, slot = h.peekWithSlot(stopGuard{TCPConn: client, stop: stop}, spec.Name, set.Limits.MaxPeeks,
+			peekDeadline)
 		if !slot {
 			x.reason = model.RejectPeekSlots
 			h.rejects.reject(client, x)
 			return
 		}
 	}
-	// A stop during the peek only set a read deadline, which the peek set
-	// over or ran into; the flag says what happened (E56).
+	// A stop during the peek ended it through the read deadline, like a
+	// timeout; the flag says what happened (E56, E60).
 	if stop.Stopped() {
 		h.closeStopped(listener, client, nil)
 		return
@@ -345,9 +367,12 @@ func (h *Handler) Handle(client *net.TCPConn, bind string) {
 	x.node, x.hasNode = out.Node, true
 
 	// The dial: a slot of the node, the addresses of the snapshot, the port
-	// of the listener or the node's override (6.4).
+	// of the listener or the node's override (6.4). up is the variable of the
+	// deferred close above.
 	addrs, _ := snap.NodeAddresses(out.Node)
-	up, slot, err := h.dialWithSlot(set.Limits.MaxDialsPerNode, dialRequest{
+	var slot bool
+	var err error
+	up, slot, err = h.dialWithSlot(set.Limits.MaxDialsPerNode, dialRequest{
 		listener:  spec.Name,
 		node:      out.Node,
 		addrs:     addrs.Host,
@@ -355,6 +380,7 @@ func (h *Handler) Handle(client *net.TCPConn, bind string) {
 		deadline:  deadline,
 		timeout:   set.Limits.DialTimeout,
 		keepalive: ka.Upstream,
+		stop:      stop,
 	})
 	if !slot {
 		x.reason = model.RejectDialSlots
@@ -362,6 +388,13 @@ func (h *Handler) Handle(client *net.TCPConn, bind string) {
 		return
 	}
 	if err != nil {
+		if stop.Stopped() {
+			// The stop cancelled the dial, or came while it failed: the
+			// connection ends as a stopped one and not as a failed dial
+			// (E58, E60).
+			h.closeStopped(listener, client, nil)
+			return
+		}
 		x.reason, x.cause = model.RejectDialFailed, err
 		if !h.clock.Now().Before(deadline) {
 			// The dial ran into the handshake deadline, not only into
@@ -429,8 +462,9 @@ func (h *Handler) relayerFor(halfClose time.Duration) *Relayer {
 
 // peekWithSlot takes a peek slot of the listener, peeks and gives the slot
 // back (design 6.3: one peek slot of the listener held). It reports false,
-// without reading, when every slot is taken.
-func (h *Handler) peekWithSlot(client *net.TCPConn, listener model.ListenerName, limit int,
+// without reading, when every slot is taken. client is the connection behind
+// its stop guard (E60).
+func (h *Handler) peekWithSlot(client net.Conn, listener model.ListenerName, limit int,
 	deadline time.Time) (PeekResult, bool) {
 	slots := h.peekSlots(listener)
 	if !reserve(slots, int64(limit)) {
