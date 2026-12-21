@@ -1242,6 +1242,23 @@ out lighter or heavier (H20); the change is stated in that work order.
   the runs and lowers, never raises, the end of kept readings (E38; the
   state rows are WO-11's).
 - Docs: `docs/operations.md` -- reload.
+- Carried from the reviews of WO-06 and WO-12 (2026-12-22), each with a
+  test:
+  - a pure reorder of listeners gives an empty `Delta` from `config.Diff`,
+    so every route table is rebuilt and published whole on each reload, not
+    only those of changed binds;
+  - `Diff` identity is the bind as written in canonical form: a wildcard
+    bind respelled (`0.0.0.0:P` to `[::]:P`) is a removal plus an addition
+    of one socket and cannot be bound while the old socket is open; the
+    reload is rejected with a message that says so and names the restart,
+    not with the bare OS error;
+  - a reload that lowers `probes.interval` must not make `/healthz` stale:
+    an accept loop reads the interval in force (not the one it was started
+    with) and is woken by the reload, and the watchdog is woken by the
+    reload as well;
+  - `connections_open` of a listener that a reload removed is forgotten
+    once its count reaches 0 (counters and the histogram keep their series
+    until a restart, as `docs/operations.md` says).
 - Gate: standard.
 
 ### WO-15 Integration suite
@@ -1262,6 +1279,12 @@ out lighter or heavier (H20); the change is stated in that work order.
   backend certificate, the backend sees the client's SNI); a stalled round
   runner (watchdog, hold, refusal); reload under traffic; shutdown spread;
   caps.
+- Carried from the review of WO-12 (2026-12-22): the secret test of
+  `internal/admin` can only catch an echo of the request, because no
+  `model` type can hold a secret. The end-to-end property belongs here: a
+  planted SEMP password, user name and credential file path appear in no
+  `/status` or `/metrics` response and in no log line of a whole run
+  against the fake brokers, the auth failure and the reload included.
 - Gate: standard.
 - Then: the human runs `/code-review high` in a T1 session (phase F).
 
@@ -1305,6 +1328,12 @@ out lighter or heavier (H20); the change is stated in that work order.
   provide holds end to end (the rule test is WO-06's).
 - Docs: `docs/configuration.md`, `docs/operations.md` -- use cases and the
   broker behaviour table.
+- Carried from the review of WO-06 (2026-12-22): a listener's own `target`
+  next to `sni` is validated and then dropped (the routes get the default
+  selector). While the gate refuses every non-default target nothing wrong
+  happens; when this work order lifts the gate it either refuses a
+  listener `target` beside `sni` ("write target on each route and on
+  sni.default") or defines that the routes inherit it, with a test.
 - Gate: standard.
 
 ---
