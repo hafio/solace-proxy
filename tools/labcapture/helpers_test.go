@@ -171,7 +171,11 @@ func exchanges(t *testing.T, dir, node, kind string) []exchange {
 func readManifest(t *testing.T, dir string) manifest {
 	t.Helper()
 	var m manifest
-	readJSON(t, filepath.Join(dir, "manifest.json"), &m)
+	found := files(t, dir, "*_manifest.json")
+	if len(found) != 1 {
+		t.Fatalf("%d manifests in %s, want 1", len(found), dir)
+	}
+	readJSON(t, found[0], &m)
 	return m
 }
 

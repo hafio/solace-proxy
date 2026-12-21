@@ -56,6 +56,9 @@ func tcpRecords(t *testing.T, dir, node string) []tcpRecord {
 
 func TestTCPProbeOutcomes(t *testing.T) {
 	h := newHarness(t, 1)
+	// The banner and the close must arrive inside this wait; 100 ms is too
+	// short for a loaded runner under the race detector.
+	h.env.firstByteWait = 2 * time.Second
 	silent, banner, closer := testkit.Listen(t), testkit.Listen(t), testkit.Listen(t)
 	serveConns(t, silent, func(net.Conn) {})
 	serveConns(t, banner, func(c net.Conn) { _, _ = io.WriteString(c, "hello") })
@@ -168,11 +171,51 @@ func TestTCPProbeRepeatsAndNeedsPorts(t *testing.T) {
 	_, p := splitAddr(t, l.Addr().String())
 	h.cfg.VPNs = []vpnConf{{Name: "default", Ports: []portConf{{Service: "smf", Port: p}}}}
 	h.writeConfig()
+	h.env.firstByteWait = 2 * time.Millisecond // a run must fit in the 20 ms between ticks
 	if code := h.run("tcp-probe", "-config", h.cfgPath, "-label", "again", "-out", h.out, "-every", "20ms", "-for", "40ms"); code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, h.stderr.String())
 	}
-	if got := len(files(t, h.labDir("again"), "*_tcp.json")); got != 6 {
+	// Runs 1 to 3 on each of 2 nodes; a loaded runner may drop a last run.
+	if got := len(files(t, h.labDir("again"), "*_tcp.json")); got < 4 || got > 6 {
 		t.Errorf("%d tcp files, want 3 runs of 2 nodes", got)
+	}
+}
+
+func TestTCPProbeSlowNodeDelaysOnlyItself(t *testing.T) {
+	h := newHarness(t, 2)
+	h.cfg.Nodes[1].Host = "192.0.2.2" // the injected dialer holds the dials to this node
+	h.cfg.VPNs = []vpnConf{{Name: "default", Ports: []portConf{{Service: "smf", Port: 55555}}}}
+	h.writeConfig()
+	h.env.dialTCP = func(ctx context.Context, address string) (net.Conn, error) {
+		if strings.HasPrefix(address, "192.0.2.2:") {
+			select {
+			case <-time.After(time.Second):
+			case <-ctx.Done():
+			}
+			return nil, errors.New("held for the test")
+		}
+		return nil, errors.New("down for the test")
+	}
+	start := time.Now()
+	if code := h.run("tcp-probe", "-config", h.cfgPath, "-label", "slow", "-out", h.out, "-every", "50ms", "-for", "500ms"); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, h.stderr.String())
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("the probe took %v, want about -for plus one dial", took)
+	}
+	dir := h.labDir("slow")
+	if got := len(files(t, dir, "*_a1_tcp.json")); got < 8 {
+		t.Errorf("a1 made %d runs, want at least 8 of 11", got)
+	}
+	if got := len(files(t, dir, "*_a2_tcp.json")); got != 1 {
+		t.Errorf("a2 made %d runs, want the one that was held", got)
+	}
+	m := readManifest(t, dir)
+	if got := m.NodeRuns["a2"]; len(got) != 1 || got[0] != 1 {
+		t.Errorf("node_runs of a2 = %v, want [1]", got)
+	}
+	if fast := m.NodeRuns["a1"]; len(fast) < 8 || m.Runs != fast[len(fast)-1] {
+		t.Errorf("node_runs of a1 = %v, runs = %d", fast, m.Runs)
 	}
 }
 

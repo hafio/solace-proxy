@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hafio/solace-proxy/internal/proxy"
 	"github.com/hafio/solace-proxy/internal/testkit"
 )
 
@@ -71,7 +72,9 @@ func TestSNIListenReset(t *testing.T) {
 	addr, stop := startSNI(t, h, "-reset")
 	c := testkit.Dial(t, addr, testkit.Wait)
 	waitFor(t, h.stdout, "reset")
-	_ = testkit.ExpectClosed(t, c, testkit.Wait)
+	if err := testkit.ExpectClosed(t, c, testkit.Wait); !proxy.IsReset(err) {
+		t.Errorf("the connection ended with %v, want a reset", err)
+	}
 	if code := stop(); code != 0 {
 		t.Errorf("exit %d", code)
 	}
@@ -239,4 +242,63 @@ func TestServeClosesConnectionAcceptedAtShutdown(t *testing.T) {
 		t.Fatal("the mode did not return")
 	}
 	expectPipeClosed(t, client)
+}
+
+func TestSNIListenDumpNeverOverwrites(t *testing.T) {
+	h := newHarness(t, 1)
+	dump := filepath.Join(h.dir, "fixtures")
+	if err := os.MkdirAll(dump, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	planted := filepath.Join(dump, "jcsmp-1.clienthello")
+	if err := os.WriteFile(planted, []byte("a fixture of an earlier run"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	addr, stop := startSNI(t, h, "-dump", dump, "-label", "jcsmp")
+	hello(t, addr, "vpn1.lab.test", "h2")
+	waitFor(t, h.stdout, "dumped")
+	if got, err := os.ReadFile(planted); err != nil || string(got) != "a fixture of an earlier run" {
+		t.Errorf("the earlier fixture was changed: %q, %v", got, err)
+	}
+	data, err := os.ReadFile(filepath.Join(dump, "jcsmp-2.clienthello"))
+	if err != nil || len(data) < 5 || data[0] != 0x16 {
+		t.Errorf("jcsmp-2.clienthello: %d bytes, %v", len(data), err)
+	}
+	_ = stop()
+}
+
+// secondAcceptFails hands out one connection, then fails its Accept.
+type secondAcceptFails struct {
+	conn  net.Conn
+	calls int
+}
+
+func (l *secondAcceptFails) Accept() (net.Conn, error) {
+	if l.calls++; l.calls == 1 {
+		return l.conn, nil
+	}
+	return nil, errors.New("too many open files for the test")
+}
+
+func (*secondAcceptFails) Close() error { return nil }
+
+func (*secondAcceptFails) Addr() net.Addr { return tcpAddr("127.0.0.1:55443") }
+
+func TestServeFailedAcceptEndsTheHandlers(t *testing.T) {
+	client, server := net.Pipe()
+	defer func() { _ = client.Close() }()
+	done := make(chan error, 1)
+	go func() {
+		// The handler waits for something that never comes, as a relay waits
+		// for a broker that keeps its side open; only its context ends it.
+		done <- serve(t.Context(), &secondAcceptFails{conn: server}, func(ctx context.Context, _ net.Conn) { <-ctx.Done() })
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "accept failed") {
+			t.Errorf("error = %v, want the accept failure", err)
+		}
+	case <-time.After(testkit.Wait):
+		t.Fatal("serve waited for a handler after a failed Accept")
+	}
 }

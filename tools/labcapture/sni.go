@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -87,13 +88,17 @@ func runSNIListen(ctx context.Context, e env, args []string) error {
 	}
 	s := &sniServer{e: e, reset: reset, dump: dump, label: label}
 	e.out.printf("sni-listen: listening on %s\n", ln.Addr())
-	return serve(ctx, ln, s.handle)
+	return serve(ctx, ln, func(_ context.Context, c net.Conn) { s.handle(c) })
 }
 
 // serve accepts connections until ctx ends, runs handle for each in its own
 // goroutine and, at the end, closes the listener and every open connection
-// and waits for the handlers.
-func serve(ctx context.Context, ln net.Listener, handle func(net.Conn)) error {
+// and waits for the handlers. The handlers get a context of serve's own,
+// cancelled before the wait, so that a failed Accept also ends the work
+// that waits on a broker (an upstream leg held open).
+func serve(ctx context.Context, ln net.Listener, handle func(context.Context, net.Conn)) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	var (
 		mu     sync.Mutex
 		open   = map[net.Conn]struct{}{}
@@ -118,6 +123,7 @@ func serve(ctx context.Context, ln net.Listener, handle func(net.Conn)) error {
 			done := closed
 			mu.Unlock()
 			shutdown()
+			cancel()
 			wg.Wait()
 			if done {
 				return nil
@@ -135,7 +141,7 @@ func serve(ctx context.Context, ln net.Listener, handle func(net.Conn)) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			handle(c)
+			handle(ctx, c)
 			mu.Lock()
 			delete(open, c)
 			mu.Unlock()
@@ -202,12 +208,29 @@ func (s *sniServer) report(peer net.Addr, rc *recConn, name string, alpn []strin
 			"point the client at a %s name through its hosts file\n", peer, dumpSuffix, dumpSuffix)
 		return
 	}
-	path := filepath.Join(s.dump, fmt.Sprintf("%s-%d.clienthello", s.label, s.seq.Add(1)))
-	if err := os.WriteFile(path, firstRecord(rc.buf.Bytes()), 0o600); err != nil {
+	path, err := s.dumpFile(firstRecord(rc.buf.Bytes()))
+	if err != nil {
 		s.e.out.printf("sni-listen: %s dump failed: %v; check the free space and the permissions of the dump directory\n", peer, err)
 		return
 	}
 	s.e.out.printf("sni-listen: %s dumped %s\n", peer, path)
+}
+
+// dumpFile writes data to the next free <label>-<n>.clienthello: a fixture of
+// an earlier run, or of an earlier client setting, is never overwritten.
+func (s *sniServer) dumpFile(data []byte) (string, error) {
+	for {
+		path := filepath.Join(s.dump, fmt.Sprintf("%s-%d.clienthello", s.label, s.seq.Add(1)))
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		_, err = f.Write(data)
+		return path, errors.Join(err, f.Close())
+	}
 }
 
 // firstRecord cuts b to the first TLS record: its 5-byte header says how

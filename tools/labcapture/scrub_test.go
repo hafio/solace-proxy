@@ -8,8 +8,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fullMap holds one entry of every class; each real text is a made-up one.
@@ -125,6 +127,13 @@ func TestScrubMappingRefusals(t *testing.T) {
 		{"address replacement not an address", func(m *scrubMap) { m.Addresses["10.1.1.1"] = "not-an-ip" }, "not an IP address"},
 		{"empty replacement", func(m *scrubMap) { m.QueueNames["q"] = "" }, "empty or longer"},
 		{"long replacement", func(m *scrubMap) { m.QueueNames["q"] = strings.Repeat("a", maxPlaceText+1) }, "empty or longer"},
+		{"address replacement with a zone", func(m *scrubMap) { m.Addresses["10.1.1.1"] = "fe80::1%/../x" }, "not an IP address"},
+		{"address replacement not canonical", func(m *scrubMap) { m.Addresses["10.1.1.1"] = "2001:DB8:0::1" }, "not an IP address"},
+		{"replacement holds a real text", func(m *scrubMap) { m.QueueNames["prod"] = "nonprod" }, "holds a real text"},
+		{"replacement with ampersand", func(m *scrubMap) { m.TopicNames["t"] = "a&b" }, "ampersand"},
+		{"replacement with angle bracket", func(m *scrubMap) { m.TopicNames["t"] = "a<b" }, "angle bracket"},
+		{"replacement with closing angle bracket", func(m *scrubMap) { m.TopicNames["t"] = "a>b" }, "angle bracket"},
+		{"replacement with apostrophe", func(m *scrubMap) { m.TopicNames["t"] = "a'b" }, "apostrophe"},
 		{"replacement with slash", func(m *scrubMap) { m.TopicNames["t"] = "a/b" }, "slash"},
 		{"replacement with quote", func(m *scrubMap) { m.TopicNames["t"] = `a"b` }, "quote"},
 		{"replacement with backslash", func(m *scrubMap) { m.TopicNames["t"] = `a\b` }, "backslash"},
@@ -202,6 +211,15 @@ func TestScrubNameLeakIsNotWritten(t *testing.T) {
 	}
 }
 
+// scrubWith runs scrub on an env the test has changed.
+func scrubWith(t *testing.T, e env, mapFile, in, out string) (int, string, string) {
+	t.Helper()
+	stdout, stderr := &bytes.Buffer{}, &bytes.Buffer{}
+	e.out, e.errw = &output{w: stdout}, stderr
+	code := run(t.Context(), []string{"scrub", "-map", mapFile, "-in", in, "-out", out}, e)
+	return code, stdout.String(), stderr.String()
+}
+
 func TestScrubSkipsLinksAndReportsWriteFailures(t *testing.T) {
 	dir := t.TempDir()
 	in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out")
@@ -217,17 +235,18 @@ func TestScrubSkipsLinksAndReportsWriteFailures(t *testing.T) {
 	if err := os.Symlink(filepath.Join(in, "a.json"), filepath.Join(in, "link.json")); err != nil {
 		t.Skipf("symbolic links are not available here: %v", err)
 	}
-	// Directories where the output files go make both writes fail.
-	for _, name := range []string{"a.json", "jcsmp-1.clienthello"} {
-		if err := os.MkdirAll(filepath.Join(out, name), 0o700); err != nil {
-			t.Fatal(err)
+	e, _, _ := newTestEnv()
+	e.scrubWrite = func(name string, data []byte, perm os.FileMode) error {
+		if strings.HasSuffix(name, "a.json") || strings.HasSuffix(name, ".clienthello") {
+			return errors.New("disk full for the test")
 		}
+		return os.WriteFile(name, data, perm)
 	}
-	code, stdout, stderr := runScrubMode(t, writeMap(t, dir, fullMap()), in, out)
+	code, stdout, stderr := scrubWith(t, e, writeMap(t, dir, fullMap()), in, out)
 	if code != 1 || !strings.Contains(stderr, "3 file(s) were skipped") {
 		t.Errorf("exit %d, stderr %q", code, stderr)
 	}
-	if !strings.Contains(stdout, "link.json: not a regular file") {
+	if !strings.Contains(stdout, "link.json: not a regular file") || !strings.Contains(stdout, "disk full for the test") {
 		t.Errorf("stdout = %q", stdout)
 	}
 }
@@ -238,15 +257,84 @@ func TestScrubDirectoryCreateFailure(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(in, "sub"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(out, 0o700); err != nil {
-		t.Fatal(err)
+	e, _, _ := newTestEnv()
+	e.scrubMkdir = func(path string, perm os.FileMode) error {
+		if filepath.Base(path) == "sub" {
+			return errors.New("no space for the test")
+		}
+		return os.MkdirAll(path, perm)
 	}
-	if err := os.WriteFile(filepath.Join(out, "sub"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	code, _, stderr := runScrubMode(t, writeMap(t, dir, fullMap()), in, out)
+	code, _, stderr := scrubWith(t, e, writeMap(t, dir, fullMap()), in, out)
 	if code != 1 || !strings.Contains(stderr, "create the directory for") {
 		t.Errorf("exit %d, stderr %q", code, stderr)
+	}
+}
+
+func TestScrubOutputDirectorySeams(t *testing.T) {
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out")
+	if err := os.MkdirAll(in, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m := writeMap(t, dir, fullMap())
+	e, _, _ := newTestEnv()
+	e.scrubMkdir = func(string, os.FileMode) error { return errors.New("read-only for the test") }
+	if code, _, stderr := scrubWith(t, e, m, in, out); code != 1 || !strings.Contains(stderr, "create the output directory") {
+		t.Errorf("mkdir fails: exit %d, stderr %q", code, stderr)
+	}
+	e.scrubMkdir = func(string, os.FileMode) error { return nil } // says yes, makes nothing
+	if code, _, stderr := scrubWith(t, e, m, in, out); code != 1 || !strings.Contains(stderr, "cannot be inspected") {
+		t.Errorf("no directory made: exit %d, stderr %q", code, stderr)
+	}
+}
+
+func TestScrubRefusesANonEmptyOut(t *testing.T) {
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out")
+	for _, d := range []string{in, out} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(in, "a.json"), []byte("real-vpn"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stale := writeTestFile(t, out, "real-router_run.txt", "left by an earlier run")
+	code, stdout, stderr := runScrubMode(t, writeMap(t, dir, fullMap()), in, out)
+	if code != 2 || !strings.Contains(stderr, out) || !strings.Contains(stderr, "is not empty") {
+		t.Errorf("exit %d, stderr %q", code, stderr)
+	}
+	entries, err := os.ReadDir(out)
+	if err != nil || len(entries) != 1 || filepath.Join(out, entries[0].Name()) != stale || stdout != "" {
+		t.Errorf("entries %v, err %v, stdout %q: nothing may be written or reported", entries, err, stdout)
+	}
+	// An empty directory is fine, and so is one that does not exist.
+	if err := os.Remove(stale); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := runScrubMode(t, writeMap(t, dir, fullMap()), in, out); code != 0 {
+		t.Errorf("empty -out: exit %d, stderr %q", code, stderr)
+	}
+}
+
+func TestScrubRefusesAnOutThatIsADirectoryOfIn(t *testing.T) {
+	dir := t.TempDir()
+	in, link := filepath.Join(dir, "in"), filepath.Join(dir, "scrubbed")
+	if err := os.MkdirAll(filepath.Join(in, "scrubbed"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(in, "scrubbed"), link); err != nil {
+		t.Skipf("symbolic links are not available here: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(in, "a.json"), []byte("real-vpn"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := runScrubMode(t, writeMap(t, dir, fullMap()), in, link)
+	if code != 2 || !strings.Contains(stderr, "overlap") {
+		t.Errorf("exit %d, stderr %q", code, stderr)
+	}
+	if got := files(t, filepath.Join(in, "scrubbed"), "*"); len(got) != 0 {
+		t.Errorf("files were written into -in: %v", got)
 	}
 }
 
@@ -284,6 +372,11 @@ func TestScrubFlagAndSetupErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	badMap := writeTestFile(t, dir, "badmap.json", `{"hosts": {"": "a.lab.test"}}`)
+	nonEmpty := filepath.Join(dir, "stale")
+	if err := os.MkdirAll(nonEmpty, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, nonEmpty, "real-router_run.txt", "left by an earlier run")
 	tests := []struct {
 		name string
 		args []string
@@ -306,7 +399,8 @@ func TestScrubFlagAndSetupErrors(t *testing.T) {
 		{"map with bad entry", []string{"-map", badMap, "-in", in, "-out", dir + "/o"}, 1, "mapping class hosts"},
 		{"in missing", []string{"-map", good, "-in", dir + "/nope", "-out", dir + "/o"}, 1, "cannot be read"},
 		{"in is a file", []string{"-map", good, "-in", file, "-out", dir + "/o"}, 1, "is not a directory"},
-		{"out cannot be made", []string{"-map", good, "-in", in, "-out", file + "/o"}, 1, "create the output directory"},
+		{"out cannot be checked", []string{"-map", good, "-in", in, "-out", file + "/o"}, 1, "cannot be checked"},
+		{"out is not empty", []string{"-map", dir + "/none.json", "-in", in, "-out", nonEmpty}, 2, "is not empty"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -406,5 +500,128 @@ func TestPlainReplacementAcceptsPlaceholders(t *testing.T) {
 	}
 	if err := addressReplacement("2001:db8::10"); err != nil {
 		t.Errorf("IPv6 refused: %v", err)
+	}
+}
+
+func TestScrubDirectoryNameLeakIsNotCreated(t *testing.T) {
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out")
+	if err := os.MkdirAll(filepath.Join(in, "foox"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(in, "foox", "a.txt"), []byte("plain"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := scrubMap{RouterNames: map[string]string{"foo": "bar", "barx": "zzz"}}
+	code, stdout, stderr := runScrubMode(t, writeMap(t, dir, m), in, out)
+	if code != 1 || !strings.Contains(stderr, "1 file(s) were skipped") || !strings.Contains(stdout, "skipped the directory barx") {
+		t.Errorf("exit %d, stderr %q, stdout %q", code, stderr, stdout)
+	}
+	if _, err := os.Stat(filepath.Join(out, "barx")); err == nil {
+		t.Error("a directory whose name leaks was made")
+	}
+}
+
+func TestScrubVerbatimFileWithARealTextIsNotCopied(t *testing.T) {
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out")
+	if err := os.MkdirAll(in, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hello := append([]byte{0x16, 3, 1, 0, 30}, "real-host.corp.example"...)
+	if err := os.WriteFile(filepath.Join(in, "jcsmp-1.clienthello"), hello, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, _ := runScrubMode(t, writeMap(t, dir, fullMap()), in, out)
+	if code != 1 || !strings.Contains(stdout, "copied as it is and holds a real text of class hosts") {
+		t.Errorf("exit %d, stdout %q", code, stdout)
+	}
+	if _, err := os.Stat(filepath.Join(out, "jcsmp-1.clienthello")); err == nil {
+		t.Error("the file was copied")
+	}
+}
+
+func TestStoredForms(t *testing.T) {
+	got := storedForms(`a<b>"c'd\e`)
+	want := []string{
+		`a<b>"c'd\e`,
+		`a&lt;b&gt;&quot;c&apos;d\e`,
+		`a&lt;b&gt;&#34;c&#39;d\e`,
+		`a\u003cb\u003e\"c'd\\e`,
+		`a\u0026lt;b\u0026gt;\u0026quot;c\u0026apos;d\\e`,
+		`a\u0026lt;b\u0026gt;\u0026#34;c\u0026#39;d\\e`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("forms = %q\nwant    %q", got, want)
+	}
+}
+
+func TestScrubHostsIgnoreCaseOthersDoNot(t *testing.T) {
+	sc, err := newScrubber(scrubMap{
+		Hosts:       map[string]string{"broker1.corp.example": "broker-a.lab.test"},
+		RouterNames: map[string]string{"Node": "n1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := sc.apply("BROKER1.Corp.Example, broker1.corp.example, node, Node")
+	if want := "broker-a.lab.test, broker-a.lab.test, node, n1"; got != want {
+		t.Errorf("apply = %q, want %q", got, want)
+	}
+	if class, leaked := sc.leak("a Broker1.CORP.example b"); !leaked || class != "hosts" {
+		t.Errorf("leak = %q, %v: a host in another case must be found", class, leaked)
+	}
+	if _, leaked := sc.leak("node"); leaked {
+		t.Error("a router name in another case was reported")
+	}
+}
+
+// storedExchange writes an exchange the way a capture stores it and returns
+// the directory.
+func storedExchange(t *testing.T, dir string, body string) string {
+	t.Helper()
+	e, _, _ := newTestEnv()
+	s, err := newSession(e, "capture", runFlags{out: dir, label: "in"}, labConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.write(time.Now(), fileEntry{Run: 1, Node: "a1", Kind: "p1"}, exchange{Node: "a1", Kind: "p1", Body: body})
+	return s.dir
+}
+
+func TestScrubReplacesTheFormsAStoredFileHolds(t *testing.T) {
+	tests := []struct {
+		name  string
+		m     scrubMap
+		body  string
+		stale []string // forms that must not be left
+		want  string
+	}{
+		{"xml-escaped ampersand", scrubMap{VPNNames: map[string]string{"R&D": "vpn-1"}},
+			"<name>R&amp;D</name>", []string{`R\u0026amp;D`, "R&amp;D"}, "vpn-1"},
+		{"angle brackets and quotes", scrubMap{CertSubjects: map[string]string{`CN="x" <y>`: "CN=lab"}},
+			"<subject>CN=&quot;x&quot; &lt;y&gt;</subject>", []string{"&quot;x&quot;", `\u0026quot;x`}, "CN=lab"},
+		{"host in another case", scrubMap{Hosts: map[string]string{"broker1.corp.example": "broker-a.lab.test"}},
+			"<host>BROKER1.corp.example</host>", []string{"BROKER1"}, "broker-a.lab.test"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			in := storedExchange(t, dir, tc.body)
+			out := filepath.Join(dir, "out")
+			code, stdout, stderr := runScrubMode(t, writeMap(t, dir, tc.m), in, out)
+			if code != 0 {
+				t.Fatalf("exit %d, stderr %q, stdout %q", code, stderr, stdout)
+			}
+			text := allOutput(t, out)
+			for _, stale := range tc.stale {
+				if strings.Contains(text, stale) {
+					t.Errorf("the scrubbed file still holds %q: %s", stale, text)
+				}
+			}
+			if !strings.Contains(text, tc.want) {
+				t.Errorf("the scrubbed file lacks %q: %s", tc.want, text)
+			}
+		})
 	}
 }

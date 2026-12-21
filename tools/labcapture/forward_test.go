@@ -7,11 +7,13 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/hafio/solace-proxy/internal/model"
 	"github.com/hafio/solace-proxy/internal/testkit"
@@ -314,6 +316,115 @@ func TestForwardTransparentPeerNotIPAndPort(t *testing.T) {
 		t.Errorf("a dial was made: %+v", got)
 	}
 	if !strings.Contains(out.String(), "source-not-routable") || !strings.Contains(out.String(), "is not an IP address and port") {
+		t.Errorf("output = %q", out.String())
+	}
+	expectPipeClosed(t, client)
+}
+
+// oneConnListener hands out one connection and then blocks until it is
+// closed.
+type oneConnListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newOneConnListener(c net.Conn) *oneConnListener {
+	l := &oneConnListener{conns: make(chan net.Conn, 1), closed: make(chan struct{})}
+	l.conns <- c
+	return l
+}
+
+func (l *oneConnListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *oneConnListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (*oneConnListener) Addr() net.Addr { return tcpAddr("127.0.0.1:55443") }
+
+func TestForwardFlagsReachTheHook(t *testing.T) {
+	for _, skip := range []bool{false, true} {
+		name := "transparent"
+		if skip {
+			name = "skip-option"
+		}
+		t.Run(name, func(t *testing.T) {
+			rec := &recordSetter{}
+			stdout := &syncBuf{}
+			e := defaultEnv(stdout, io.Discard)
+			e.transparent = func() (transparentOptions, optionSetter, error) { return testOpts, rec.set, nil }
+			clientEnd, near := net.Pipe()
+			defer func() { _ = clientEnd.Close() }()
+			e.listen = listenerFor(newOneConnListener(addrConn{Conn: near, remote: tcpAddr("192.0.2.7:40000")}))
+			ends := make(chan net.Conn, 1)
+			d := &fakeDialer{conn: func(spec model.DialSpec) (net.Conn, error) {
+				// What the real dialer does: run the hook on the socket before the connect.
+				if err := spec.Control("tcp4", spec.Addr.String(), fakeRaw{fd: 7}); err != nil {
+					return nil, err
+				}
+				up, far := net.Pipe()
+				ends <- far
+				return up, nil
+			}}
+			e.dialer = d
+			args := []string{"forward", "-bind", "127.0.0.1:55443", "-to", "192.0.2.50:55443", "-transparent"}
+			if skip {
+				args = append(args, "-skip-option")
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan int, 1)
+			go func() { done <- run(ctx, args, e) }()
+			waitFor(t, stdout, "upstream-local=")
+			cancel()
+			select {
+			case code := <-done:
+				if code != 0 {
+					t.Errorf("exit %d", code)
+				}
+			case <-time.After(testkit.Wait):
+				t.Fatal("forward did not stop")
+			}
+			if specs := d.dials(); len(specs) != 1 || specs[0].LocalIP.String() != "192.0.2.7" {
+				t.Errorf("specs = %+v, want one dial from 192.0.2.7", specs)
+			}
+			wantCalls := []optCall{{7, 100, 102, 1}, {7, 100, 104, 1}}
+			if skip {
+				wantCalls = nil
+			}
+			if !reflect.DeepEqual(rec.calls, wantCalls) {
+				t.Errorf("options set = %+v, want %+v", rec.calls, wantCalls)
+			}
+		})
+	}
+}
+
+// countingResolver counts the lookups it is asked for and fails them.
+type countingResolver struct{ calls int }
+
+func (r *countingResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	r.calls++
+	return nil, errors.New("lookup fails for the test")
+}
+
+func TestForwardTransparentChecksTheClientBeforeLookingUp(t *testing.T) {
+	f, d, out, _ := newForwarder(t, true)
+	res := &countingResolver{}
+	f.e.resolver = res
+	client, near := net.Pipe()
+	f.handle(t.Context(), addrConn{Conn: near, remote: tcpAddr("127.0.0.1:40000")})
+	if res.calls != 0 || len(d.dials()) != 0 {
+		t.Errorf("lookups %d, dials %d: a loopback client must be closed before either", res.calls, len(d.dials()))
+	}
+	if !strings.Contains(out.String(), "source-not-routable") || strings.Contains(out.String(), "no upstream address") {
 		t.Errorf("output = %q", out.String())
 	}
 	expectPipeClosed(t, client)

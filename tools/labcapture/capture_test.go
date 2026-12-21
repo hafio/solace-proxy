@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/base64"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -295,7 +296,8 @@ func TestCaptureMasksCredentials(t *testing.T) {
 	h.cfg.Semp.PasswordFile = pass
 	rs := newRecordingServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
 		// A broker or a proxy that echoes the request header back.
-		w.Header().Set("Server", r.Header.Get("Authorization")+" planted-secret-example")
+		// A long header: the cut to 256 bytes must not leave the head of the token.
+		w.Header().Set("Server", strings.Repeat("x", 230)+" "+r.Header.Get("Authorization"))
 		_, _ = io.WriteString(w, `<rpc-reply>`+r.Header.Get("Authorization")+` planted-secret-example</rpc-reply>`)
 	})
 	h.pointAt(rs.Server)
@@ -304,7 +306,7 @@ func TestCaptureMasksCredentials(t *testing.T) {
 	}
 	all := allOutput(t, h.labDir("masked")) + h.stdout.String() + h.stderr.String()
 	token := base64.StdEncoding.EncodeToString([]byte("planted-user-example:planted-secret-example"))
-	for _, secretText := range []string{"planted-secret-example", token} {
+	for _, secretText := range []string{"planted-secret-example", token, token[:12]} {
 		if strings.Contains(all, secretText) {
 			t.Errorf("the output holds %q", secretText)
 		}
@@ -388,12 +390,60 @@ func TestCaptureRepeats(t *testing.T) {
 	if code := h.capture("repeat", "-every", "20ms", "-for", "40ms"); code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, h.stderr.String())
 	}
-	if c := h.nodes[0].Counts(); c.Redundancy != 3 || c.MessageVPN != 3 {
-		t.Errorf("counts = %+v, want 3 runs of two requests", c)
-	}
+	// Runs 1 to 3 start at 0, 20 and 40 ms; a loaded runner may drop the last.
 	m := readManifest(t, h.labDir("repeat"))
-	if m.Runs != 3 || m.Every != "20ms" || m.For != "40ms" || len(m.Files) != 6 {
+	made := m.NodeRuns["a1"]
+	if len(made) < 2 || made[0] != 1 || m.Runs != made[len(made)-1] || m.Runs > 3 || m.Every != "20ms" || m.For != "40ms" || len(m.Files) != 2*len(made) {
 		t.Errorf("manifest = %+v", m)
+	}
+	if c := h.nodes[0].Counts(); c.Redundancy != len(made) || c.MessageVPN != len(made) {
+		t.Errorf("counts = %+v, want %d runs of two requests", c, len(made))
+	}
+}
+
+// slowNode makes a second node of the harness: an HTTP server whose handler
+// holds every request until the test ends.
+func (h *harness) slowNode() {
+	h.t.Helper()
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	h.t.Cleanup(srv.Close)
+	h.t.Cleanup(func() { close(release) })
+	host, port := splitAddr(h.t, strings.TrimPrefix(srv.URL, "http://"))
+	h.cfg.Nodes = append(h.cfg.Nodes, nodeConf{Name: "a2", Host: host, SempPort: port, SempScheme: "http"})
+	h.writeConfig()
+}
+
+func TestCaptureSlowNodeDelaysOnlyItself(t *testing.T) {
+	h := newHarness(t, 1)
+	h.slowNode()
+	h.env.requestWait = time.Second
+	start := time.Now()
+	if code := h.capture("slow", "-every", "50ms", "-for", "500ms"); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, h.stderr.String())
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("the capture took %v, want about -for plus one request wait", took)
+	}
+	dir := h.labDir("slow")
+	if got := len(exchanges(t, dir, "a1", "p1")); got < 8 {
+		t.Errorf("a1 made %d runs, want at least 8 of 11 (the slow node must not hold it)", got)
+	}
+	slow := exchanges(t, dir, "a2", "p1")
+	if len(slow) != 1 || slow[0].Error == "" {
+		t.Errorf("a2 p1 = %+v, want one exchange with an error", slow)
+	}
+	m := readManifest(t, dir)
+	if got := m.NodeRuns["a2"]; len(got) != 1 || got[0] != 1 {
+		t.Errorf("node_runs of a2 = %v, want [1]: the dropped ticks are the gap", got)
+	}
+	if fast := m.NodeRuns["a1"]; len(fast) < 8 || m.Runs != fast[len(fast)-1] {
+		t.Errorf("node_runs of a1 = %v, runs = %d", fast, m.Runs)
 	}
 }
 
@@ -497,10 +547,12 @@ func TestCaptureWriteErrors(t *testing.T) {
 	})
 	t.Run("manifest", func(t *testing.T) {
 		h := newHarness(t, 1)
-		if err := os.MkdirAll(filepath.Join(h.labDir("blocked"), "manifest.json"), 0o700); err != nil {
+		h.env.clock = testkit.NewFakeClock(time.Time{})
+		name := "20260101T000000.000Z_capture_manifest.json"
+		if err := os.MkdirAll(filepath.Join(h.labDir("blocked"), name), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if code := h.capture("blocked"); code != 1 || !strings.Contains(h.stderr.String(), "write manifest.json") {
+		if code := h.capture("blocked"); code != 1 || !strings.Contains(h.stderr.String(), "write "+name) {
 			t.Errorf("exit %d, stderr %q", code, h.stderr.String())
 		}
 	})
@@ -555,5 +607,113 @@ func TestDoPostRefusesAnUnbuildableURL(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "cannot build the request") || strings.Contains(err.Error(), "some-secret-example") {
 		t.Errorf("error = %v", err)
+	}
+}
+
+func TestOneManifestPerRunOfAMode(t *testing.T) {
+	h := newHarness(t, 1)
+	h.nodes[0].Update(func(s *fakebroker.Script) {
+		s.VPNs = []fakebroker.VPN{fakebroker.NewVPN("v1", model.LocalStatusUp), fakebroker.NewVPN("v2", model.LocalStatusUp)}
+		s.Paging = fakebroker.Paging{PageSize: 1, BadCookie: fakebroker.CookieWrongRoot}
+	})
+	if code := h.capture("shared"); code != 0 {
+		t.Fatalf("capture: exit %d, stderr %q", code, h.stderr.String())
+	}
+	l := testkit.Listen(t)
+	serveConns(t, l, func(net.Conn) {})
+	_, p := splitAddr(t, l.Addr().String())
+	h.cfg.VPNs = []vpnConf{{Name: "default", Ports: []portConf{{Service: "smf", Port: p}}}}
+	h.writeConfig()
+	h.env.firstByteWait = 2 * time.Millisecond
+	if code := h.run("tcp-probe", "-config", h.cfgPath, "-label", "shared", "-out", h.out); code != 0 {
+		t.Fatalf("tcp-probe: exit %d, stderr %q", code, h.stderr.String())
+	}
+	dir := h.labDir("shared")
+	if got := files(t, dir, "*_manifest.json"); len(got) != 2 {
+		t.Fatalf("manifests = %v, want one per run of a mode", got)
+	}
+	var capM, tcpM manifest
+	readJSON(t, files(t, dir, "*_capture_manifest.json")[0], &capM)
+	readJSON(t, files(t, dir, "*_tcp-probe_manifest.json")[0], &tcpM)
+	if capM.Mode != "capture" || len(capM.Stops) != 1 || capM.Stops[0].Node != "a1" {
+		t.Errorf("capture manifest = %+v, want its stop kept", capM)
+	}
+	if tcpM.Mode != "tcp-probe" || len(tcpM.Stops) != 0 {
+		t.Errorf("tcp-probe manifest = %+v", tcpM)
+	}
+}
+
+// plantCredentials gives the harness SEMP credentials the tests can look for.
+func plantCredentials(h *harness) {
+	h.write("planted-user", "planted-user-example")
+	h.cfg.Semp.UserFile = filepath.Join(h.dir, "planted-user")
+	h.cfg.Semp.PasswordFile = h.write("planted-pass", "planted-secret-example")
+}
+
+func TestCaptureMasksTheNextPageBodyAndTheStopReason(t *testing.T) {
+	cases := []struct {
+		name   string
+		cookie string // the content of the more-cookie of page 1
+		stop   bool   // the cookie is refused
+	}{
+		{"leaf text", `<rpc><show><message-vpn><vpn-name>planted-secret-example</vpn-name></message-vpn></show></rpc>`, false},
+		{"root name", `<planted-secret-example><show/></planted-secret-example>`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, 1)
+			plantCredentials(h)
+			rs := newRecordingServer(t, func(w http.ResponseWriter, _ *http.Request, body string) {
+				if body == wantP2a {
+					_, _ = io.WriteString(w, `<rpc-reply><more-cookie>`+tc.cookie+`</more-cookie></rpc-reply>`)
+					return
+				}
+				okReply(w, nil, "")
+			})
+			h.pointAt(rs.Server)
+			if code := h.capture("cookie-mask"); code != 0 {
+				t.Fatalf("exit %d, stderr %q", code, h.stderr.String())
+			}
+			all := allOutput(t, h.labDir("cookie-mask")) + h.stdout.String() + h.stderr.String()
+			if strings.Contains(all, "planted-secret-example") {
+				t.Errorf("the password is in the output: %s", all)
+			}
+			pages := exchanges(t, h.labDir("cookie-mask"), "a1", "p2a")
+			switch {
+			case tc.stop && (len(pages) != 1 || len(readManifest(t, h.labDir("cookie-mask")).Stops) != 1):
+				t.Errorf("pages %d, want one stop and no page 2", len(pages))
+			case !tc.stop && (len(pages) != 2 || !strings.Contains(pages[1].RequestBody, maskText) || pages[1].Masked == 0):
+				t.Errorf("pages = %+v, want page 2 sent with the cookie and stored masked", pages)
+			}
+		})
+	}
+}
+
+func TestCaptureCountsWhatTheMaskChanged(t *testing.T) {
+	h := newHarness(t, 1)
+	plantCredentials(h)
+	twice := newRecordingServer(t, func(w http.ResponseWriter, _ *http.Request, _ string) {
+		_, _ = io.WriteString(w, `<rpc-reply>planted-secret-example and planted-secret-example</rpc-reply>`)
+	})
+	h.pointAt(twice.Server)
+	if code := h.capture("masked-twice"); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, h.stderr.String())
+	}
+	dir := h.labDir("masked-twice")
+	got := exchanges(t, dir, "a1", "p1")
+	if len(got) != 1 || got[0].Masked != 2 || strings.Contains(got[0].Body, "planted-secret-example") {
+		t.Errorf("p1 = %+v, want 2 replacements and no password", got)
+	}
+	clean := newRecordingServer(t, okReply)
+	h.pointAt(clean.Server)
+	if code := h.capture("masked-none"); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, h.stderr.String())
+	}
+	dir = h.labDir("masked-none")
+	if got := exchanges(t, dir, "a1", "p1"); len(got) != 1 || got[0].Masked != 0 {
+		t.Errorf("p1 = %+v, want none masked", got)
+	}
+	if strings.Contains(allOutput(t, dir), `"masked"`) {
+		t.Error("an exchange the mask did not change holds a masked field")
 	}
 }

@@ -68,6 +68,8 @@ type env struct {
 	dialTCP     func(ctx context.Context, address string) (net.Conn, error)
 	transparent func() (transparentOptions, optionSetter, error)
 	scrubFS     func(dir string) fs.FS
+	scrubMkdir  func(path string, perm os.FileMode) error
+	scrubWrite  func(name string, data []byte, perm os.FileMode) error
 
 	requestWait   time.Duration // one SEMP or REST request, whole
 	firstByteWait time.Duration // tcp-probe wait for bytes from the peer
@@ -87,6 +89,8 @@ func defaultEnv(stdout, stderr io.Writer) env {
 		dialTCP:       dialWithin(3 * time.Second),
 		transparent:   platformTransparent,
 		scrubFS:       os.DirFS,
+		scrubMkdir:    os.MkdirAll,
+		scrubWrite:    os.WriteFile,
 		requestWait:   30 * time.Second,
 		firstByteWait: 500 * time.Millisecond,
 		helloWait:     5 * time.Second,

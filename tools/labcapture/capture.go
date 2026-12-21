@@ -30,6 +30,9 @@ func storedHeaders() []string {
 }
 
 // exchange is one stored request and reply (design 4.1, lab-spike.md 3).
+// Masked is the number of replacements the credential mask made in it
+// (request body, headers, error and reply body); absent when it changed
+// nothing.
 type exchange struct {
 	Time        string            `json:"time"`
 	Run         int               `json:"run"`
@@ -43,6 +46,7 @@ type exchange struct {
 	Body        string            `json:"body"`
 	DurationUS  int64             `json:"duration_us"`
 	Error       string            `json:"error,omitempty"`
+	Masked      int               `json:"masked,omitempty"`
 }
 
 // The `count` form of the VPN-list request (capture C9). The path is a
@@ -158,10 +162,12 @@ func runCapture(ctx context.Context, e env, args []string) error {
 	if c.s, err = newSession(e, "capture", f, cfg); err != nil {
 		return err
 	}
-	runs := repeat(ctx, e, f.every, f.forDur, func(run int) {
-		atNodes(cfg, func(i int, _ nodeConf) { c.node(ctx, run, nodes[i]) })
+	atNodes(cfg, func(i int, n nodeConf) {
+		repeat(ctx, e, f.every, f.forDur, func(run int) {
+			c.s.noteRun(n.Name, run)
+			c.node(ctx, run, nodes[i])
+		})
 	})
-	c.s.setRuns(runs)
 	return c.s.finish()
 }
 
@@ -189,7 +195,7 @@ func (c *capturer) node(ctx context.Context, run int, nc *nodeClient) {
 		}
 		next, err := probe.CheckMoreCookie(inner)
 		if err != nil {
-			c.s.stop(stopEntry{Run: run, Node: nc.conf.Name, Page: page, Reason: err.Error()})
+			c.s.stop(stopEntry{Run: run, Node: nc.conf.Name, Page: page, Reason: c.mask.mask(err.Error())})
 			return
 		}
 		if next == prev {
@@ -230,19 +236,27 @@ func (c *capturer) post(ctx context.Context, run int, nc *nodeClient, kind strin
 	start := c.e.clock.Now()
 	ex := exchange{
 		Time: start.UTC().Format(timeLayout), Run: run, Node: nc.conf.Name, Kind: kind, Page: page,
-		RequestLine: "POST " + probe.RequestPath + " HTTP/1.1", RequestBody: body,
+		RequestLine: "POST " + probe.RequestPath + " HTTP/1.1",
 	}
+	ex.RequestBody = c.maskInto(&ex, body)
 	raw, err := c.send(ctx, nc, body, &ex)
 	ex.DurationUS = c.e.clock.Now().Sub(start).Microseconds()
 	if err != nil {
-		ex.Error = c.mask.mask(model.BrokerText(err.Error()))
+		ex.Error = model.BrokerText(c.maskInto(&ex, err.Error()))
 	}
-	ex.Body = c.mask.mask(string(raw))
+	ex.Body = c.maskInto(&ex, string(raw))
 	c.s.noteVPNs(nc.conf.Name, string(raw))
 	c.s.write(start, fileEntry{Run: run, Node: nc.conf.Name, Kind: kind, Page: page, Status: ex.Status, Error: ex.Error}, ex)
 	c.e.out.printf("capture: %s %s page %d status %d %v %s\n", nc.conf.Name, kind, page, ex.Status,
 		time.Duration(ex.DurationUS)*time.Microsecond, ex.Error)
 	return ex, raw
+}
+
+// maskInto masks s and adds the replacements made to ex.Masked.
+func (c *capturer) maskInto(ex *exchange, s string) string {
+	out, n := c.mask.maskN(s)
+	ex.Masked += n
+	return out
 }
 
 // send makes the request and fills the status and headers of ex.
@@ -256,7 +270,7 @@ func (c *capturer) send(ctx context.Context, nc *nodeClient, body string, ex *ex
 	ex.Headers = map[string]string{}
 	for _, h := range storedHeaders() {
 		if v := resp.Header.Get(h); v != "" {
-			ex.Headers[h] = c.mask.mask(model.BrokerText(v))
+			ex.Headers[h] = model.BrokerText(c.maskInto(ex, v))
 		}
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxReplyBytes+1))

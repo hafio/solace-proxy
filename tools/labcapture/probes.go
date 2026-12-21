@@ -82,8 +82,9 @@ func runTCPProbe(ctx context.Context, e env, args []string) error {
 	if err != nil {
 		return err
 	}
-	runs := repeat(ctx, e, f.every, f.forDur, func(run int) {
-		atNodes(cfg, func(_ int, n nodeConf) {
+	atNodes(cfg, func(_ int, n nodeConf) {
+		repeat(ctx, e, f.every, f.forDur, func(run int) {
+			s.noteRun(n.Name, run)
 			recs := make([]tcpRecord, len(list))
 			var wg sync.WaitGroup
 			for i, t := range list {
@@ -101,7 +102,6 @@ func runTCPProbe(ctx context.Context, e env, args []string) error {
 			}
 		})
 	})
-	s.setRuns(runs)
 	return s.finish()
 }
 
@@ -203,8 +203,9 @@ func runRESTProbe(ctx context.Context, e env, args []string) error {
 	if err != nil {
 		return err
 	}
-	runs := repeat(ctx, e, f.every, f.forDur, func(run int) {
-		atNodes(cfg, func(_ int, n nodeConf) {
+	atNodes(cfg, func(_ int, n nodeConf) {
+		repeat(ctx, e, f.every, f.forDur, func(run int) {
+			s.noteRun(n.Name, run)
 			recs := make([]restRecord, len(list))
 			var wg sync.WaitGroup
 			for i, t := range list {
@@ -225,7 +226,6 @@ func runRESTProbe(ctx context.Context, e env, args []string) error {
 			}
 		})
 	})
-	s.setRuns(runs)
 	return s.finish()
 }
 
@@ -244,7 +244,7 @@ func publishREST(ctx context.Context, e env, client *http.Client, mask *masker, 
 	err := doREST(ctx, client, u.String(), creds, &rec)
 	rec.DurationUS = e.clock.Now().Sub(start).Microseconds()
 	if err != nil {
-		rec.Error = mask.mask(model.BrokerText(err.Error()))
+		rec.Error = model.BrokerText(mask.mask(err.Error()))
 	}
 	rec.Body = mask.mask(rec.Body)
 	return rec

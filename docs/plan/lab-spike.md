@@ -90,8 +90,13 @@ account used (U4).
              "ca_file": "/path/ca.pem"}}
    ```
 
-   The tool writes `manifest.json` next to the exchanges; its `vpns_seen`
-   lists, per node, the configured VPN names found in the replies.
+   Each run of a mode writes one `<start time>_<mode>_manifest.json` next
+   to the exchanges (the three probes share the directory of a label, and a
+   label may be captured more than once); its `vpns_seen` lists, per node,
+   the configured VPN names found in the replies, and its `node_runs` the
+   run numbers each node made. An exchange the credential mask changed
+   carries `masked`, the number of replacements made in it; the field is
+   absent when the mask changed nothing.
 4. A scrub mapping file kept outside the repo.
 5. For the SNI checks, host names that end in `.test` (for example
    `vpn1.lab.test`) pointing at the machine that runs `sni-listen`, through
@@ -115,16 +120,18 @@ account used (U4).
 
 ## 3. Commands
 
-Run from the repo root; `OUT` is a directory outside the repo; `<broker
-host>` is the `host` of a node in `lab.json`.
+Run from the repo root; `OUT` is the absolute path of a directory outside
+the repo and `LAB` the absolute path of `lab.json`, which stays outside the
+repo too (the tool refuses a relative path for `-config`, `-out`, `-dump`,
+`-map` and `-in`); `<broker host>` is the `host` of a node in `lab.json`.
 
 ```
-go run ./tools/labcapture capture    -config lab.json -label <state> -out $OUT
-go run ./tools/labcapture tcp-probe  -config lab.json -label <state> -out $OUT
-go run ./tools/labcapture capture    -config lab.json -label <state> -out $OUT -every 1s -for 120s
-go run ./tools/labcapture capture    -config lab.json -label paging -out $OUT -count 2
-go run ./tools/labcapture tcp-probe  -config lab.json -label <state> -out $OUT -every 1s -for 120s
-go run ./tools/labcapture rest-probe -config lab.json -label <state> -out $OUT -every 1s -for 120s
+go run ./tools/labcapture capture    -config $LAB -label <state> -out $OUT
+go run ./tools/labcapture tcp-probe  -config $LAB -label <state> -out $OUT
+go run ./tools/labcapture capture    -config $LAB -label <state> -out $OUT -every 1s -for 120s
+go run ./tools/labcapture capture    -config $LAB -label paging -out $OUT -count 2
+go run ./tools/labcapture tcp-probe  -config $LAB -label <state> -out $OUT -every 1s -for 120s
+go run ./tools/labcapture rest-probe -config $LAB -label <state> -out $OUT -every 1s -for 120s
 go run ./tools/labcapture sni-listen -bind 0.0.0.0:55443 -dump $OUT/clienthello -label <api>
 go run ./tools/labcapture sni-listen -bind 0.0.0.0:55443 -reset
 go run ./tools/labcapture forward    -bind 0.0.0.0:55443 -to <broker host>:55443
@@ -170,6 +177,14 @@ closed. `rest-probe` sends one REST publish per interval to each listed VPN
 and records the answer; where a VPN has no REST port, the human runs any
 client in a reconnect loop instead and notes the times.
 
+With `-every` and `-for` each node has a loop of its own, so a slow node
+delays only itself. `-for` bounds the time, not a count; a run is numbered
+by its tick (the second of the run, from the start), so one run number is
+the same second on every node. A tick that passes while the node's run is
+still going is dropped: the gaps in `node_runs` of the manifest are the
+record that the node did not answer in that second, and `runs` is the
+highest run number made.
+
 ## 4. States to capture
 
 Run `capture` and `tcp-probe` with a label for each state. Wait for the
@@ -177,6 +192,14 @@ state to settle unless the row says "during"; a "during" row uses the
 repeating form of all three probes, started before the operator action. A
 state stays in this table only because a capture or a scenario of
 `scenarios.md` needs it as a confirmation; the last column names it.
+
+Before the first "during" row that uses `rest-probe`, the human checks once,
+with a wrong and a right credential, that the reply to the constant publish
+path tells a refused login from an accepted one (no fact in the repo settles
+it: a broker may answer an unknown path with the same status whatever the
+login). The human records the status and the body of both replies in the
+answer sheet; if they do not differ, the `rest-probe` column of the "during"
+rows cannot show a login and a client in a reconnect loop is used instead.
 
 | Label | Lab | State | Serves |
 | --- | --- | --- | --- |
@@ -318,11 +341,23 @@ added to `facts.md`).
   `client_names`, `queue_names`, `topic_names`, `certificate_subjects`,
   `serial_numbers` and `licence_details`; each maps a real text to its
   replacement (host replacements end in `.test`, address replacements are
-  IP addresses, the others plain text without a quote, a backslash or a
-  slash). The longest real text wins; file names are replaced too; a file
-  that still holds a real text after the replacement is not written and the
-  run ends with exit code 1. Raw `.clienthello` files are copied as they
-  are, links are not followed.
+  IP addresses in their plain canonical form without a zone, the others
+  plain text without an ampersand, an angle bracket, a quote, an apostrophe,
+  a backslash or a slash; a replacement that holds a real text is refused
+  when the mapping is loaded). The longest real text wins; each real text is
+  also replaced in the forms a stored file holds it in (XML-escaped, and
+  JSON-escaped, such as `R\u0026amp;D` for `R&D`), and a host name is
+  matched without regard to case; file and directory names are replaced
+  too. A file that still holds a real text after the replacement is not
+  written and the run ends with exit code 1. A raw `.clienthello` file is
+  copied as it is, but only if it holds no real text; links are not
+  followed. `-out` must not exist or must be empty (the run refuses a
+  directory that holds files, before it reads anything), and it must not be,
+  even through a link, a directory of `-in`.
+- `-in` takes everything under the directory, so built binaries, credential
+  files and the mapping file are kept outside it. The SEMP and REST user
+  names are not masked by the tool: they belong in the mapping (class
+  `client_usernames`) if they must not appear in fixtures.
 
 ## 8. Transparent-mode drills (H15)
 

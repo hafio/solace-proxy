@@ -243,7 +243,7 @@ out lighter or heavier (H20); the change is stated in that work order.
     the paging capture only (C9 of `scenarios.md` 6.2); nothing else
     varies a request. Each exchange is stored with a UTC timestamp in
     milliseconds, node, request line, status, selected headers, body and
-    duration, plus a `manifest.json`. With `-every` and `-for` the capture
+    duration, plus one manifest per run of a mode. With `-every` and `-for` the capture
     repeats (the 1 s runs of C2, C4, C5, C7 and C10).
   - `tcp-probe` (same flags): connects to each listed client port on each
     node and records refused, accepted, closed after accept, or timeout,

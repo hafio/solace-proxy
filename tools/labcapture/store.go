@@ -17,7 +17,7 @@ const (
 	timeLayout  = "2006-01-02T15:04:05.000Z"
 )
 
-// fileEntry is one stored file in manifest.json.
+// fileEntry is one stored file in the manifest.
 type fileEntry struct {
 	File   string `json:"file"`
 	Run    int    `json:"run"`
@@ -49,6 +49,7 @@ type manifest struct {
 	Started  string              `json:"started"`
 	Finished string              `json:"finished"`
 	Runs     int                 `json:"runs"`
+	NodeRuns map[string][]int    `json:"node_runs"`
 	Every    string              `json:"every,omitempty"`
 	For      string              `json:"for,omitempty"`
 	Count    int                 `json:"count,omitempty"`
@@ -69,7 +70,7 @@ type session struct {
 	started time.Time
 
 	mu    sync.Mutex
-	runs  int
+	runs  map[string][]int // node -> the run numbers made; a gap is a tick dropped
 	files []fileEntry
 	stops []stopEntry
 	seen  map[string]map[string]bool // node -> configured VPN names found in a reply
@@ -83,7 +84,7 @@ func newSession(e env, mode string, f runFlags, cfg labConfig) (*session, error)
 	}
 	return &session{
 		e: e, flags: f, mode: mode, cfg: cfg, dir: dir, started: e.clock.Now().UTC(),
-		seen: map[string]map[string]bool{},
+		seen: map[string]map[string]bool{}, runs: map[string][]int{},
 	}, nil
 }
 
@@ -118,9 +119,10 @@ func (s *session) stop(e stopEntry) {
 	s.e.out.printf("%s: node %s run %d page %d stopped: %s\n", s.mode, e.Node, e.Run, e.Page, e.Reason)
 }
 
-func (s *session) setRuns(n int) {
+// noteRun records that a node starts run n.
+func (s *session) noteRun(node string, n int) {
 	s.mu.Lock()
-	s.runs = n
+	s.runs[node] = append(s.runs[node], n)
 	s.mu.Unlock()
 }
 
@@ -139,7 +141,7 @@ func (s *session) noteVPNs(node, replyText string) {
 	}
 }
 
-// finish writes manifest.json and returns the first write error.
+// finish writes the manifest and returns the first write error.
 func (s *session) finish() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -147,7 +149,10 @@ func (s *session) finish() error {
 	m := manifest{
 		Tool: "labcapture", Mode: s.mode, Label: s.flags.label,
 		Started: s.started.Format(timeLayout), Finished: s.e.clock.Now().UTC().Format(timeLayout),
-		Runs: s.runs, Count: s.flags.count, Files: s.files, Stops: s.stops,
+		NodeRuns: s.runs, Count: s.flags.count, Files: s.files, Stops: s.stops,
+	}
+	for _, made := range s.runs {
+		m.Runs = max(m.Runs, made[len(made)-1])
 	}
 	if m.Stops == nil {
 		m.Stops = []stopEntry{}
@@ -167,12 +172,15 @@ func (s *session) finish() error {
 			sort.Strings(m.VPNsSeen[n.Name])
 		}
 	}
+	// One manifest per run of a mode: capture, tcp-probe and rest-probe share
+	// the directory of a label, and a label is captured more than once.
+	name := fmt.Sprintf("%s_%s_manifest.json", stamp(s.started), s.mode)
 	data, err := json.MarshalIndent(m, "", "  ")
 	if err == nil {
-		err = os.WriteFile(filepath.Join(s.dir, "manifest.json"), append(data, '\n'), 0o600)
+		err = os.WriteFile(filepath.Join(s.dir, name), append(data, '\n'), 0o600)
 	}
 	if err != nil && s.werr == nil {
-		s.werr = fmt.Errorf("write manifest.json: %w; check the free space and the permissions of %q", err, s.dir)
+		s.werr = fmt.Errorf("write %s: %w; check the free space and the permissions of %q", name, err, s.dir)
 	}
 	for _, n := range s.cfg.Nodes {
 		if names := m.VPNsSeen[n.Name]; len(names) > 0 {
@@ -182,26 +190,32 @@ func (s *session) finish() error {
 	return s.werr
 }
 
-// repeat calls fn(run) once, and with every > 0 again at each tick until
-// forDur has passed: forDur/every + 1 runs in all, a run being over before
-// the next starts. A cancelled ctx ends it early. It returns the runs made.
-func repeat(ctx context.Context, e env, every, forDur time.Duration, fn func(run int)) int {
-	fn(1)
+// repeat calls fn(1) at once and, with every > 0, again at each tick until
+// forDur of time has passed (forDur bounds the time, not a count). A run is
+// numbered by its tick, int(elapsed/every)+1, so one run number is the same
+// second on every node; a tick that passes while fn is still running is
+// dropped, and the missing numbers are the record. A cancelled ctx ends it
+// early. Every node has its own repeat, so a slow node delays only itself.
+func repeat(ctx context.Context, e env, every, forDur time.Duration, fn func(run int)) {
 	if every <= 0 {
-		return 1
+		fn(1)
+		return
 	}
-	total := int(forDur/every) + 1
+	start := e.clock.Now()
 	tick := e.clock.NewTicker(every)
 	defer tick.Stop()
-	for run := 2; run <= total; run++ {
+	over := func(run int) bool { return time.Duration(run-1)*every > forDur }
+	fn(1)
+	for run := 1; !over(run + 1); {
 		select {
 		case <-ctx.Done():
-			return run - 1
+			return
 		case <-tick.C():
-			fn(run)
+			if run = int(e.clock.Now().Sub(start)/every) + 1; !over(run) {
+				fn(run)
+			}
 		}
 	}
-	return total
 }
 
 // atNodes runs fn for every node of the lab at the same time and waits.

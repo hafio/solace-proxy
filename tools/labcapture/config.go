@@ -212,23 +212,37 @@ func loadCredentials(load func(string) (secret.Secret, error), userFile, passFil
 
 // masker removes credentials from any text before it is stored or printed:
 // a broker or a proxy on the path could echo a request header back.
-type masker struct{ repl *strings.Replacer }
+type masker struct{ needles []string }
 
 const maskText = "(masked)"
 
 func newMasker(creds ...credentials) *masker {
-	var pairs []string
+	var needles []string
 	for _, c := range creds {
 		if c.pass.IsZero() {
 			continue
 		}
 		token := base64.StdEncoding.EncodeToString([]byte(c.user.Reveal() + ":" + c.pass.Reveal()))
-		pairs = append(pairs, token, maskText, c.pass.Reveal(), maskText)
+		needles = append(needles, token, c.pass.Reveal())
 	}
-	return &masker{repl: strings.NewReplacer(pairs...)}
+	return &masker{needles: needles}
 }
 
-func (m *masker) mask(s string) string { return m.repl.Replace(s) }
+// maskN replaces every credential in s and says how many replacements it
+// made, so that a stored exchange can say the mask altered it.
+func (m *masker) maskN(s string) (string, int) {
+	n := 0
+	for _, x := range m.needles {
+		n += strings.Count(s, x)
+		s = strings.ReplaceAll(s, x, maskText)
+	}
+	return s, n
+}
+
+func (m *masker) mask(s string) string {
+	out, _ := m.maskN(s)
+	return out
+}
 
 // loadCAPool reads a PEM file of CA certificates, nil for no file.
 func loadCAPool(path string) (*x509.CertPool, error) {

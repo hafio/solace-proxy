@@ -63,7 +63,7 @@ func runForward(ctx context.Context, e env, args []string) error {
 		return fmt.Errorf("listen on %s: %w; check that the address is free and belongs to this host", ap, err)
 	}
 	e.out.printf("forward: listening on %s, forwarding to %s\n", ln.Addr(), net.JoinHostPort(host, strconv.Itoa(port)))
-	return serve(ctx, ln, func(c net.Conn) { f.handle(ctx, c) })
+	return serve(ctx, ln, f.handle)
 }
 
 // splitTarget splits HOST:PORT; both halves pass internal/validate.
@@ -87,6 +87,17 @@ func (f *forwarder) handle(ctx context.Context, client net.Conn) {
 	defer func() { _ = client.Close() }()
 	peer := client.RemoteAddr().String()
 	spec := model.DialSpec{Timeout: f.e.dialWait}
+	// The source check comes first: a loopback or link-local client is closed
+	// before anything is looked up or dialled (design 6.7).
+	var ip netip.Addr
+	if f.transparent {
+		var why string
+		if ip, why = transparentSource(client.RemoteAddr()); why != "" {
+			f.e.out.printf("forward: client=%s closed: %s\n", peer, why)
+			abort(client)
+			return
+		}
+	}
 	addrs, err := f.upstream(ctx)
 	if err != nil {
 		f.e.out.printf("forward: client=%s no upstream address: %v\n", peer, err)
@@ -94,12 +105,6 @@ func (f *forwarder) handle(ctx context.Context, client net.Conn) {
 		return
 	}
 	if f.transparent {
-		ip, why := transparentSource(client.RemoteAddr())
-		if why != "" {
-			f.e.out.printf("forward: client=%s closed: %s\n", peer, why)
-			abort(client)
-			return
-		}
 		if addrs = sameFamily(addrs, ip); len(addrs) == 0 {
 			f.e.out.printf("forward: client=%s closed: no-address-family (the broker host has no %s address)\n",
 				peer, familyName(ip))
