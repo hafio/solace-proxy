@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "version": "dev",
+  "commit": "none",
+  "instance": "host-1",
+  "mode": "ha",
+  "group": "g",
+  "ready": false,
+  "readiness": {
+    "listeners_bound": false,
+    "warming_up": true,
+    "draining": false
+  },
+  "config_hash": "abc",
+  "reload": {},
+  "round": {
+    "number": 0,
+    "synthetic": false
+  },
+  "semp_outage": {
+    "in_force": false,
+    "classes": []
+  },
+  "nodes": [],
+  "sites": [],
+  "vpns": [],
+  "listeners": [
+    {
+      "name": "main",
+      "bind": "127.0.0.1:1",
+      "protocol": "tcp",
+      "source_mode": "proxy",
+      "open": 0,
+      "routes": [
+        {
+          "route": "default",
+          "outcome": {
+            "state": "starting",
+            "kind": "refuse",
+            "reason": "starting"
+          },
+          "counters": {
+            "connections": 0,
+            "refused": 0,
+            "target_changes": 0
+          }
+        }
+      ]
+    }
+  ]
+}

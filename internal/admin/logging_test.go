@@ -1,0 +1,211 @@
+package admin
+
+import (
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hafio/solace-proxy/internal/model"
+	"github.com/hafio/solace-proxy/internal/testkit"
+)
+
+func newLogging(t *testing.T, level slog.Level, conns model.LogConnections) (*Logging, *syncBuf, *testkit.FakeClock) {
+	t.Helper()
+	buf := &syncBuf{}
+	clock := testkit.NewFakeClock(time.Time{})
+	l, err := NewLogging(buf, clock, LogConfig{Level: level, Connections: conns})
+	if err != nil {
+		t.Fatalf("NewLogging: %v", err)
+	}
+	return l, buf, clock
+}
+
+func TestNewLoggingRefusesBadInput(t *testing.T) {
+	clock := testkit.NewFakeClock(time.Time{})
+	good := LogConfig{Level: slog.LevelInfo, Connections: model.LogConnectionsErrors}
+	if _, err := NewLogging(nil, clock, good); err == nil {
+		t.Error("a nil writer was accepted")
+	}
+	if _, err := NewLogging(&syncBuf{}, nil, good); err == nil {
+		t.Error("a nil clock was accepted")
+	}
+	_, err := NewLogging(&syncBuf{}, clock, LogConfig{Level: slog.LevelInfo, Connections: "everything"})
+	if err == nil || !strings.Contains(err.Error(), "everything") || !strings.Contains(err.Error(), "off, errors or all") {
+		t.Errorf("an unknown log.connections gave %v, want the value and the fix", err)
+	}
+}
+
+func TestEachLogConnectionsModeIsAccepted(t *testing.T) {
+	for _, mode := range model.AllLogConnections() {
+		l, _, _ := newLogging(t, slog.LevelInfo, mode)
+		if got := l.Connections(); got != mode {
+			t.Errorf("Connections() = %q, want %q", got, mode)
+		}
+		for _, next := range model.AllLogConnections() {
+			if err := l.Apply(LogConfig{Level: slog.LevelWarn, Connections: next}); err != nil {
+				t.Fatalf("Apply(%s): %v", next, err)
+			}
+			if got := l.Connections(); got != next {
+				t.Errorf("after Apply, Connections() = %q, want %q", got, next)
+			}
+		}
+	}
+}
+
+func TestApplyChangesLevelAndPolicyAtAReload(t *testing.T) {
+	l, buf, _ := newLogging(t, slog.LevelWarn, model.LogConnectionsOff)
+	log := l.Logger("probe")
+	log.Info("before")
+	if strings.Contains(buf.String(), "before") {
+		t.Fatal("an INFO line was written at level warn")
+	}
+	if err := l.Apply(LogConfig{Level: slog.LevelDebug, Connections: model.LogConnectionsAll}); err != nil {
+		t.Fatal(err)
+	}
+	log.Debug("after")
+	if !strings.Contains(buf.String(), "msg=after") {
+		t.Errorf("the new level did not apply to an existing logger:\n%s", buf.String())
+	}
+	if err := l.Apply(LogConfig{Level: slog.LevelError, Connections: "bogus"}); err == nil {
+		t.Error("Apply accepted an unknown log.connections")
+	}
+	if l.Connections() != model.LogConnectionsAll {
+		t.Error("a refused Apply changed the policy")
+	}
+	log.Debug("still-debug")
+	if !strings.Contains(buf.String(), "msg=still-debug") {
+		t.Error("a refused Apply changed the level")
+	}
+}
+
+func TestLineFormat(t *testing.T) {
+	l, buf, clock := newLogging(t, slog.LevelDebug, model.LogConnectionsErrors)
+	clock.Advance(2 * time.Hour)
+	l.Logger("state").Info("verdict changed", slog.String("vpn", "my vpn"), slog.Int("n", 3))
+	out := buf.String()
+	if strings.Count(out, "\n") != 1 || !strings.HasSuffix(out, "\n") {
+		t.Fatalf("want exactly one line, got %q", out)
+	}
+	for _, want := range []string{
+		"time=2026-01-01T02:00:00", "Z level=INFO ", `msg="verdict changed"`, " component=state ", `vpn="my vpn"`, " n=3",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("line lacks %q: %s", want, out)
+		}
+	}
+	if strings.Count(out, "component=") != 1 {
+		t.Errorf("want one component attribute: %s", out)
+	}
+	if strings.Contains(out, "+") {
+		t.Errorf("the time is not in UTC: %s", out)
+	}
+}
+
+func TestTimeComesFromTheInjectedClockInUTC(t *testing.T) {
+	buf := &syncBuf{}
+	zone := time.FixedZone("x", 2*3600)
+	clock := testkit.NewFakeClock(time.Date(2026, 3, 4, 10, 0, 0, 0, zone))
+	l, err := NewLogging(buf, clock, LogConfig{Level: slog.LevelInfo, Connections: model.LogConnectionsOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Logger("x").Info("m")
+	if !strings.Contains(buf.String(), "time=2026-03-04T08:00:00") || strings.Contains(buf.String(), "+02:00") {
+		t.Errorf("want 08:00 UTC from the injected clock: %s", buf.String())
+	}
+}
+
+func TestGroupsKeepTheComponent(t *testing.T) {
+	l, buf, _ := newLogging(t, slog.LevelInfo, model.LogConnectionsOff)
+	l.Logger("proxy").WithGroup("conn").Info("m", "k", "v")
+	if out := buf.String(); !strings.Contains(out, "component=proxy") || !strings.Contains(out, "conn.k=v") {
+		t.Errorf("component or group lost: %s", out)
+	}
+}
+
+func TestBrokerTextAndVPNNamesStayInsideTheirAttribute(t *testing.T) {
+	l, buf, _ := newLogging(t, slog.LevelInfo, model.LogConnectionsErrors)
+	hostile := "Primary\"\nlevel=ERROR msg=forged \xff" + strings.Repeat("z", 300)
+	l.Logger("probe").Warn("activity outside F-H8",
+		slog.String("vpn", "my \"vpn\" \\ x"), slog.String("role", model.BrokerText(hostile)))
+	out := buf.String()
+	if strings.Count(out, "\n") != 1 {
+		t.Fatalf("broker text made a second line: %q", out)
+	}
+	if strings.Contains(out, "\nlevel=ERROR") || strings.Index(out, "level=ERROR") < strings.Index(out, `role="`) {
+		t.Errorf("a forged attribute escaped its quotes: %q", out)
+	}
+	if !strings.Contains(out, `vpn="my \"vpn\" \\ x"`) {
+		t.Errorf("VPN name not quoted and escaped: %q", out)
+	}
+	if n := strings.Count(out, "z"); n > model.BrokerTextMax {
+		t.Errorf("%d bytes of broker text in the line, want at most %d", n, model.BrokerTextMax)
+	}
+	if strings.Contains(out, "\xff") {
+		t.Errorf("invalid UTF-8 reached the line: %q", out)
+	}
+}
+
+func TestLimiterAllowsOneLinePerKeyAndWindow(t *testing.T) {
+	l, _, clock := newLogging(t, slog.LevelInfo, model.LogConnectionsErrors)
+	lim := l.Limiter()
+	if !lim.Allow("reject|main|cap-global") {
+		t.Fatal("the first line of a key must be allowed")
+	}
+	if lim.Allow("reject|main|cap-global") {
+		t.Error("a second line inside the window was allowed")
+	}
+	if !lim.Allow("reject|main|cap-source") {
+		t.Error("another key shares the window of the first")
+	}
+	clock.Advance(LimitWindow - time.Second)
+	if lim.Allow("reject|main|cap-global") {
+		t.Error("allowed before the window ended")
+	}
+	clock.Advance(time.Second)
+	if !lim.Allow("reject|main|cap-global") {
+		t.Error("not allowed after the window ended")
+	}
+	if LimitWindow != time.Minute {
+		t.Errorf("LimitWindow = %v, design E65 says one minute", LimitWindow)
+	}
+}
+
+func TestStartupSummaryShowsAtEveryLevelWithInstance(t *testing.T) {
+	l, buf, _ := newLogging(t, slog.LevelError, model.LogConnectionsAll)
+	l.Logger("state").Info("filtered out at level error")
+	var s Startup
+	s.Header.Build = model.BuildInfo{Version: "1.2.3", Commit: "abc"}
+	s.Header.Instance, s.Header.Mode, s.Header.Group, s.Header.ConfigHash = "host-1", model.ModeDR, "grp", "ff00"
+	s.AdminBind, s.Pprof = "127.0.0.1:9900", true
+	s.Listeners = []model.ListenerName{"main", "plain"}
+	l.LogStartup(s)
+	out := buf.String()
+	if strings.Contains(out, "filtered out") {
+		t.Errorf("level error let an INFO line through: %s", out)
+	}
+	if strings.Count(out, "\n") != 1 {
+		t.Fatalf("want exactly the summary line: %q", out)
+	}
+	for _, want := range []string{
+		"level=INFO", `msg="solace-proxy starting"`, "component=startup", "version=1.2.3", "commit=abc", "instance=host-1",
+		"mode=dr", "group=grp", "config_hash=ff00", "admin_bind=127.0.0.1:9900", "pprof=true", "listeners=main,plain",
+		"log_level=ERROR", "log_connections=all",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("summary lacks %q: %s", want, out)
+		}
+	}
+}
+
+func TestStartupSummaryCutsHostileInstance(t *testing.T) {
+	l, buf, _ := newLogging(t, slog.LevelInfo, model.LogConnectionsOff)
+	var s Startup
+	s.Header.Instance = "h\nlevel=ERROR " + strings.Repeat("i", 400)
+	l.LogStartup(s)
+	out := buf.String()
+	if strings.Count(out, "\n") != 1 || strings.Count(out, "i") > model.BrokerTextMax+40 {
+		t.Errorf("hostile instance name shaped the line: %q", out)
+	}
+}

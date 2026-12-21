@@ -1,0 +1,8 @@
+solace_proxy_probe_total probe=redundancy,message-vpn
+solace_proxy_probe_total result=ok,pending,backoff,timeout,connect,tls,auth,redirect,http,execute,parse
+solace_proxy_node_ha_verdict verdict=unknown,active,not-active,excluded
+solace_proxy_crosscheck_total check=same-role,active-vpn-not-up,inactive-vpn-up,site-two-nodes-up
+solace_proxy_site_ha_state state=resolved,held,conflict-held,ha-conflict,signal-lost,none-active
+solace_proxy_vpn_site_value value=up,standby,not-up,none
+solace_proxy_vpn_state state=resolved,conflict-held,ha-conflict,dr-conflict,signal-lost,none-active,vpn-not-up
+solace_proxy_route_state state=dial,held,starting,signal-lost,none-active,ha-conflict,dr-conflict,vpn-not-up,standby-unavailable

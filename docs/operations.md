@@ -1,0 +1,237 @@
+# Operations
+
+What the operator sees and does: the admin endpoint, the metrics, the
+logs, and what to do about each refusal, reject and dial error. The design
+is `docs/plan/design.md` (sections 9 and 10); the meaning of the routing
+states is in `docs/behaviour.md`.
+
+`internal/admin` and `internal/metrics` hold the code. The test
+`TestOperationsDocNamesEveryMetricAndReason` (`internal/admin/docs_test.go`)
+fails when a metric name or a reason that `internal/model` lists is not
+written here in backticks, so a new id needs an entry in this file.
+
+## The admin endpoint
+
+Plain HTTP, read-only, on its own listener (`admin.bind`). Only `GET` and
+`HEAD` are served; any other method gets 405 with `Allow: GET, HEAD`, and
+any other path gets 404, both with a fixed one-line JSON body that never
+repeats the request. The server runs under read-header (5 s), read (10 s),
+write (60 s) and idle (60 s) timeouts and a 16 KiB header limit, so a slow
+client is cut. Every response carries `Cache-Control: no-store` and
+`X-Content-Type-Options: nosniff`.
+
+The standard examples never publish the admin port. The transparent examples
+bind it to a loopback or a management address; a wildcard `admin.bind` is
+refused by the config check.
+
+| Path | Answer |
+| --- | --- |
+| `/healthz` | Liveness. 200 `{"status":"ok"}`, or 503 `{"status":"stale","stale":["rounds"]}` naming each heartbeat older than 10 probe intervals (the round runner, the watchdog, each accept loop). It never depends on a broker. |
+| `/readyz` | Readiness. 200 `{"status":"ready"}`, or 503 `{"status":"not-ready","reasons":[...]}` with `listeners-not-bound`, `warming-up` and `draining`. It does not depend on any route being resolved, so a broker failover does not empty a Kubernetes Service. |
+| `/status` | The state as JSON, `schema: 1` (below). |
+| `/metrics` | Prometheus text format (below). |
+| `/debug/pprof/` | Only when `admin.pprof` is true, which the config allows on a loopback bind only. Absent (404) otherwise. |
+
+`solace-proxy healthcheck` calls `/readyz` on the admin address of the config
+and exits 0 or 1; the image has no shell, so Compose and quadlet health
+checks use it.
+
+### /status
+
+The document is indented JSON. Times are RFC 3339 in UTC; `seconds_left` and
+`age_seconds` are whole seconds read at the moment of the request. A field
+that has no value is left out, except where a field says `null`.
+
+- Header: `schema`, `version`, `commit`, `instance` (the host name read once
+  at start), `mode`, `group`, `ready`, `readiness` (`listeners_bound`,
+  `warming_up`, `draining`), `config_hash`, and `reload` (`result` and `at`
+  of the last reload; empty before the first). A rejected reload shows here
+  only as its result; its error list goes to the log, because it can name
+  credential file paths.
+- `round`: `number`, `tick`, `synthetic`, `published`, `valid_until`.
+  `semp_outage`: `in_force` and the failure class per node.
+- `nodes[]`: identity (`site`, `name`, `host`, `probe_host`, `semp_scheme`,
+  `semp_port`) and the cached `addresses` (`host`, `probe_host`, `last_good`,
+  `last_error`); `role`, `primary_activity` and `backup_activity` as read;
+  `mate_active` (null when unreadable) and `mate_router_name`, for display
+  only; the latest `sample` with its `sample_detail`, the `verdict` and the
+  `suspect` flag; `requests[]`, one per request kind (`redundancy`,
+  `message-vpn`), with the `result` class of the last request, its
+  `duration_ms` and its `age_seconds`; `backoff_until` (the auth backoff
+  deadline); in `dr` mode `readings[]`, one per configured VPN: `local_status`
+  text, `down_reason`, `value`, `current` or kept, `age_seconds`, `kept_until`.
+- `sites[]`: `result` (`resolved`, `held`, `unresolved`), `state` (the metric
+  word), `reason`, `resolved_node`, `standby_node`; while held a `hold` with its
+  `cause` (`signal-lost` or `ha-conflict`), `until` and `seconds_left`; an open
+  `conflict_episode` with `opened`, `deadline`, `seconds_left` and `held_node`.
+- `vpns[]`: `values[]` per site (`value`, `node`, `kept`, `kept_until`),
+  `result` (`state`, `active_site`, `standby_site`, `reason`, `detail`; while
+  conflict-held `conflict_held`, the held picture, `deadline` and
+  `seconds_left`), an open `conflict_episode`, the four `slots[]` with their
+  outcome, and `absent`.
+- `listeners[]`: `source_mode` (`proxy` or `client`) with the `topology` next
+  to it, `open`, and `routes[]` with the `outcome` (`state`, `kind`, `node`,
+  `reason`, `deadline` with its `cause`, `detail`) and `counters`
+  (`connections`, `refused`, `target_changes`).
+
+No secret and no credential file path is ever in the document. Broker text
+(role, activity, status, `down-reason`, router name, certificate names) is
+cut to 256 bytes with invalid UTF-8 replaced, and every string is escaped by
+the JSON encoder.
+
+## Metrics
+
+Label values are validated config names (site, node, listener, route, VPN) or
+fixed words. A call whose label values are not in the fixed list of their label
+(or have the wrong count) is dropped by the recorder and reported to the drop
+hook that `app` wires to a rate-limited WARN; broker text and client input
+never become a label value. Label values are escaped as the
+exposition format requires (backslash, double quote, line feed). The registry
+also carries the Go and process collectors (`go_goroutines`,
+`go_memstats_*`, `process_resident_memory_bytes`, `process_open_fds`,
+`process_max_fds`). `process_open_fds` against `6 * connections_open` shows
+whether splice is in use.
+
+| Metric | Labels | Meaning |
+| --- | --- | --- |
+| `solace_proxy_build_info` | `version`, `commit` | Always 1. |
+| `solace_proxy_probe_total` | `site`, `node`, `probe`, `result` | SEMP requests per round and request kind. |
+| `solace_proxy_probe_duration_seconds` | `site`, `node`, `probe` | Histogram of the whole request, pages included; buckets 0.005 to 30 s. |
+| `solace_proxy_probe_malformed_items_total` | `site`, `node` | Malformed items skipped in SEMP replies. |
+| `solace_proxy_probe_auth_backoff` | `site`, `node` | 1 while probes of the node back off after rejected credentials. |
+| `solace_proxy_semp_outage` | none | 1 while SEMP fails on every node. |
+| `solace_proxy_node_ha_verdict` | `site`, `node`, `verdict` | 1 for the node's current verdict. |
+| `solace_proxy_crosscheck_total` | `site`, `check` | Consistency checks that found a contradiction. |
+| `solace_proxy_site_ha_state` | `site`, `state` | 1 for the site's current state. |
+| `solace_proxy_site_hold_until_timestamp_seconds` | `site` | End of the hold as a Unix time; 0 when none. |
+| `solace_proxy_vpn_site_value` | `vpn`, `site`, `value` | 1 for the VPN's current value at the site. |
+| `solace_proxy_vpn_site_value_kept` | `vpn`, `site` | 1 while the value rests on a kept reading. |
+| `solace_proxy_vpn_state` | `vpn`, `state` | 1 for the VPN's current result. |
+| `solace_proxy_vpn_conflict_hold_until_timestamp_seconds` | `vpn` | End of the conflict hold as a Unix time; 0 when none. |
+| `solace_proxy_vpn_absent` | `vpn` | 1 while the VPN is absent from the reply of every node. |
+| `solace_proxy_route_state` | `listener`, `route`, `state` | 1 for the route's current state. |
+| `solace_proxy_route_target_changes_total` | `listener`, `route` | Changes of the node a route dials. |
+| `solace_proxy_connections_open` | `listener` | Connections open now. |
+| `solace_proxy_connections_total` | `listener`, `result` | Connections accepted past the source checks. |
+| `solace_proxy_connection_rejects_total` | `listener`, `reason` | Connections reset by the proxy. |
+| `solace_proxy_dial_errors_total` | `listener`, `reason` | Failed dials to a node. |
+| `solace_proxy_closed_connection_bytes_total` | `listener`, `direction` | Bytes relayed, added when a connection closes; not a throughput gauge. |
+| `solace_proxy_sni_peek_total` | `listener`, `result` | SNI peeks by result. |
+| `solace_proxy_reload_total` | `result` | Reloads: `ok` or `rejected`. |
+| `solace_proxy_config_last_reload_success_timestamp_seconds` | none | Time of the last successful load. |
+| `solace_proxy_tls_verify_disabled` | none | 1 while `insecure_skip_verify` is on. |
+| `solace_proxy_semp_plaintext` | none | 1 while `allow_plaintext` is on. |
+| `solace_proxy_transparent_listeners` | none | Listeners that dial from the client address. |
+
+Fixed label values:
+
+- `probe`: `redundancy`, `message-vpn`. `result` of `probe_total`: `ok`,
+  `pending`, `backoff`, or a failure class: `timeout`, `connect`, `tls`,
+  `auth`, `redirect`, `http`, `execute`, `parse`.
+- `verdict`: `unknown`, `active`, `not-active`, `excluded`.
+- `check`: `same-role`, `active-vpn-not-up` (WARN and INFO only), `inactive-vpn-up`,
+  `site-two-nodes-up`.
+- Site `state`: `resolved`, `held`, `conflict-held`, `ha-conflict`,
+  `signal-lost`, `none-active`. `value`: `up`, `standby`, `not-up`, `none`.
+  VPN `state`: `resolved`, `conflict-held`, `ha-conflict`, `dr-conflict`,
+  `signal-lost`, `none-active`, `vpn-not-up`. Route `state`: `dial`, `held`
+  or a refusal reason.
+- `connections_total` `result`: `relayed`, `rejected`. `sni_peek_total`
+  `result`: `matched`, `no-sni`, `unknown-sni`, `not-tls`, `timeout`.
+  `direction`: `to-upstream`, `to-client`.
+
+A hold is active while `site_ha_state{state="held"}` or
+`{state="conflict-held"}` is 1, or `vpn_state{state="conflict-held"}` is 1;
+the time left is the hold timestamp minus `time()`. A conflict hold adds no
+reset reason: it serves, and its refusal keeps `ha-conflict` or
+`dr-conflict`.
+
+### Refusal reasons
+
+A refusal accepts the TCP connection and resets it at once, counted in
+`connection_rejects_total` under the reason; established connections are
+never touched. The route `state` carries the same word.
+
+| Reason | Meaning | What the operator does |
+| --- | --- | --- |
+| `starting` | The route has no result yet: before the first round after a start, or for a route a reload just added. | Nothing; it ends with the first published round. If it lasts, check `/readyz` and that probes reach the brokers. |
+| `signal-lost` | The target was silent longer than the hold, or the snapshot is older than `valid_until`. | Check SEMP on the node: credentials, TLS, the management path, the SEMP port. `probe_total` by result names the class (`auth`, `tls`, `timeout`, `connect`). |
+| `none-active` | Every node of the site answers but none is active, or no VPN site is active. | A failover is running or the pair is down; check the brokers. Clears when a node is confirmed active. |
+| `ha-conflict` | Two nodes of one site answer as active (or the held target ran out of time). | Fix the broker HA pair; this is a broker fault. See the conflict log lines below. |
+| `dr-conflict` | A replicated VPN is up at both sites. | Disable or demote the VPN at one site. See the conflict log lines below. |
+| `vpn-not-up` | The VPN is not up at the active site (or at the pinned site). | Enable the VPN at the site. If the VPN is missing from every reply, `vpn_absent` is 1: check the SEMP user's access and the VPN name. |
+| `standby-unavailable` | A route asks for a standby node or site that does not exist or is not usable. | Check the pair and the standby site; a standby slot that can never be provided is a config error. |
+
+### Reject reasons
+
+`connection_rejects_total` also counts the reasons of the accept path. The
+seven refusal reasons above are rejects too.
+
+| Reason | Meaning | What the operator does |
+| --- | --- | --- |
+| `source-denied` | A client outside the listener's `allow_sources`. Counted only here, never in `connections_total`; it takes no slot and causes no dial. The proxy sees the last hop's address, so behind a NAT or a load balancer the list sees the forwarder. | If the client should be served, add its network (or the forwarder's) to `allow_sources` of that listener and reload. If not, nothing: the list is working. A burst from an unknown address is a scan or a misrouted client. |
+| `source-not-routable` | A transparent listener got a loopback or link-local client; such a source cannot be used off-host. | Point local clients at a standard listener. |
+| `cap-global` | `limits.max_connections` reached. | Raise the cap (and the file-descriptor limit with it) or find the client that opens too many. |
+| `cap-listener` | The listener's `max_connections` reached. | As above, for that listener. |
+| `cap-source` | One client address reached `max_per_source` (clients behind one NAT share it). | Raise `max_per_source`, or find the client that leaks connections. |
+| `peek-slots` | All SNI peek slots of the listener are busy. | A flood of slow handshakes; check the clients and `peek_timeout`. |
+| `dial-slots` | All dial slots of the node are busy (`max_dials_per_node`). | The node is slow to accept; check it. |
+| `peek-timeout` | The client sent no complete ClientHello within `peek_timeout`. | Check the client and the network; a port scan looks like this. |
+| `not-tls` | The client did not speak TLS (a malformed hello, a close during the peek, more than 66 KiB without a hello). | The client talks plain text on a TLS listener; fix the client or the port. |
+| `no-sni` | TLS without an SNI and `no_sni: reject`. | Set the SNI in the client, or set `no_sni: default`. |
+| `unknown-sni` | An SNI that no route matches and `unknown_sni: reject`. | Add the route, or correct the client's host name. |
+| `handshake-timeout` | The handshake deadline ran out before the dial finished. | The node is slow or blackholed; check the dial errors and the node. |
+| `dial-failed` | The dial to the node failed; the dial error reason says why. | See the dial errors below. |
+
+### Dial errors
+
+`dial_errors_total` counts each failed address; a connection with a failed
+dial is also one `dial-failed` reject.
+
+| Reason | Meaning | What the operator does |
+| --- | --- | --- |
+| `refused` | The node refused the connection. | The broker is not listening on that port; check the service port and `backend_port`. |
+| `timeout` | The dial timed out. | A firewall drops the packets, or the node is down. On a transparent listener the return route from the broker to the client network must pass through this host. |
+| `port-exhausted` | No local port is free for the connection (`EADDRNOTAVAIL`). | Widen `ip_local_port_range`, lower the connection count, or move to a transparent listener. |
+| `other` | Any other error; the errno is in the log line. | Read the log line. |
+| `transparent-denied` | The socket option of a transparent dial was refused (`EPERM`): the process lacks `CAP_NET_RAW`. | Grant `CAP_NET_RAW` as the example for that runtime does. |
+| `no-address-family` | The client's address family has no node address, or the family is unusable. | Give the nodes an address of that family, or serve the client from a standard listener. |
+
+## Logs
+
+`log/slog` text handler to stderr, UTC, one `component` attribute per line,
+facts as attributes and fixed message texts. Broker text and VPN names are
+quoted attributes; broker text is cut to 256 bytes with invalid UTF-8
+replaced. No secret and no credential file value is logged; a credential
+error names the file path, never the content.
+
+| Level | Meaning |
+| --- | --- |
+| ERROR | Needs attention: a conflict, a rejected reload, rejected credentials (with the file paths), an excluded node, `semp-outage`, two nodes answering as one broker, a configured VPN absent from every reply, a cross-check that lasts `fall` rounds. |
+| WARN | Recoverable: probe failures by class (rate-limited), an activity text outside the five known, a cross-check, the start of `active-vpn-not-up`, a failed DNS lookup, resets by a cap. |
+| INFO | Lifecycle and every state change: verdicts, site results, VPN values and results, route targets, hold start and end, kept readings, the close of a conflict episode, the mate's view, the reload summary, shutdown steps. |
+| DEBUG | Per connection. |
+
+The startup summary is one INFO-level line that every `log.level` shows. It
+carries the version, commit, `instance` (the host name read at start), mode,
+group, config hash, admin bind, the listeners and the log settings.
+
+The conflict lines (R30): an ERROR at the opening of a conflict episode and
+at each return within it, naming the site or VPN, the held target (or "none:
+refused at once", or "none: refused at once, the pair was not seen as active
+and standby") and the deadline; a WARN, once per episode, in the first
+conflict round at or after the deadline in which the episode has a held
+target (none when nothing was held); an INFO at the close. The metric
+word is `conflict-held`, and the gauges are `site_hold_until_timestamp_seconds`
+and `vpn_conflict_hold_until_timestamp_seconds`.
+
+`log.connections` raises the per-connection lines to INFO: `off` leaves them
+at DEBUG, `errors` logs failed and rejected connections (rate-limited), `all`
+logs every close with the client address, listener, route, node, upstream
+local address, duration, bytes each way and close reason. `log.level` and
+`log.connections` apply to new lines after a reload.
+
+Rate limiting: every rate-limited line goes through one limiter that allows a
+line per key (node, request kind and class; listener and reason) and one
+minute. A repeated line inside the window is dropped; the counters carry the
+totals.
