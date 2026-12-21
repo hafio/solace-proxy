@@ -1,0 +1,49 @@
+# solace-proxy config: HA with DR on one site only (mode dr, 2 sites: site-a
+# has 2 nodes, site-b has 1).
+#
+# The two-node site follows its HA election; the one-node site has none, so
+# its single node is read like any node. Declare under vpns each VPN that a
+# listener or route uses. SEMP v1 is the only signal (probes.semp with both
+# credential files).
+#
+# Check it with:  solace-proxy check-config --config config-dr-mixed.yaml
+# Every key and its range: docs/configuration.md.
+version: 1
+mode: dr
+group: emea-prod
+
+sites:
+  - name: site-a
+    nodes:
+      - name: a1
+        host: broker-a1.dc1.example.internal
+      - name: a2
+        host: broker-a2.dc1.example.internal
+  - name: site-b
+    nodes:
+      - name: b1
+        host: broker-b1.dc2.example.internal
+
+probes:
+  semp:
+    username_file: /run/secrets/semp-username
+    password_file: /run/secrets/semp-password
+
+vpns:
+  - name: orders
+  - name: payments
+
+listeners:
+  - name: orders-smf
+    bind: "0.0.0.0:55555"
+    protocol: tcp
+    backend_port: 55555
+    vpn: orders
+  - name: payments-smf
+    bind: "0.0.0.0:55556"
+    protocol: tcp
+    backend_port: 55555
+    vpn: payments
+
+admin:
+  bind: "0.0.0.0:9900"

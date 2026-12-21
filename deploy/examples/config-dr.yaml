@@ -1,0 +1,79 @@
+# solace-proxy config: HA with DR (mode dr, 2 sites, 2 nodes each).
+#
+# Each site follows its own HA election; the proxy picks the active site per
+# VPN and the HA-active node there. One listener holds a shared TLS port and
+# routes by the SNI host name of the client. The VPN audit is not replicated:
+# it is pinned to site-a. Declare under vpns each VPN that a listener or
+# route uses. SEMP v1 is the only signal (probes.semp with both credential
+# files).
+#
+# Check it with:  solace-proxy check-config --config config-dr.yaml
+# Every key and its range: docs/configuration.md.
+version: 1
+mode: dr
+group: emea-prod
+
+sites:
+  - name: site-a
+    nodes:
+      - name: a1
+        host: broker-a1.dc1.example.internal
+      - name: a2
+        host: broker-a2.dc1.example.internal
+  - name: site-b
+    nodes:
+      - name: b1
+        host: broker-b1.dc2.example.internal
+      - name: b2
+        host: broker-b2.dc2.example.internal
+
+probes:
+  interval: 3s
+  rise: 2
+  fall: 2
+  semp:
+    scheme: https                # https; http needs allow_plaintext
+    timeout: 3s
+    username_file: /run/secrets/semp-username
+    password_file: /run/secrets/semp-password
+  tls:
+    ca_file: ""                  # PEM bundle; empty means the system roots
+    insecure_skip_verify: false  # named opt-in, warned at every load
+
+resolution:
+  hold: 15s
+
+vpns:
+  - name: orders                 # replicated (default)
+  - name: payments
+  - name: audit
+    pinned_site: site-a          # not replicated: always this site
+
+listeners:
+  - name: orders-smf
+    bind: "0.0.0.0:55555"
+    protocol: tcp
+    backend_port: 55555
+    vpn: orders
+    allow_sources: []            # [] = all sources
+  - name: audit-smf
+    bind: "0.0.0.0:55556"
+    protocol: tcp
+    backend_port: 55555
+    vpn: audit
+  - name: tls-shared
+    bind: "0.0.0.0:55443"
+    protocol: tcps
+    backend_port: 55443
+    sni:
+      peek_timeout: 5s
+      no_sni: reject             # reject | default
+      unknown_sni: reject
+      routes:
+        - host: orders.msg.example.com
+          vpn: orders
+        - host: "*.pay.example.com"
+          vpn: payments
+
+admin:
+  bind: "0.0.0.0:9900"

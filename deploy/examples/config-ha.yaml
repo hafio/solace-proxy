@@ -1,0 +1,46 @@
+# solace-proxy config: HA only (mode ha, 1 site, 2 nodes).
+#
+# The proxy dials whichever node is HA-active. No VPN is involved, so this
+# file has no vpns block and no vpn or sni key on a listener. SEMP v1 is the
+# only signal, so probes.semp with both credential files is required here as
+# in every mode.
+#
+# Check it with:  solace-proxy check-config --config config-ha.yaml
+# (add --files where the secrets are mounted). Every key and its range:
+# docs/configuration.md. The file is the same for every replica of the group.
+version: 1
+mode: ha
+group: emea-prod                 # label for logs and metrics
+
+sites:
+  - name: site-a
+    nodes:                       # exactly 2 in mode ha
+      - name: a1
+        host: broker-a1.dc1.example.internal   # data-plane address
+      - name: a2
+        host: broker-a2.dc1.example.internal
+
+probes:
+  interval: 3s                   # 2s..60s; a round closes at tick + interval - 1s
+  rise: 2                        # 2..10; a floor, not a tuning knob
+  fall: 2                        # 1..10
+  semp:                          # required in every mode
+    timeout: 3s                  # 1s..30s and at most 2 x interval - 1s
+    username_file: /run/secrets/semp-username
+    password_file: /run/secrets/semp-password
+
+resolution:
+  hold: 15s                      # 0..10m; times the hold of a silent target and the conflict hold
+
+listeners:
+  - name: smf
+    bind: "0.0.0.0:55555"        # port 1024..65535; publish a lower port from the runtime
+    protocol: tcp
+    backend_port: 55555
+  - name: smf-tls
+    bind: "0.0.0.0:55443"
+    protocol: tcps
+    backend_port: 55443
+
+admin:
+  bind: "0.0.0.0:9900"

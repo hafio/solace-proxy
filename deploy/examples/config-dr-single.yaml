@@ -1,0 +1,46 @@
+# solace-proxy config: DR only (mode dr, 2 sites, 1 node each).
+#
+# A replicated pair of brokers without HA redundancy: the proxy dials the
+# site at which the VPN of a route reads Up. Declare under vpns each VPN
+# that a listener or route uses. SEMP v1 is the only signal (probes.semp with
+# both credential files).
+#
+# Check it with:  solace-proxy check-config --config config-dr-single.yaml
+# Every key and its range: docs/configuration.md.
+version: 1
+mode: dr
+group: emea-prod
+
+sites:
+  - name: site-a
+    nodes:
+      - name: a1
+        host: broker-a1.dc1.example.internal
+  - name: site-b
+    nodes:
+      - name: b1
+        host: broker-b1.dc2.example.internal
+
+probes:
+  semp:
+    username_file: /run/secrets/semp-username
+    password_file: /run/secrets/semp-password
+
+vpns:                            # dr only
+  - name: orders
+  - name: payments
+
+listeners:
+  - name: orders-smf
+    bind: "0.0.0.0:55555"
+    protocol: tcp
+    backend_port: 55555
+    vpn: orders
+  - name: payments-smf
+    bind: "0.0.0.0:55556"
+    protocol: tcp
+    backend_port: 55555
+    vpn: payments
+
+admin:
+  bind: "0.0.0.0:9900"
