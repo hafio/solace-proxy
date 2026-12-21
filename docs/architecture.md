@@ -217,9 +217,14 @@ What exists so far, and what each package must not do:
   target-change log line and `route_target_changes_total`; `app` wraps the
   recorder (`counting`) to give `/status` its per-route count from the same
   event. The round results go straight into `Store.Apply`, which is safe for
-  concurrent use and never blocks past the prober's `Close`. WO-13b replaces
-  the body of `stop` with the shutdown sequence of design 8, and WO-14 adds
-  the reload triggers; the pieces that start once (route tables, heartbeats,
+  concurrent use and never blocks past the prober's `Close`. `stop` (`stop.go`)
+  runs the shutdown sequence of design 8 on the control clock -- not ready,
+  `pre_stop_delay`, close the listening sockets, `drain_timeout`, then
+  `registry.CloseAll(close_spread)` and a final wait of 2 s -- before the
+  teardowns run in reverse start order, so the admin endpoint and the probe
+  rounds run through it; the accept loops' heartbeats leave `/healthz` once
+  the loops have ended on purpose; a further signal is a logged no-op (E70).
+  WO-14 adds the reload triggers; the pieces that start once (route tables, heartbeats,
   the probe settings, the status header) are the ones it will feed.
   `healthcheck` (`health.go`) reads only `admin.bind` from the config
   (`config.AdminBind`) and asks `/readyz`. Two clocks: the control clock also

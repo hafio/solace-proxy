@@ -5,13 +5,30 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/hafio/solace-proxy/internal/model"
 )
 
-// stopBound bounds each wait of the stop, on the process clock, so that a
-// stuck connection, accept loop or endpoint cannot keep the process from
-// ending. WO-13b replaces the figure with the shutdown settings of design 8
-// (pre_stop_delay, drain_timeout, close_spread).
+// stopBound bounds each wait for a piece of the process itself to end (an
+// accept loop, the admin endpoint, a connection of a start that failed), on
+// the process clock, so that a stuck piece cannot keep the process from
+// ending. The waits of the shutdown sequence have their own settings.
 const stopBound = 10 * time.Second
+
+// finalBound is how long the shutdown waits, after the close of the rest
+// (step 5), for the stopped connections to end. What is still open then is
+// the remainder of design 8: a direction blocked on a peer that does not read.
+const finalBound = 2 * time.Second
+
+// The steps of the shutdown, as the log names them.
+const (
+	stepNotReady      = "not-ready"
+	stepPreStop       = "pre-stop-delay"
+	stepCloseListener = "close-listeners"
+	stepDrain         = "drain"
+	stepCloseRest     = "close-rest"
+	stepFinalWait     = "final-wait"
+)
 
 // onStop registers the teardown of a piece that start has brought up.
 func (a *instance) onStop(fn func() error) { a.teardown = append(a.teardown, fn) }
@@ -29,29 +46,130 @@ func (a *instance) unwind() error {
 	return errors.Join(errs...)
 }
 
-// stop ends the run: /readyz turns to "draining", then every piece comes down
-// in the reverse of the start order -- the accept loops and the connections,
-// the admin endpoint, the probe rounds, the sockets. Each wait is bounded.
-// This is the stop that WO-13a needs; design 8's shutdown sequence (WO-13b)
-// replaces its body.
+// stop ends the run: the shutdown sequence of design 8 (shutdown below), then
+// every piece comes down in the reverse of the start order -- the accept
+// loops, the admin endpoint, the probe rounds, the sockets. The admin
+// endpoint and the probe rounds therefore run through the whole sequence.
+// A second call does nothing.
 func (a *instance) stop() error {
-	a.ready.draining.Store(true)
-	return a.unwind()
+	if a.drained {
+		return nil
+	}
+	err := a.shutdown()
+	a.drained = true
+	return errors.Join(err, a.unwind())
 }
 
-// closeLoops closes the listening sockets, stops every open connection and
-// waits, bounded, for them and for the accept loops to end.
-func (a *instance) closeLoops() error {
+// shutdown is design 8's shutdown on the control clock. A setting of 0s skips
+// its wait without a timer. The only error is a piece of the process itself
+// that did not end; connections still open at the end are the remainder and
+// only a WARN.
+func (a *instance) shutdown() error {
+	sd := a.cfg.Shutdown
+
+	// 1. Not ready. This is also the fact that shutdown has started, which a
+	// reload trigger will test (WO-14).
+	a.step.Store(stepNotReady)
+	a.ready.draining.Store(true)
+	a.log.Info("shutdown: not ready", "step", stepNotReady, "pre_stop_delay", sd.PreStopDelay,
+		"drain_timeout", sd.DrainTimeout, "close_spread", sd.CloseSpread)
+
+	// 2. Wait while still accepting: the accept loops, the probe rounds and
+	// the state store run on.
+	a.step.Store(stepPreStop)
+	a.sleep(sd.PreStopDelay)
+	a.log.Info("shutdown: waited while still accepting", "step", stepPreStop, "pre_stop_delay", sd.PreStopDelay)
+
+	// 3. Close the listening sockets; the loops that ended on purpose are no
+	// longer watched by /healthz, or a long drain would turn it stale.
+	a.step.Store(stepCloseListener)
+	err := a.bounded("the end of the accept loops", a.closeSockets)
+	a.beats.set([]model.Heartbeat{a.runnerBeat, a.watchdogBeat})
+	a.log.Info("shutdown: listening sockets closed", "step", stepCloseListener, "listeners", len(a.loops))
+
+	// 4. Wait for the connections to end.
+	a.step.Store(stepDrain)
+	openAtStart := a.registry.OpenTotal()
+	a.awaitIdle(sd.DrainTimeout)
+	openAtEnd := a.registry.OpenTotal()
+	a.log.Info("shutdown: drain over", "step", stepDrain, "drain_timeout", sd.DrainTimeout,
+		"open_at_start", openAtStart, "ended", openAtStart-openAtEnd, "open_at_end", openAtEnd)
+
+	// 5. Close the rest, spread over close_spread, then wait for them.
+	a.step.Store(stepCloseRest)
+	closed := a.registry.CloseAll(sd.CloseSpread)
+	a.step.Store(stepFinalWait)
+	a.awaitIdle(finalBound)
+	left := a.registry.OpenTotal()
+	a.log.Info("shutdown: the rest closed", "step", stepCloseRest, "close_spread", sd.CloseSpread,
+		"closed", closed, "open_at_end", left)
+	if left > 0 {
+		a.log.Warn("shutdown: connections are still open after the close; a direction is blocked on a peer that does not read, so the process ends anyway",
+			"open", left, "waited", finalBound)
+	}
+	return err
+}
+
+// closeSockets closes every listening socket and returns when the accept
+// loops have ended. Established connections go on.
+func (a *instance) closeSockets(context.Context) error {
 	var errs []error
 	for _, l := range a.loops {
 		errs = append(errs, l.Close())
+	}
+	return errors.Join(errs...)
+}
+
+// sleep waits d on the control clock; 0 or less does not wait.
+func (a *instance) sleep(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	t := a.p.Clock.NewTimer(d)
+	defer t.Stop()
+	<-t.C()
+}
+
+// awaitIdle waits up to d on the control clock for no connection to be open
+// and reports whether none is. A d of 0 or less checks without waiting.
+func (a *instance) awaitIdle(d time.Duration) bool {
+	if d <= 0 {
+		return a.registry.OpenTotal() == 0
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	timer := a.p.Clock.NewTimer(d)
+	defer timer.Stop()
+	done := make(chan struct{})
+	go func() {
+		// Wait returns nil when no connection is open; its only error is
+		// this wait giving up (ctx is cancelled on return), which the timer
+		// branch has reported already.
+		_ = a.registry.Wait(ctx)
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-timer.C():
+		return false
+	}
+}
+
+// closeLoops is the teardown of the accept loops. After a shutdown it only
+// makes sure the sockets are closed. When a start failed half way it also
+// stops every connection and waits, bounded, for them and for the loops.
+func (a *instance) closeLoops() error {
+	errs := []error{a.bounded("the end of the accept loops", a.closeSockets)}
+	if a.drained {
+		return errors.Join(errs...)
 	}
 	// From here on a connection that was accepted but not admitted yet is
 	// stopped by the registry at once, so nothing new stays open.
 	a.registry.CloseAll(0)
 	errs = append(errs,
 		a.bounded("the wait for open connections", a.registry.Wait),
-		a.bounded("the end of the accept loops", a.waitLoops))
+		a.bounded("the end of the accept loops and their connections", a.waitLoops))
 	return errors.Join(errs...)
 }
 

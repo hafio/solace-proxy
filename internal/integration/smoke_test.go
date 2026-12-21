@@ -62,6 +62,10 @@ limits:
   fd_check: warn
 admin:
   bind: "127.0.0.1:9900"
+shutdown:
+  pre_stop_delay: 0s
+  drain_timeout: 0s
+  close_spread: 0s
 `
 
 // logBuffer is a log writer that the test reads while the proxy writes.
@@ -305,10 +309,12 @@ func TestSmokeStatusShowsARealListenerThatRelaysToTheActiveNode(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatalf("Run did not return within 30s of the stop\nlog:\n%s", logs.String())
 	}
-	_, err = bufio.NewReader(c).ReadString('\n')
-	var timeout net.Error
-	if err == nil || (errors.As(err, &timeout) && timeout.Timeout()) {
-		t.Errorf("the client connection stayed open after the stop: %v", err)
+	// The stop is graceful: the client sees a FIN, not a reset or a timeout.
+	if err := c.SetReadDeadline(time.Now().Add(testkit.Wait)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = bufio.NewReader(c).ReadString('\n'); err != io.EOF {
+		t.Errorf("the client connection saw %v after the stop, want a clean close (io.EOF)", err)
 	}
 	if _, err := net.DialTimeout("tcp", proxyAddr, time.Second); err == nil {
 		t.Errorf("the listener still accepts after the stop")

@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"net"
-	"net/netip"
 	"os"
 	"strings"
 	"syscall"
@@ -105,53 +104,28 @@ func TestRunStopsAndFailsWhenTheAdminEndpointFails(t *testing.T) {
 	socketClosed(t, r.sock("127.0.0.1:55555"))
 }
 
-func TestStopIsBoundedWhenAConnectionNeverEnds(t *testing.T) {
+func TestBoundedGivesUpAtStopBoundAndSaysWhatWasRunning(t *testing.T) {
 	r := newRig(t, baseConfig)
 	a := r.up()
-	// An admitted connection whose close function does nothing never leaves
-	// the registry, as a connection stuck in a write would not.
-	entry, reason := a.registry.Admit(proxy.Admission{
-		Listener: "smf", Client: netip.MustParseAddrPort("192.0.2.1:4000"),
-		Close: func() {}, MaxConnections: 10,
-	})
-	if entry == nil {
-		t.Fatalf("Admit refused: %v", reason)
-	}
-	stopped := make(chan error, 1)
-	go func() { stopped <- a.stop() }()
+	block := make(chan struct{})
+	t.Cleanup(func() { close(block) })
+	errc := make(chan error, 1)
+	go func() { errc <- a.bounded("the test wait", func(context.Context) error { <-block; return nil }) }()
 	r.clock.awaitTimer(t, stopBound)
 	r.clock.Advance(stopBound)
-	select {
-	case err := <-stopped:
-		if err == nil || !strings.Contains(err.Error(), "the wait for open connections did not end within 10s") {
-			t.Fatalf("stop = %v, want the bounded wait's error", err)
-		}
-	case <-time.After(testkit.Wait):
-		t.Fatalf("stop did not return after its bound passed")
+	if err := await(t, errc); err == nil || !strings.Contains(err.Error(), "the test wait did not end within 10s") {
+		t.Fatalf("bounded = %v, want the error that names the wait and the bound", err)
 	}
-	if !a.ready.Readiness().Draining {
-		t.Errorf("a stop did not report draining")
-	}
-	socketClosed(t, r.sock("127.0.0.1:55555"))
 }
 
 func TestWaitReportsAStopThatDidNotComplete(t *testing.T) {
 	r := newRig(t, baseConfig)
 	a := r.up()
-	if entry, reason := a.registry.Admit(proxy.Admission{
-		Listener: "smf", Client: netip.MustParseAddrPort("192.0.2.1:4000"),
-		Close: func() {}, MaxConnections: 10,
-	}); entry == nil {
-		t.Fatalf("Admit refused: %v", reason)
-	}
+	a.onStop(func() error { return errors.New("a piece did not end") })
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	done := make(chan error, 1)
-	go func() { done <- a.wait(ctx, nil) }()
-	r.clock.awaitTimer(t, stopBound)
-	r.clock.Advance(stopBound)
-	err := await(t, done)
-	if err == nil || !strings.Contains(err.Error(), "did not end within 10s") {
+	err := await(t, runWait(a, ctx, nil))
+	if err == nil || !strings.Contains(err.Error(), "a piece did not end") {
 		t.Fatalf("wait = %v, want the stop's error", err)
 	}
 	if got := r.log.lines("level=ERROR", "stop did not complete"); len(got) != 1 {
@@ -160,6 +134,13 @@ func TestWaitReportsAStopThatDidNotComplete(t *testing.T) {
 	if got := r.log.lines("msg=stopped"); len(got) != 0 {
 		t.Errorf("a stop that did not complete logged stopped")
 	}
+}
+
+// runWait runs a.wait on a goroutine and returns the channel of its result.
+func runWait(a *instance, ctx context.Context, signals <-chan os.Signal) <-chan error {
+	done := make(chan error, 1)
+	go func() { done <- a.wait(ctx, signals) }()
+	return done
 }
 
 func TestStopTwiceDoesNothingTheSecondTime(t *testing.T) {

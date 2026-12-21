@@ -138,7 +138,18 @@ func (a *instance) wait(ctx context.Context, signals <-chan os.Signal) error {
 		cause = "admin endpoint failed"
 	}
 	a.log.Info("stopping", "cause", cause)
-	err := a.stop()
+	stopped := make(chan error, 1)
+	go func() { stopped <- a.stop() }()
+	var err error
+	for done := false; !done; {
+		select {
+		case err = <-stopped:
+			done = true
+		case s := <-signals:
+			// A further signal does not shorten the sequence (design 7 and 8).
+			a.log.Info("shutdown is running; the signal is ignored", "signal", s.String(), "step", a.step.Load())
+		}
+	}
 	if err != nil {
 		a.log.Error("stop did not complete", "err", err)
 	} else {

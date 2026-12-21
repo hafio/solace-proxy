@@ -285,12 +285,49 @@ config, among them `fall * interval + hold` above 120 s.
 A SIGHUP is ignored until the reload is built (WO-14); it does not end the
 process.
 
-A SIGINT or SIGTERM, or the end of the admin endpoint, stops the process:
-`/readyz` reports `draining`, the listening sockets close, every open
-connection is stopped, and the probe rounds and the admin endpoint end. Each
-wait is bounded (10 s); one that runs out is an ERROR and exit code 1. The
-`pre_stop_delay`, `drain_timeout` and `close_spread` of design 8 are not
-applied yet (WO-13b).
+### Shutdown
+
+A SIGINT or SIGTERM, a cancelled context or the end of the admin endpoint
+starts the same sequence (design 8), timed on the process clock with the
+three `shutdown` settings:
+
+1. `/readyz` answers 503 `draining` at once.
+2. The proxy waits `shutdown.pre_stop_delay` and keeps accepting: a client
+   that connects in this window is served as usual, the probe rounds run on.
+3. The listening sockets close and the accept loops end.
+4. The proxy waits up to `shutdown.drain_timeout` for the open connections to
+   end; it goes on at once when none is open.
+5. The rest are stopped gracefully (a FIN on both legs after the last
+   relayed byte), spread evenly over `shutdown.close_spread`: with 100
+   connections and 5 s, one every 50 ms, the first at once.
+
+Then the probe rounds, the admin endpoint and the sockets come down. The admin
+endpoint stays up through all five steps, so `/readyz` and `/metrics` can be
+read during the drain, and `/healthz` stays 200: the accept loops, which ended
+on purpose, are no longer watched. A setting of `0s` skips its wait. A further
+SIGINT or SIGTERM while this runs is one INFO line ("the signal is ignored")
+naming the step, and changes nothing.
+
+The log shows one INFO line per step (component `app`, attribute `step`):
+`shutdown: not ready` (the three settings), `shutdown: waited while still
+accepting`, `shutdown: listening sockets closed` (`listeners`), `shutdown:
+drain over` (`drain_timeout`, `open_at_start`, `ended`, `open_at_end`) and
+`shutdown: the rest closed` (`close_spread`, `closed`, `open_at_end`), then
+`stopping` and `stopped` around them. After the close of the rest the proxy
+waits at most 2 s for the stopped connections to end. A connection that is
+still open then is blocked writing to a peer that does not read: one WARN
+`connections are still open after the close` with the count, and the process
+ends; this alone does not change the exit code. Exit code 0 follows a clean
+stop; 1 follows a piece of the process itself that did not end within 10 s (an
+accept loop or the admin endpoint, an ERROR `stop did not complete`) or a
+failed admin endpoint.
+
+The orchestrator's kill timeout must exceed `pre_stop_delay + drain_timeout +
+close_spread` plus a few seconds for the pieces to end (2 s for the stopped
+connections and the stops of the loops, the admin endpoint and the probe
+rounds); otherwise the orchestrator kills the process in the middle of the
+sequence. Kubernetes: `terminationGracePeriodSeconds`; Compose: `stop_grace_period`;
+quadlet: `TimeoutStopSec=`.
 
 The conflict lines (R30): an ERROR at the opening of a conflict episode and
 at each return within it, naming the site or VPN, the held target (or "none:

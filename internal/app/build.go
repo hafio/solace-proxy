@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/hafio/solace-proxy/internal/admin"
@@ -59,6 +60,11 @@ type instance struct {
 
 	socks []proxy.Socket
 	loops []*proxy.Listener
+
+	// step is the step of the shutdown in progress, for the line that a
+	// further signal gets; drained is set when the shutdown sequence is over.
+	step    atomic.Value
+	drained bool
 
 	// teardown holds one function per piece that start brought up, in start
 	// order; a stop, and a start that fails half way, run them last first.

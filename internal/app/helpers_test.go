@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hafio/solace-proxy/internal/config"
 	"github.com/hafio/solace-proxy/internal/model"
 	"github.com/hafio/solace-proxy/internal/proxy"
 	"github.com/hafio/solace-proxy/internal/secret"
@@ -284,7 +285,12 @@ func (r *rig) up() *instance {
 	if err != nil {
 		r.t.Fatalf("start: %v\nlog:\n%s", err, r.log.String())
 	}
-	r.t.Cleanup(func() { _ = a.stop() })
+	r.t.Cleanup(func() {
+		// A test that leaves a connection open must not wait out the
+		// shutdown settings on a clock that stands still.
+		a.cfg.Shutdown = config.ShutdownSpec{}
+		_ = a.stop()
+	})
 	return a
 }
 

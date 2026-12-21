@@ -172,6 +172,23 @@ func TestBindFailuresTakeDownWhatWasBound(t *testing.T) {
 		socketClosed(t, r.sock(""))
 		socketClosed(t, r.sock("127.0.0.1:55556"))
 	})
+	t.Run("a later accept loop cannot start after an earlier one has", func(t *testing.T) {
+		r := newRig(t, baseConfig)
+		cfg, err := config.Parse([]byte(baseConfig))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Listeners[1].Bind = "" // Parse never lets this through; the accept loop refuses it
+		_, err = up(context.Background(), r.proc, cfg, "hash")
+		if err == nil || !strings.Contains(err.Error(), "start failed at accept loops") || !strings.Contains(err.Error(), `listener "smf2"`) {
+			t.Fatalf("error = %v", err)
+		}
+		// The first listener's loop was running: the teardown of a failed
+		// start closes its socket and waits for the loop to end.
+		socketClosed(t, r.sock(adminBind))
+		socketClosed(t, r.sock("127.0.0.1:55555"))
+		socketClosed(t, r.sock(""))
+	})
 	t.Run("probe rounds cannot start", func(t *testing.T) {
 		r := newRig(t, baseConfig)
 		// The config load reads the username and the password; the prober's
