@@ -33,7 +33,7 @@ networks to (A10), not the product.
 | `design.md` | Target design: config, probes, state machine, data plane, reload, security, artifacts, capacity |
 | `work-orders.md` | The work orders: inputs, deliverables, tests, gates, agent level |
 | `lab-spike.md` | Lab protocol the human runs to capture fixtures and confirm unknowns |
-| `scenarios.md` | Signal logic (SEMP v1 the only signal, one 15 s hold, readiness dropped): signals, numbered rules, scenario timelines, the agent defaults left for the human (O5) (2026-12-17; revised 2026-12-18, H34 and R30, 2026-12-19, review fixes, and 2026-12-20, H39 to H41; governs the signal logic) |
+| `scenarios.md` | Signal logic (SEMP v1 the only signal, one 15 s hold, readiness dropped): signals, numbered rules, scenario timelines, the agent defaults left for the human (O5) (2026-12-17; revised 2026-12-18, H34 and R30, 2026-12-19, review fixes, and 2026-12-20, H39 to H41; governs the signal logic). Its readable account for the human's review is `docs/behaviour.md` (2026-12-21), which is brought up to date with every change of a rule or a scenario |
 | `licence.md` | The licence of the project (H36): why not the Business Source License, what the custom text does, the text itself (written to `LICENSE` by WO-01), the agent's choices LC1 to LC8, the costs |
 
 A reading copy for the human (the explanation document) is kept outside the
