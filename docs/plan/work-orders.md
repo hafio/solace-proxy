@@ -1282,9 +1282,12 @@ out lighter or heavier (H20); the change is stated in that work order.
 - Carried from the review of WO-12 (2026-12-22): the secret test of
   `internal/admin` can only catch an echo of the request, because no
   `model` type can hold a secret. The end-to-end property belongs here: a
-  planted SEMP password, user name and credential file path appear in no
-  `/status` or `/metrics` response and in no log line of a whole run
-  against the fake brokers, the auth failure and the reload included.
+  planted SEMP password and user name appear in no `/status` or `/metrics`
+  response and in no log line of a whole run against the fake brokers, the
+  auth failure and the reload included; a planted credential file path
+  appears in no `/status` or `/metrics` response, and in the log only in
+  the lines that design 4.1 and 9 name (the first rejected credential of a
+  node, a credential file that cannot be read).
 - Gate: standard.
 - Then: the human runs `/code-review high` in a T1 session (phase F).
 
