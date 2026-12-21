@@ -1160,7 +1160,7 @@ out lighter or heavier (H20); the change is stated in that work order.
 
 ### WO-13a App wiring, startup, self-checks
 
-- Tier: T1. Depends on: WO-06 to WO-12.
+- Tier: T1 by plan; written on T2 and reviewed on T1 afterwards (H20). Depends on: WO-06 to WO-12.
 - Design: 8, 11, 12.
 - Read first: `../msg-utility/go-web-proxy/main.go:365-399` (process struct
   of injected seams).

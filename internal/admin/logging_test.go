@@ -209,3 +209,45 @@ func TestStartupSummaryCutsHostileInstance(t *testing.T) {
 		t.Errorf("hostile instance name shaped the line: %q", out)
 	}
 }
+
+func TestBaseLoggerCarriesNoComponentAndFollowsTheSameLevelAndLimiter(t *testing.T) {
+	l, buf, _ := newLogging(t, slog.LevelWarn, model.LogConnectionsOff)
+	base := l.Base()
+	base.Info("quiet-base")
+	if strings.Contains(buf.String(), "quiet-base") {
+		t.Fatal("an INFO line passed the warn level through Base")
+	}
+	base.Warn("loud-base")
+	l.Logger("probe").Warn("loud-component")
+	var baseLine, compLine string
+	for _, line := range strings.Split(buf.String(), "\n") {
+		switch {
+		case strings.Contains(line, "msg=loud-base"):
+			baseLine = line
+		case strings.Contains(line, "msg=loud-component"):
+			compLine = line
+		}
+	}
+	if baseLine == "" || compLine == "" {
+		t.Fatalf("lines missing from the log:\n%s", buf.String())
+	}
+	if strings.Contains(baseLine, "component=") {
+		t.Errorf("a Base line carries a component attribute: %s", baseLine)
+	}
+	if strings.Count(compLine, "component=probe") != 1 {
+		t.Errorf("a Logger line must carry component once: %s", compLine)
+	}
+	// An Apply moves the level of Base as it moves that of Logger.
+	if err := l.Apply(LogConfig{Level: slog.LevelDebug, Connections: model.LogConnectionsOff}); err != nil {
+		t.Fatal(err)
+	}
+	base.Debug("now-visible")
+	if !strings.Contains(buf.String(), "msg=now-visible") {
+		t.Errorf("Base did not follow the new level:\n%s", buf.String())
+	}
+	// The limiter is the one of the Logging value, shared by every logger.
+	lim := l.Limiter()
+	if !lim.Allow("base|key") || lim.Allow("base|key") {
+		t.Error("the shared limiter does not rate-limit a repeated key")
+	}
+}

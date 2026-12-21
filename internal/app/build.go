@@ -1,0 +1,355 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/hafio/solace-proxy/internal/admin"
+	"github.com/hafio/solace-proxy/internal/config"
+	"github.com/hafio/solace-proxy/internal/metrics"
+	"github.com/hafio/solace-proxy/internal/model"
+	"github.com/hafio/solace-proxy/internal/probe"
+	"github.com/hafio/solace-proxy/internal/proxy"
+	"github.com/hafio/solace-proxy/internal/state"
+)
+
+// instance is one running proxy: what start built and stop takes down.
+type instance struct {
+	p    Process
+	cfg  *config.Config
+	hash string
+
+	// logging is the process's logging; base is its logger without a
+	// component attribute, for the packages that add their own, and log is the
+	// logger of this package.
+	logging *admin.Logging
+	base    *slog.Logger
+	log     *slog.Logger
+
+	rec    *metrics.Recorder
+	counts *counting
+	host   string
+
+	store        *state.Store
+	ready        *readiness
+	beats        *beats
+	runnerBeat   model.Heartbeat
+	watchdogBeat model.Heartbeat
+
+	tableStore *proxy.RouteTableStore
+	relayer    *proxy.Relayer
+	registry   *proxy.Registry
+	handler    *proxy.Handler
+
+	prober *probe.Prober
+
+	admin     *admin.Server
+	adminSock proxy.Socket
+	// adminErr carries the failure of the admin endpoint's own listener;
+	// adminDone is closed when Serve has returned.
+	adminErr  chan error
+	adminDone chan struct{}
+
+	socks []proxy.Socket
+	loops []*proxy.Listener
+
+	// teardown holds one function per piece that start brought up, in start
+	// order; a stop, and a start that fails half way, run them last first.
+	teardown []func() error
+}
+
+// step is one named stage of the start. Naming it lets the error say which
+// stage failed, and keeps the stages in the order of design 8: load the
+// config, self-checks, bind, start the rounds, ready.
+type step struct {
+	name string
+	run  func() error
+}
+
+// start loads the config and brings every piece up (design 8: load config,
+// self-checks, bind, start rounds). A config that cannot be read, parsed or
+// resolved stops it before anything starts.
+func start(ctx context.Context, p Process) (*instance, error) {
+	if err := p.validate(); err != nil {
+		return nil, err
+	}
+	raw, err := p.ReadFile(p.ConfigPath)
+	if err != nil {
+		return nil, fmt.Errorf("app: cannot read the config file %q: %w; check the path given with --config and that the file is mounted", p.ConfigPath, err)
+	}
+	cfg, err := config.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%w\napp: the config file %q has problems; fix every line above and start again", err, p.ConfigPath)
+	}
+	if _, err := config.ResolveFiles(cfg, p.Files); err != nil {
+		return nil, fmt.Errorf("%w\napp: a file that the config file %q names cannot be read; fix every line above and start again", err, p.ConfigPath)
+	}
+	return up(ctx, p, cfg, config.Hash(raw))
+}
+
+// up brings the pieces up in order. When a stage fails the pieces already up
+// are taken down again and the error says which stage failed.
+func up(ctx context.Context, p Process, cfg *config.Config, hash string) (*instance, error) {
+	a := &instance{p: p, cfg: cfg, hash: hash, adminErr: make(chan error, 1), adminDone: make(chan struct{})}
+	for _, s := range a.steps(ctx) {
+		if err := s.run(); err != nil {
+			// The pieces that are up come down again; the start's own error is
+			// the one to report, so what the unwind adds is dropped.
+			_ = a.unwind()
+			return nil, fmt.Errorf("app: start failed at %s: %w", s.name, err)
+		}
+	}
+	return a, nil
+}
+
+// steps lists the stages of the start, in order.
+func (a *instance) steps(ctx context.Context) []step {
+	return []step{
+		{"logging", a.openLogging},
+		{"metrics", a.openMetrics},
+		{"startup summary", a.announce},
+		{"self-checks", a.selfChecks},
+		{"state store", a.openState},
+		{"route tables", a.openTables},
+		{"relayer", a.openRelayer},
+		{"registry", a.openRegistry},
+		{"connection handler", a.openHandler},
+		{"prober", a.openProber},
+		{"admin endpoint", a.openAdmin},
+		{"admin bind", func() error { return a.bindAdmin(ctx) }},
+		{"listener bind", func() error { return a.bindListeners(ctx) }},
+		{"probe rounds", a.startProber},
+		{"admin serve", func() error { return a.serveAdmin(ctx) }},
+		{"accept loops", a.startLoops},
+		{"ready", a.markBound},
+	}
+}
+
+func (a *instance) openLogging() (err error) {
+	a.logging, err = admin.NewLogging(a.p.LogWriter, a.p.Clock, admin.LogConfig{Level: logLevel(a.cfg.Log.Level), Connections: a.cfg.Log.Connections})
+	if err == nil {
+		a.base = a.logging.Base()
+		a.log = a.logging.Logger("app")
+	}
+	return err
+}
+
+func (a *instance) openMetrics() (err error) {
+	a.rec, err = metrics.New(metrics.NewRegistry(), a.onDrop)
+	a.counts = newCounting(a.rec)
+	return err
+}
+
+// onDrop is the metrics drop hook: a bad metric call is a bug in the program,
+// so it is logged, once per window through the shared limiter.
+func (a *instance) onDrop(err error) {
+	if a.logging.Limiter().Allow("metric-dropped") {
+		a.log.Warn("a metric call was dropped; this is a bug, report it", "err", err)
+	}
+}
+
+func (a *instance) openState() (err error) {
+	a.store, err = state.New(state.Deps{
+		Clock:    a.p.Clock,
+		Recorder: a.counts,
+		Logger:   a.base,
+		Limiter:  a.logging.Limiter(),
+		Settings: stateSettings(a.cfg),
+	})
+	if err == nil {
+		a.ready = &readiness{snaps: a.store}
+		a.runnerBeat = model.NewHeartbeat("rounds", a.p.Clock)
+		a.watchdogBeat = model.NewHeartbeat("watchdog", a.p.Clock)
+		a.beats = &beats{}
+		a.beats.set([]model.Heartbeat{a.runnerBeat, a.watchdogBeat})
+	}
+	return err
+}
+
+func (a *instance) openTables() error {
+	tables, err := proxy.NewRouteTables(a.cfg.Listeners)
+	if err != nil {
+		return err
+	}
+	// The settings are required: a table set without them admits nothing.
+	a.tableStore = proxy.NewRouteTableStore(tables.WithSettings(proxySettings(a.cfg)))
+	return nil
+}
+
+func (a *instance) openRelayer() (err error) {
+	a.relayer, err = proxy.NewRelayer(proxy.RelayOptions{Clock: a.p.WallClock, HalfCloseTimeout: a.cfg.Limits.HalfCloseTimeout})
+	return err
+}
+
+func (a *instance) openRegistry() (err error) {
+	a.registry, err = proxy.NewRegistry(proxy.RegistryOptions{Clock: a.p.WallClock, Recorder: a.rec})
+	return err
+}
+
+func (a *instance) openHandler() (err error) {
+	a.handler, err = proxy.NewHandler(proxy.HandlerOptions{
+		Clock:     a.p.WallClock,
+		Recorder:  a.rec,
+		Logger:    a.base,
+		Limiter:   a.logging.Limiter(),
+		Snapshots: a.store,
+		Tables:    a.tableStore,
+		Registry:  a.registry,
+		Relayer:   a.relayer,
+		Dialer:    a.p.Dialer,
+	})
+	return err
+}
+
+func (a *instance) openProber() (err error) {
+	d := probe.Deps{
+		Clock:        a.p.Clock,
+		Recorder:     a.rec,
+		Logger:       a.base,
+		Limiter:      a.logging.Limiter(),
+		Resolver:     a.p.Resolver,
+		Snapshots:    a.store,
+		RunnerBeat:   a.runnerBeat,
+		WatchdogBeat: a.watchdogBeat,
+	}
+	d.Sink = a.sink
+	d.LoadSecret = a.p.Files.Secret
+	a.prober, err = probe.New(d)
+	return err
+}
+
+// sink takes the round results of the prober into the state store. The store
+// serialises Apply under one mutex and never waits on anything else, so the
+// sink is safe for concurrent use (the runner and the watchdog both call it)
+// and cannot block past the prober's Close (design 4.2, E57).
+func (a *instance) sink(r model.RoundResult) { a.store.Apply(r) }
+
+func (a *instance) openAdmin() (err error) {
+	a.admin, err = admin.New(admin.Deps{
+		Snapshots:  a.store,
+		Status:     a,
+		Listeners:  statusSource{inner: a.handler, counts: a.counts},
+		Heartbeats: a.beats,
+		Readiness:  a.ready,
+		Metrics:    a.rec.Handler(),
+		Clock:      a.p.Clock,
+		Interval:   a.probeInterval,
+		Pprof:      a.cfg.Admin.Pprof,
+		Logger:     a.base,
+	})
+	return err
+}
+
+// probeInterval is the interval in force, which /healthz measures staleness
+// against. WO-14 makes it follow a reload.
+func (a *instance) probeInterval() time.Duration { return a.cfg.Probes.Interval }
+
+// StatusHeader implements model.StatusSource: the top of /status.
+func (a *instance) StatusHeader() model.StatusHeader {
+	return model.StatusHeader{
+		Build:      a.p.Build,
+		Instance:   a.host,
+		Mode:       a.cfg.Mode,
+		Group:      a.cfg.Group,
+		Readiness:  a.ready.Readiness(),
+		ConfigHash: a.hash,
+	}
+}
+
+func (a *instance) bindAdmin(ctx context.Context) error {
+	sock, err := a.p.Listen(ctx, a.cfg.Admin.Bind, a.cfg.Keepalive.Client)
+	if err != nil {
+		return fmt.Errorf("admin.bind: %w", err)
+	}
+	a.adminSock = sock
+	a.onStop(closer(sock))
+	return nil
+}
+
+func (a *instance) bindListeners(ctx context.Context) error {
+	for _, l := range a.cfg.Listeners {
+		sock, err := a.p.Listen(ctx, l.Bind, a.cfg.Keepalive.Client)
+		if err != nil {
+			return fmt.Errorf("listener %q: %w", l.Name, err)
+		}
+		a.socks = append(a.socks, sock)
+		a.onStop(closer(sock))
+	}
+	return nil
+}
+
+// closer closes a socket that an accept loop or the admin server may have
+// closed already: the second close fails with "use of closed network
+// connection", which says nothing new.
+func closer(s proxy.Socket) func() error {
+	return func() error {
+		_ = s.Close()
+		return nil
+	}
+}
+
+func (a *instance) startProber() error {
+	if err := a.prober.Start(probeSettings(a.cfg)); err != nil {
+		return err
+	}
+	a.onStop(func() error {
+		a.prober.Close()
+		return nil
+	})
+	return nil
+}
+
+// serveAdmin serves the admin endpoint on the bound socket. The context that
+// ends it is not the run's: the endpoint stays up through the stop, so that
+// /readyz can say "draining", and ends with its own teardown.
+func (a *instance) serveAdmin(ctx context.Context) error {
+	sctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	go func() {
+		defer close(a.adminDone)
+		if err := a.admin.Serve(sctx, a.adminSock); err != nil {
+			a.adminErr <- err
+		}
+	}()
+	a.onStop(func() error {
+		cancel()
+		return a.bounded("the admin endpoint", func(context.Context) error {
+			<-a.adminDone
+			return nil
+		})
+	})
+	return nil
+}
+
+func (a *instance) startLoops() error {
+	a.onStop(a.closeLoops)
+	list := []model.Heartbeat{a.runnerBeat, a.watchdogBeat}
+	for i, spec := range a.cfg.Listeners {
+		hb := model.NewHeartbeat("accept-"+string(spec.Name), a.p.Clock)
+		l, err := proxy.StartListener(proxy.ListenerOptions{
+			Socket:    a.socks[i],
+			Bind:      spec.Bind,
+			Clock:     a.p.WallClock,
+			Logger:    a.base,
+			Limiter:   a.logging.Limiter(),
+			Heartbeat: hb,
+			Interval:  a.cfg.Probes.Interval,
+			Handle:    a.handler.Handle,
+		})
+		if err != nil {
+			return fmt.Errorf("listener %q: %w", spec.Name, err)
+		}
+		a.loops = append(a.loops, l)
+		list = append(list, hb)
+	}
+	a.beats.set(list)
+	return nil
+}
+
+// markBound is the last stage: every listener is bound and accepting, so
+// /readyz can turn ready as soon as the warm-up ends.
+func (a *instance) markBound() error {
+	a.ready.bound.Store(true)
+	return nil
+}

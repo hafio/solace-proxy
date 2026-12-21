@@ -91,6 +91,11 @@ func (l *Logging) Logger(component string) *slog.Logger {
 	return l.base.With(slog.String("component", component))
 }
 
+// Base returns the logger without a `component` attribute, for a package that
+// adds its own (the prober, the state store, the accept path and the admin
+// endpoint do), so that no line carries the attribute twice.
+func (l *Logging) Base() *slog.Logger { return l.base }
+
 // Limiter returns the shared limiter for every rate-limited line.
 func (l *Logging) Limiter() model.LogLimiter { return l.limiter }
 

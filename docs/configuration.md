@@ -300,6 +300,13 @@ an error.
 | `shutdown.drain_timeout` | `20s` | `0s` to `1h` | yes |
 | `shutdown.close_spread` | `5s` | `0s` to `5m` | yes |
 
+`limits.fd_check` compares the hard `RLIMIT_NOFILE` with `6 *
+limits.max_connections + 1024` at start. Below it, `enforce` stops the start
+with the figures and the places to raise the limit; `warn` logs it and goes
+on. A limit that cannot be read is a warning in both modes. The same start
+checks the ephemeral port range and the pipe limits and warns
+(`docs/operations.md`, "Start, self-checks and stop").
+
 ## The same file on every host
 
 The config is instance-agnostic (H25): every replica of a standard-mode group

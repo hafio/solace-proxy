@@ -1,0 +1,268 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"math"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/hafio/solace-proxy/internal/model"
+	"github.com/hafio/solace-proxy/internal/proxy"
+	"github.com/hafio/solace-proxy/internal/secret"
+	"github.com/hafio/solace-proxy/internal/sysinfo"
+	"github.com/hafio/solace-proxy/internal/testkit"
+)
+
+// baseConfig is a valid ha config with two listeners. The markers are
+// replaced by the tests that need another value or another block.
+const baseConfig = `version: 1
+mode: ha
+group: test-group
+sites:
+  - name: site-a
+    nodes:
+      - { name: a1, host: a1.example.test }
+      - { name: a2, host: a2.example.test }
+probes:
+  semp:
+    username_file: /run/secrets/semp-username
+    password_file: /run/secrets/semp-password
+#semp
+#probes
+listeners:
+  - { name: smf, bind: "127.0.0.1:55555", protocol: tcp, backend_port: 55555 }
+  - { name: smf2, bind: "127.0.0.1:55556", protocol: tcp, backend_port: 55555 }
+admin:
+  bind: "127.0.0.1:9900"
+#top
+`
+
+// withConfig returns baseConfig with the markers replaced: semp is added to
+// the probes.semp block (lines indented 4), probes to the probes block (lines
+// indented 2) and top at the end of the file.
+func withConfig(semp, probes, top string) string {
+	return strings.NewReplacer("#semp\n", semp, "#probes\n", probes, "#top\n", top).Replace(baseConfig)
+}
+
+// syncBuffer is a log writer that tests read while goroutines write to it.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// lines returns the log lines that contain every given part.
+func (b *syncBuffer) lines(parts ...string) []string {
+	var out []string
+	for _, l := range strings.Split(b.String(), "\n") {
+		ok := l != ""
+		for _, p := range parts {
+			ok = ok && strings.Contains(l, p)
+		}
+		if ok {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// notifyClock is the fake clock that reports every timer a goroutine creates,
+// so a test knows that a bound is armed before it advances the clock.
+type notifyClock struct {
+	*testkit.FakeClock
+	timers chan time.Duration
+}
+
+func newNotifyClock() *notifyClock {
+	return &notifyClock{FakeClock: testkit.NewFakeClock(time.Time{}), timers: make(chan time.Duration, 256)}
+}
+
+func (c *notifyClock) NewTimer(d time.Duration) model.Timer {
+	t := c.FakeClock.NewTimer(d)
+	select {
+	case c.timers <- d:
+	default:
+	}
+	return t
+}
+
+// awaitTimer waits until a timer of exactly d has been created.
+func (c *notifyClock) awaitTimer(t *testing.T, d time.Duration) {
+	t.Helper()
+	deadline := time.After(testkit.Wait)
+	for {
+		select {
+		case got := <-c.timers:
+			if got == d {
+				return
+			}
+		case <-deadline:
+			t.Fatalf("no timer of %v was created within %v", d, testkit.Wait)
+		}
+	}
+}
+
+// fakeResolver answers every name with one loopback address.
+type fakeResolver struct{}
+
+func (fakeResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+}
+
+// noDial is a dialer that never connects.
+type noDial struct{}
+
+func (noDial) DialContext(context.Context, model.DialSpec) (net.Conn, error) {
+	return nil, errors.New("no dial in this test")
+}
+
+// rig builds a Process out of fakes and keeps what the tests look at.
+type rig struct {
+	t     *testing.T
+	proc  Process
+	clock *notifyClock
+	log   *syncBuffer
+	// config is what ReadFile returns.
+	config string
+
+	mu      sync.Mutex
+	socks   map[string]*net.TCPListener
+	binds   []string
+	listen  func(bind string) (proxy.Socket, error)
+	secrets atomic.Int64
+	// secretFail, when it returns an error for a call number, fails that read.
+	secretFail func(n int64) error
+}
+
+// goodSys is a Sys whose every read is healthy.
+func goodSys() sysinfo.Reader {
+	return sysinfo.Reader{
+		FdLimit:   func() (sysinfo.FdLimits, error) { return sysinfo.FdLimits{Soft: 1 << 20, Hard: 1 << 20}, nil },
+		PortRange: func() (sysinfo.PortRange, error) { return sysinfo.PortRange{Low: 32768, High: 60999}, nil },
+		Pipe:      func() (sysinfo.Pipe, error) { return sysinfo.Pipe{SoftPages: 16384}, nil },
+		Somaxconn: func() (int, error) { return 4096, nil },
+		Runtime:   func() sysinfo.Runtime { return sysinfo.Runtime{MemLimit: math.MaxInt64, MaxProcs: 4} },
+	}
+}
+
+func newRig(t *testing.T, cfg string) *rig {
+	t.Helper()
+	r := &rig{t: t, clock: newNotifyClock(), log: &syncBuffer{}, config: cfg, socks: map[string]*net.TCPListener{}}
+	p := &r.proc
+	p.Build = model.BuildInfo{Version: "v1.2.3", Commit: "abc1234"}
+	p.ConfigPath = "/etc/solace-proxy/config.yaml"
+	p.ReadFile = func(string) ([]byte, error) { return []byte(r.config), nil }
+	p.Files.Secret = func(path string) (secret.Secret, error) {
+		if r.secretFail != nil {
+			if err := r.secretFail(r.secrets.Add(1)); err != nil {
+				return secret.Secret{}, err
+			}
+		}
+		return secret.New("file-content-of-" + path), nil
+	}
+	p.Files.File = func(string) ([]byte, error) { return nil, errors.New("no CA file in this test") }
+	p.Hostname = func() (string, error) { return "host-1", nil }
+	p.Listen = r.listenFunc
+	p.Clock = r.clock
+	p.WallClock = model.NewSystemClock()
+	p.LogWriter = r.log
+	p.Dialer = noDial{}
+	p.Resolver = fakeResolver{}
+	p.Sys = goodSys()
+	return r
+}
+
+// listenFunc is Process.Listen: a loopback socket on a free port for every
+// bind, recorded under the bind the config named.
+func (r *rig) listenFunc(_ context.Context, bind string, _ model.KeepaliveLeg) (proxy.Socket, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.binds = append(r.binds, bind)
+	if r.listen != nil {
+		return r.listen(bind)
+	}
+	l := testkit.Listen(r.t)
+	r.socks[bind] = l
+	return l, nil
+}
+
+// sock returns the socket bound for a bind.
+func (r *rig) sock(bind string) *net.TCPListener {
+	r.t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	l, ok := r.socks[bind]
+	if !ok {
+		r.t.Fatalf("no socket was bound for %q; bound: %v", bind, r.binds)
+	}
+	return l
+}
+
+// up starts an instance and takes it down when the test ends.
+func (r *rig) up() *instance {
+	r.t.Helper()
+	a, err := start(context.Background(), r.proc)
+	if err != nil {
+		r.t.Fatalf("start: %v\nlog:\n%s", err, r.log.String())
+	}
+	r.t.Cleanup(func() { _ = a.stop() })
+	return a
+}
+
+// get asks the admin handler of a for a path and returns the status and body.
+func get(t *testing.T, a *instance, path string) (int, string) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	a.admin.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+	body, err := io.ReadAll(rec.Result().Body)
+	if err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	return rec.Code, string(body)
+}
+
+// round feeds one round result into the instance as the prober would: the
+// state of each node is A (active), N (not active) or U (the request failed).
+func round(a *instance, n uint64, a1, a2 string) {
+	tick := testkit.DefaultStart().Add(time.Duration(n) * a.cfg.Probes.Interval)
+	a.sink(model.RoundResult{Number: n, Tick: tick, Nodes: []model.NodeResult{
+		nodeResult("a1", a1, tick),
+		nodeResult("a2", a2, tick),
+	}})
+}
+
+func nodeResult(name, state string, end time.Time) model.NodeResult {
+	nr := model.NodeResult{Node: model.NodeID{Site: "site-a", Name: model.NodeName(name)}}
+	switch state {
+	case "A":
+		nr.P1 = model.P1Outcome{Result: model.ResultOK, End: end, Role: "Primary",
+			PrimaryActivity: string(model.ActivityLocalActive), BackupActivity: string(model.ActivityShutdown)}
+	case "N":
+		nr.P1 = model.P1Outcome{Result: model.ResultOK, End: end, Role: "Backup",
+			PrimaryActivity: string(model.ActivityShutdown), BackupActivity: string(model.ActivityLocalInactive)}
+	default:
+		nr.P1 = model.P1Outcome{Result: model.ResultConnect, End: end}
+	}
+	return nr
+}

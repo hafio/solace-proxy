@@ -1,5 +1,5 @@
 // Command solace-proxy is a Layer 4 pass-through proxy for Solace PubSub+
-// software brokers. The version output and check-config work so far.
+// software brokers.
 package main
 
 import (
@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/hafio/solace-proxy/internal/app"
 	"github.com/hafio/solace-proxy/internal/config"
 	"github.com/hafio/solace-proxy/internal/model"
 )
@@ -29,11 +30,15 @@ const defaultConfigPath = "/etc/solace-proxy/config.yaml"
 type env struct {
 	readFile func(path string) ([]byte, error)
 	files    config.Reader
+	// run is `run` and health is `healthcheck`: the application on the real
+	// operating system, in package app.
+	run    func(info model.BuildInfo, configPath string) error
+	health func(configPath string) error
 }
 
 // osEnv is the real operating system.
 func osEnv() env {
-	return env{readFile: os.ReadFile, files: config.OSReader()}
+	return env{readFile: os.ReadFile, files: config.OSReader(), run: app.RunOS, health: app.HealthcheckOS}
 }
 
 func main() {
@@ -54,9 +59,10 @@ func execute(args []string, info model.BuildInfo, e env, stdout, stderr io.Write
 		return printLine(stdout, info.Long())
 	case "check-config":
 		return checkConfig(args[1:], e, stdout, stderr)
-	case "run", "healthcheck":
-		complain(stderr, "solace-proxy: %s: not implemented yet\n", args[0])
-		return 2
+	case "run":
+		return runCmd(args[1:], info, e, stderr)
+	case "healthcheck":
+		return healthcheck(args[1:], e, stdout, stderr)
 	default:
 		complain(stderr, "solace-proxy: unknown command %q; pick one of run, check-config, healthcheck, version\n%s", args[0], usage)
 		return 2
@@ -114,4 +120,50 @@ func checkConfig(args []string, e env, stdout, stderr io.Writer) int {
 		checked = "files: ok; the credential files and the CA file (when set) can be read"
 	}
 	return printLine(stdout, cfg.Report()+checked)
+}
+
+// configFlag parses the one flag of run and healthcheck, --config <file>. ok
+// is false when the command line is bad (exit code 2), after the diagnostic.
+func configFlag(name string, args []string, stderr io.Writer) (path string, ok bool) {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	cfg := fs.String("config", defaultConfigPath, "path of the config file")
+	if err := fs.Parse(args); err != nil {
+		return "", false
+	}
+	if fs.NArg() > 0 {
+		complain(stderr, "solace-proxy: %s: unexpected argument %q; the only flag is --config <file>\n", name, fs.Arg(0))
+		return "", false
+	}
+	return *cfg, true
+}
+
+// runCmd is `solace-proxy run --config <file>`: it serves until SIGINT or
+// SIGTERM. Exit codes: 0 after a clean stop, 1 when it could not start or
+// did not stop cleanly (the error says why), 2 for a bad command line.
+func runCmd(args []string, info model.BuildInfo, e env, stderr io.Writer) int {
+	path, ok := configFlag("run", args, stderr)
+	if !ok {
+		return 2
+	}
+	if err := e.run(info, path); err != nil {
+		complain(stderr, "solace-proxy: run: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// healthcheck is `solace-proxy healthcheck --config <file>`: it asks /readyz
+// on the admin address of the config. Exit codes: 0 ready, 1 not ready or
+// not reachable (the error says what it saw), 2 for a bad command line.
+func healthcheck(args []string, e env, stdout, stderr io.Writer) int {
+	path, ok := configFlag("healthcheck", args, stderr)
+	if !ok {
+		return 2
+	}
+	if err := e.health(path); err != nil {
+		complain(stderr, "solace-proxy: %v\n", err)
+		return 1
+	}
+	return printLine(stdout, "ready")
 }

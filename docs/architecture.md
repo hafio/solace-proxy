@@ -14,11 +14,11 @@ yet.
 | `internal/model`, `validate`, `secret` (exist) | nothing |
 | `config` (exists) | `model`, `validate`, `secret` |
 | `probe` (exists) | `model`, `secret`; its test files also `fakebroker` |
-| `proxy`, `state`, `admin`, `metrics` (exist), `sysinfo` (planned) | `model` |
+| `proxy`, `state`, `admin`, `metrics`, `sysinfo` (exist) | `model` |
 | `fakebroker` (exists) | `model` |
 | `testkit` (exists) | `model`; imported by test files only |
-| `app` (planned) | all of the above except `fakebroker` and `testkit` |
-| `archtest`, `tools/fakebroker`, `tools/labcapture` (exist), `integration`, other `tools/*`, `deploy` tests (planned) | anything; nothing imports them |
+| `app` (exists) | all of the above except `fakebroker` and `testkit`; its test files also `testkit` |
+| `archtest`, `integration` (test files only), `tools/fakebroker`, `tools/labcapture` (exist), other `tools/*`, `deploy` tests (planned) | anything; nothing imports them |
 | `cmd/solace-proxy` (exists) | `app`, `config`, `model` |
 
 Version and commit are the link-time variables `main.version` and
@@ -185,6 +185,44 @@ What exists so far, and what each package must not do:
   value that `internal/proxy` reads; `LogStartup` writes the one line every
   level shows. Design 11 names no package for the logging setup; it lives
   here until the human decides otherwise.
+- `internal/sysinfo`: the reads of the self-checks of design 8 -- the hard
+  `RLIMIT_NOFILE`, the ephemeral port range, the pipe probe (one pipe
+  created, `fs.pipe-user-pages-soft` and `-hard` read), `somaxconn`, and
+  `GOMEMLIMIT` and `GOMAXPROCS` -- held in one `Reader` of functions, so a
+  test injects any answer or failure. The reads are in `sysinfo_linux.go`;
+  every other build has stubs (`sysinfo_other.go`) that return an error
+  wrapping `errors.ErrUnsupported`. It decides nothing: `app` compares and
+  logs.
+- `internal/app`: the wiring of the process (WO-13a). `Run(ctx, Process)`
+  takes everything from the operating system through the `Process` struct
+  (config path and reader, credential files, host name, `Listen`, the signal
+  channel, the control-plane clock and the wall clock of the data plane, the
+  log writer, the dialer, the resolver and the `sysinfo.Reader`), so the
+  tests fail each seam in turn; `OSProcess` fills it with the real ones, and
+  `RunOS` and `HealthcheckOS` are what `main` calls. The start is a list of
+  named stages in the order of design 8 (`build.go`): load and parse the
+  config, read the credential files, logging, metrics, the opt-in gauges and
+  warnings and the startup summary, the self-checks (`selfcheck.go`), the
+  state store, the route tables (with the proxy settings: a table set
+  without them admits nothing), the relayer, the registry, the connection
+  handler, the prober, the admin endpoint, then the binds (admin first, then
+  every listener, so a failed bind leaves nothing open), the probe rounds,
+  the admin server, the accept loops and last the "listeners bound" fact of
+  `/readyz`. Every stage that brings something up registers its teardown, and
+  both a failed start and `stop` run them last first (`stop.go`); every wait
+  of the stop is bounded on the process clock. The state store owns the
+  target-change log line and `route_target_changes_total`; `app` wraps the
+  recorder (`counting`) to give `/status` its per-route count from the same
+  event. The round results go straight into `Store.Apply`, which is safe for
+  concurrent use and never blocks past the prober's `Close`. WO-13b replaces
+  the body of `stop` with the shutdown sequence of design 8, and WO-14 adds
+  the reload triggers; the pieces that start once (route tables, heartbeats,
+  the probe settings, the status header) are the ones it will feed.
+  `healthcheck` (`health.go`) reads the admin address from the config and
+  asks `/readyz`.
+- `internal/integration`: test files only. `TestSmoke...` starts the whole
+  proxy in process over the fake brokers and checks `/status` against a real
+  listener; nothing imports the package.
 - `internal/archtest`: the import test. It holds the rule table
   (`rules.go`) and the tree walk (`archtest_test.go`); nothing imports it.
 - `cmd/solace-proxy`: flags and subcommands, and the stamped version. It

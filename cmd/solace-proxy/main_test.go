@@ -33,12 +33,80 @@ func TestVersionSubcommandPrintsTwoLines(t *testing.T) {
 	}
 }
 
-func TestUnimplementedCommandsExitTwo(t *testing.T) {
+// appEnv is an env whose application calls record what they were given and
+// answer with the given errors.
+func appEnv(runErr, healthErr error, gotPath *string, gotInfo *model.BuildInfo) env {
+	return env{
+		run: func(info model.BuildInfo, path string) error {
+			*gotPath, *gotInfo = path, info
+			return runErr
+		},
+		health: func(path string) error {
+			*gotPath = path
+			return healthErr
+		},
+	}
+}
+
+func TestRunPassesTheConfigPathAndBuildAndExitsByTheResult(t *testing.T) {
+	var path string
+	var info model.BuildInfo
+	var out, errb bytes.Buffer
+	build := model.BuildInfo{Version: "v9.9.9", Commit: "deadbeef"}
+	if code := execute([]string{"run", "--config", "/x.yaml"}, build, appEnv(nil, nil, &path, &info), &out, &errb); code != 0 ||
+		path != "/x.yaml" || info != build || out.Len() != 0 || errb.Len() != 0 {
+		t.Fatalf("clean stop: code %d, path %q, info %+v, stdout %q, stderr %q", code, path, info, out.String(), errb.String())
+	}
+	execute([]string{"run"}, build, appEnv(nil, nil, &path, &info), &out, &errb)
+	if path != defaultConfigPath {
+		t.Fatalf("default path = %q, want %q", path, defaultConfigPath)
+	}
+	code := execute([]string{"run"}, build, appEnv(errors.New("bind failed"), nil, &path, &info), &out, &errb)
+	if code != 1 || !strings.Contains(errb.String(), "run: bind failed") {
+		t.Fatalf("failed start: code %d, stderr %q", code, errb.String())
+	}
+}
+
+func TestHealthcheckExitCodes(t *testing.T) {
+	var path string
+	var info model.BuildInfo
+	var out, errb bytes.Buffer
+	if code := execute([]string{"healthcheck", "--config", "/h.yaml"}, model.BuildInfo{}, appEnv(nil, nil, &path, &info), &out, &errb); code != 0 ||
+		path != "/h.yaml" || out.String() != "ready\n" || errb.Len() != 0 {
+		t.Fatalf("ready: code %d, path %q, stdout %q, stderr %q", code, path, out.String(), errb.String())
+	}
+	out.Reset()
+	code := execute([]string{"healthcheck"}, model.BuildInfo{}, appEnv(nil, errors.New("answered 503"), &path, &info), &out, &errb)
+	if code != 1 || out.Len() != 0 || !strings.Contains(errb.String(), "answered 503") || path != defaultConfigPath {
+		t.Fatalf("not ready: code %d, path %q, stdout %q, stderr %q", code, path, out.String(), errb.String())
+	}
+}
+
+func TestRunAndHealthcheckRejectABadCommandLine(t *testing.T) {
+	var path string
+	var info model.BuildInfo
 	for _, cmd := range []string{"run", "healthcheck"} {
-		code, out, errs := runArgs(t, cmd, "--config", "x.yaml")
-		if code != 2 || out != "" || !strings.Contains(errs, cmd+": not implemented yet") {
-			t.Fatalf("%s: got code %d, stdout %q, stderr %q", cmd, code, out, errs)
+		var out, errb bytes.Buffer
+		e := appEnv(errors.New("must not be called"), errors.New("must not be called"), &path, &info)
+		if code := execute([]string{cmd, "--bogus"}, model.BuildInfo{}, e, &out, &errb); code != 2 || !strings.Contains(errb.String(), "bogus") {
+			t.Fatalf("%s --bogus: code %d, stderr %q", cmd, code, errb.String())
 		}
+		errb.Reset()
+		if code := execute([]string{cmd, "extra"}, model.BuildInfo{}, e, &out, &errb); code != 2 || !strings.Contains(errb.String(), `unexpected argument "extra"`) {
+			t.Fatalf("%s extra: code %d, stderr %q", cmd, code, errb.String())
+		}
+		if out.Len() != 0 {
+			t.Fatalf("%s wrote to stdout: %q", cmd, out.String())
+		}
+	}
+}
+
+func TestHealthcheckOutputWriteFailureExitsOne(t *testing.T) {
+	var path string
+	var info model.BuildInfo
+	var errb bytes.Buffer
+	if code := execute([]string{"healthcheck"}, model.BuildInfo{}, appEnv(nil, nil, &path, &info), brokenWriter{}, &errb); code != 1 {
+		t.Fatalf("code %d, want 1", code)
 	}
 }
 
@@ -69,7 +137,7 @@ func TestVersionOutputWriteFailureExitsOne(t *testing.T) {
 func TestDiagnosticWriteFailureKeepsExitCode(t *testing.T) {
 	info := model.BuildInfo{Version: "v9.9.9", Commit: "deadbeef"}
 	var out bytes.Buffer
-	for _, args := range [][]string{nil, {"bogus"}, {"run"}} {
+	for _, args := range [][]string{nil, {"bogus"}, {"run", "--bogus"}} {
 		if code := execute(args, info, env{}, &out, brokenWriter{}); code != 2 || out.Len() != 0 {
 			t.Fatalf("%v: got code %d, stdout %q, want 2 and empty", args, code, out.String())
 		}
@@ -221,7 +289,7 @@ func TestCheckConfigOutputWriteFailureExitsOne(t *testing.T) {
 
 func TestOSEnvHasEveryFunction(t *testing.T) {
 	e := osEnv()
-	if e.readFile == nil || e.files.Secret == nil || e.files.File == nil {
+	if e.readFile == nil || e.files.Secret == nil || e.files.File == nil || e.run == nil || e.health == nil {
 		t.Fatalf("osEnv = %+v", e)
 	}
 }

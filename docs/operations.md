@@ -32,9 +32,14 @@ refused by the config check.
 | `/metrics` | Prometheus text format (below). |
 | `/debug/pprof/` | Only when `admin.pprof` is true, which the config allows on a loopback bind only. Absent (404) otherwise. |
 
-`solace-proxy healthcheck` calls `/readyz` on the admin address of the config
-and exits 0 or 1; the image has no shell, so Compose and quadlet health
-checks use it.
+`solace-proxy healthcheck [--config <file>]` reads `admin.bind` from the
+config and calls `/readyz` there, with a 5 s limit, no proxy from the
+environment and no redirect followed. A wildcard or empty host is called on
+the loopback address of its family. Exit codes: 0 when the answer is 200
+(it prints `ready`), 1 when the endpoint cannot be reached, answers anything
+else or the config cannot be read (the message on stderr names the URL and
+what it saw), 2 for a bad command line. The image has no shell, so Compose
+and quadlet health checks use it.
 
 ### /status
 
@@ -214,7 +219,48 @@ error names the file path, never the content.
 
 The startup summary is one INFO-level line that every `log.level` shows. It
 carries the version, commit, `instance` (the host name read at start), mode,
-group, config hash, admin bind, the listeners and the log settings.
+group, config hash, admin bind, the listeners and the log settings. When the
+host name cannot be read the instance is `unknown` and a WARN says why.
+
+## Start, self-checks and stop
+
+`solace-proxy run [--config <file>]` starts in the order of design 8: read and
+parse the config, read the credential files and the CA file, set up logging
+and metrics, write the startup summary, run the self-checks, bind the admin
+endpoint and then every listener, start the probe rounds and the accept
+loops. `/readyz` is 503 with `listeners-not-bound` until the last bind has
+succeeded and with `warming-up` until `max(rise, fall)` rounds have been
+published; it turns 200 then, and stays 200 while every route refuses, so a
+broker failover never empties a Service. A start that fails at any stage
+closes what it had opened and exits 1 with one message that says what failed,
+why (the offending value, never a secret or a credential file's content) and
+what to do: an unreadable or invalid config (every problem of the file is
+listed), an unreadable credential file, a self-check that enforces, an
+address that cannot be bound (the message names `admin.bind` or the
+listener), a credential file the prober cannot read.
+
+The self-checks log one line each, component `selfcheck`:
+
+| Check | Line | Meaning |
+| --- | --- | --- |
+| File descriptors | INFO `file descriptor limit ok`; WARN with `limits.fd_check: warn`; the start fails with `enforce` | The hard `RLIMIT_NOFILE` against `6 * limits.max_connections + 1024`. The failure names the limit and the budget and the three places to raise it (Compose `ulimits: nofile`, quadlet `Ulimit=nofile=`, the node runtime's limit for Kubernetes). A limit that cannot be read is a WARN in both modes. |
+| Port range | WARN when the connections that can reach standard listeners (`limits.max_connections` with standard listeners only) exceed 75 percent of `/proc/sys/net/ipv4/ip_local_port_range` | Dials to one node can run out of local ports (`port-exhausted`) and TIME_WAIT sockets count against the range. Widen the range or lower `limits.max_connections`. |
+| Pipe probe | WARN "splice may fall back to buffered copy" when one pipe cannot be created or `fs.pipe-user-pages-hard` is not 0 | Without splice each connection holds two 32 KiB copy buffers; the line states the memory at `limits.max_connections`. |
+| Runtime | INFO `somaxconn`, `go runtime` | `somaxconn`, `GOMEMLIMIT` (`unset` when none) and `GOMAXPROCS`. |
+
+Warnings of the load are logged at every start, component `startup`: one WARN
+`named opt-in in use` for each of `probes.tls.insecure_skip_verify` and
+`probes.semp.allow_plaintext` that is on (attribute `opt_in`), with
+`solace_proxy_tls_verify_disabled` and `solace_proxy_semp_plaintext` set to 1
+(0 when off), and one WARN `config warning` for each other warning of the
+config, among them `fall * interval + hold` above 120 s.
+
+A SIGINT or SIGTERM, or the end of the admin endpoint, stops the process:
+`/readyz` reports `draining`, the listening sockets close, every open
+connection is stopped, and the probe rounds and the admin endpoint end. Each
+wait is bounded (10 s); one that runs out is an ERROR and exit code 1. The
+`pre_stop_delay`, `drain_timeout` and `close_spread` of design 8 are not
+applied yet (WO-13b).
 
 The conflict lines (R30): an ERROR at the opening of a conflict episode and
 at each return within it, naming the site or VPN, the held target (or "none:
