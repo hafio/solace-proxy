@@ -12,9 +12,9 @@ yet.
 | Package | May import (internal) |
 | --- | --- |
 | `internal/model`, `validate`, `secret` (exist) | nothing |
-| `config` (planned) | `model`, `validate`, `secret` |
+| `config` (exists) | `model`, `validate`, `secret` |
 | `probe` (exists) | `model`, `secret`; its test files also `fakebroker` |
-| `proxy`, `state` (exist), `admin`, `metrics`, `sysinfo` (planned) | `model` |
+| `proxy`, `state`, `admin`, `metrics` (exist), `sysinfo` (planned) | `model` |
 | `fakebroker` (exists) | `model` |
 | `testkit` (exists) | `model`; imported by test files only |
 | `app` (planned) | all of the above except `fakebroker` and `testkit` |
@@ -42,6 +42,23 @@ What exists so far, and what each package must not do:
 - `internal/secret`: the masked `Secret` type and the file loader. A
   secret never reaches a log, an error or a format verb in clear text. It
   imports nothing from this module.
+- `internal/config`: the one YAML file, typed and validated. `Parse(bytes)`
+  does the strict decode (`gopkg.in/yaml.v3` with `KnownFields`), the
+  defaults and every rule, reads no file and reports all problems in one
+  error. Every scalar is read as text and judged by the rule registered in
+  `internal/validate`; the rules that span fields (references, exclusivity,
+  node counts per mode, uniqueness, the `semp.timeout` bound, the transparent
+  rules) live in `loader.go` and `listeners.go`. The result holds the
+  `model` settings structs, so the mapping that `app` does is a field read.
+  `ResolveFiles` reads the credential and CA files through
+  `internal/secret` and an injected `Reader`; `Hash` is the SHA-256 over the
+  bytes of the config file only (no credential or CA content: `/status` shows it); `Diff` classifies a reload by bind address
+  (design 7); `Report` is the text of `check-config`. The stage gates of
+  WO-16 (role targets) and WO-22 (`upstream_source: client`) are the
+  unexported `gates` of `parse`; `Parse` passes them closed. The warnings of
+  a load (`Config.Warnings`, `Config.OptIns`) are returned, not logged: the
+  package has no logger. The keys are documented in `docs/configuration.md`;
+  a reflection test fails when a field has no rule or is missing from it.
 - `internal/testkit`: fakes for tests only (fake clock, recording
   `Recorder`, loopback socket helpers). Only `_test.go` files import it;
   production code never does.
@@ -151,6 +168,23 @@ What exists so far, and what each package must not do:
 - `internal/state`: pure rule functions plus the store; no I/O, no
   goroutine, no clock but the injected one; the only writer of node, site
   and VPN state. See "The state machine" below.
+- `internal/metrics`: `New(registry, onDrop)` registers every id of the
+  `model` tables, the Go collector and the process collector on an injected
+  registry (`NewRegistry` makes one) and returns the `model.Recorder`;
+  `Handler` serves the registry as the Prometheus text format. A call that
+  does not fit its definition is dropped and handed to `onDrop`, never a
+  panic and never a new series. No global registry.
+- `internal/admin`: the read-only admin server (`New(Deps)`, `Serve(ctx,
+  listener)`; GET and HEAD only, server timeouts, an exact path switch) with
+  `/healthz` (heartbeats), `/readyz`, `/status` (`status.go`: the JSON of
+  design 9, built from the `model` seams) and `/metrics` (a handler that
+  `app` takes from `internal/metrics`); `/debug/pprof` only when enabled.
+  It also holds the logging setup (`logging.go`): `NewLogging` builds the
+  `slog` text handler (UTC, injected clock, one `component` per line), the
+  shared `model.LogLimiter` (one minute window) and the `log.connections`
+  value that `internal/proxy` reads; `LogStartup` writes the one line every
+  level shows. Design 11 names no package for the logging setup; it lives
+  here until the human decides otherwise.
 - `internal/archtest`: the import test. It holds the rule table
   (`rules.go`) and the tree walk (`archtest_test.go`); nothing imports it.
 - `cmd/solace-proxy`: flags and subcommands, and the stamped version. It
@@ -358,12 +392,15 @@ the reviewer has to catch.
    entry in `grammars()` in `helpers_test.go`, so the shared hostile-input
    test (newline, NUL, shell characters, `%`, angle brackets, invisible
    Unicode, invalid UTF-8) covers it.
-7. In `internal/config` (WO-06), put the field in the struct with its yaml tag
-   and call `reg.Check(path, text)`, or `reg.CheckList(path, texts)` for a
-   list, with the text exactly as the file has it. Collect the errors with
-   `errors.Join`; never hand-roll a check. The grammar functions also return
-   the parsed value (`Int`, `Duration`, `Port`, `BindAddr`, `AllowSources`,
-   `SNIHost`), which `config` uses instead of parsing again.
+7. In `internal/config`, add the field to its raw type in `raw.go` as a
+   `text` with its yaml tag, and load it in `loader.go` or `listeners.go`
+   with `l.value(path, text, default)` (or `l.dur`, `l.count`, `l.flag`),
+   which applies the registered rule to the text exactly as the file has it
+   and records the error; never hand-roll a check. The grammar functions also
+   return the parsed value (`Duration`, `BindAddr`, `AllowSources`,
+   `SNIHost`), which `config` uses instead of parsing again. Document the key
+   in `docs/configuration.md`: a reflection test fails when a field has no
+   rule, a rule has no field, or a key is missing from that file.
 8. Rules that need more than one field (references, exclusivity,
    `semp.timeout` against `interval`, uniqueness across entries) stay in
    `internal/config`. They build their errors with `validate.NewError`, so the
@@ -392,7 +429,7 @@ the reviewer has to catch.
    table gap, a duplicate or badly formed name or help text, or a wrong kind;
    `TestOpenLabels` fails on an open label that is not a config name,
    `version` or `commit`.
-6. `internal/metrics` (WO-12) registers by looping over `CounterIDs()`,
+6. `internal/metrics` registers by looping over `CounterIDs()`,
    `GaugeIDs()` and `HistogramIDs()` and reading `Def()`; it implements
    `model.Recorder` by looking the id up in that table, resolved once at
    construction (`Def()` rebuilds the table), and drops a call whose label
@@ -402,6 +439,6 @@ the reviewer has to catch.
    `Def().Labels`. Tests inject `testkit.NewRecorder()`, read `Counter`,
    `Gauge` and `Observations`, and assert that `Violations()` is empty: a
    wrong label count or a value outside a fixed list is a violation.
-8. Document the name and its labels in `docs/operations.md` (it arrives with
-   WO-12, whose test checks that every name and reason `model` lists appears
-   there).
+8. Document the name and its labels in `docs/operations.md`;
+   `TestOperationsDocNamesEveryMetricAndReason` (`internal/admin/docs_test.go`)
+   fails when a name or a reason `model` lists is missing there.
