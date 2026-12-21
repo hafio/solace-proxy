@@ -3,9 +3,16 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"io"
 	"math"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -123,11 +130,60 @@ func (c *notifyClock) awaitTimer(t *testing.T, d time.Duration) {
 	}
 }
 
-// fakeResolver answers every name with one loopback address.
+// fakeResolver never answers: a lookup ends only when its context does (the
+// request's limit on the fake clock, or the prober's Close). So the real
+// prober of an instance opens no socket and, while the fake clock stands
+// still, publishes no round: the rounds a test feeds with round() are the
+// only ones, whatever the scheduler does.
 type fakeResolver struct{}
 
-func (fakeResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
-	return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+func (fakeResolver) LookupNetIP(ctx context.Context, _, _ string) ([]netip.Addr, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// testCAPEM is a self-signed CA certificate in PEM, for a config that names a
+// CA file.
+func testCAPEM(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "test CA"},
+		NotBefore:             testkit.DefaultStart(),
+		NotAfter:              testkit.DefaultStart().Add(24 * time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+// recDialer records every dial and never connects: the dial fails, so the
+// client is reset, and the test reads what was asked.
+type recDialer struct {
+	mu    sync.Mutex
+	specs []model.DialSpec
+}
+
+func (d *recDialer) DialContext(_ context.Context, spec model.DialSpec) (net.Conn, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.specs = append(d.specs, spec)
+	return nil, errors.New("recorded, not dialled")
+}
+
+func (d *recDialer) dials() []model.DialSpec {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]model.DialSpec(nil), d.specs...)
 }
 
 // noDial is a dialer that never connects.
@@ -149,6 +205,7 @@ type rig struct {
 	mu      sync.Mutex
 	socks   map[string]*net.TCPListener
 	binds   []string
+	legs    map[string]model.KeepaliveLeg
 	listen  func(bind string) (proxy.Socket, error)
 	secrets atomic.Int64
 	// secretFail, when it returns an error for a call number, fails that read.
@@ -168,7 +225,7 @@ func goodSys() sysinfo.Reader {
 
 func newRig(t *testing.T, cfg string) *rig {
 	t.Helper()
-	r := &rig{t: t, clock: newNotifyClock(), log: &syncBuffer{}, config: cfg, socks: map[string]*net.TCPListener{}}
+	r := &rig{t: t, clock: newNotifyClock(), log: &syncBuffer{}, config: cfg, socks: map[string]*net.TCPListener{}, legs: map[string]model.KeepaliveLeg{}}
 	p := &r.proc
 	p.Build = model.BuildInfo{Version: "v1.2.3", Commit: "abc1234"}
 	p.ConfigPath = "/etc/solace-proxy/config.yaml"
@@ -195,10 +252,11 @@ func newRig(t *testing.T, cfg string) *rig {
 
 // listenFunc is Process.Listen: a loopback socket on a free port for every
 // bind, recorded under the bind the config named.
-func (r *rig) listenFunc(_ context.Context, bind string, _ model.KeepaliveLeg) (proxy.Socket, error) {
+func (r *rig) listenFunc(_ context.Context, bind string, leg model.KeepaliveLeg) (proxy.Socket, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.binds = append(r.binds, bind)
+	r.legs[bind] = leg
 	if r.listen != nil {
 		return r.listen(bind)
 	}
@@ -252,8 +310,20 @@ func round(a *instance, n uint64, a1, a2 string) {
 	}})
 }
 
+// nodeAddr is the address that round() reports for a node: 192.0.2.1 for a1
+// and 192.0.2.2 for a2.
+func nodeAddr(name string) netip.Addr {
+	if name == "a1" {
+		return netip.MustParseAddr("192.0.2.1")
+	}
+	return netip.MustParseAddr("192.0.2.2")
+}
+
 func nodeResult(name, state string, end time.Time) model.NodeResult {
-	nr := model.NodeResult{Node: model.NodeID{Site: "site-a", Name: model.NodeName(name)}}
+	nr := model.NodeResult{
+		Node:      model.NodeID{Site: "site-a", Name: model.NodeName(name)},
+		Addresses: model.Addresses{Host: []netip.Addr{nodeAddr(name)}, LastGood: end},
+	}
 	switch state {
 	case "A":
 		nr.P1 = model.P1Outcome{Result: model.ResultOK, End: end, Role: "Primary",

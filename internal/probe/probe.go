@@ -77,6 +77,10 @@ type Deps struct {
 	Sink func(model.RoundResult)
 	// LoadSecret reads a credential file; nil means secret.LoadFile.
 	LoadSecret func(path string) (secret.Secret, error)
+	// LoadCA reads the CA file of probes.tls.ca_file; nil means a read from
+	// the file system (at most 1 MiB). app passes its bounded file reader, so
+	// that one seam reads every file the config names.
+	LoadCA func(path string) ([]byte, error)
 }
 
 // validate reports the first missing dependency by name.

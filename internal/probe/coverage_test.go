@@ -183,6 +183,37 @@ func TestCAFileThroughBuildConfig(t *testing.T) {
 	}
 }
 
+// TestCAFileThroughTheInjectedReader: with Deps.LoadCA the CA file is read
+// through the seam and never from the file system; a failing seam fails the
+// start and names the path.
+func TestCAFileThroughTheInjectedReader(t *testing.T) {
+	const path = "/virtual/ca.pem"
+	e := newEnv(t)
+	_, spec := e.startNode("a", "a1")
+	pr := e.probes()
+	pr.Semp.TLS.CAFile = path
+	settings := Settings{Mode: model.ModeHA, Nodes: []model.NodeSpec{spec}, Probes: pr}
+
+	e.p.d.LoadCA = func(string) ([]byte, error) { return nil, errors.New("seam read failed") }
+	err := e.p.Start(settings)
+	if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "seam read failed") {
+		t.Fatalf("a failing LoadCA gave %v, want an error that names the path and the cause", err)
+	}
+
+	_, pemBytes, err := fakebroker.SelfSignedCert(e.clock, "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked string
+	e.p.d.LoadCA = func(p string) ([]byte, error) { asked = p; return pemBytes, nil }
+	if err := e.p.Start(settings); err != nil {
+		t.Fatalf("Start with a CA file served by LoadCA: %v", err)
+	}
+	if asked != path {
+		t.Errorf("LoadCA was asked for %q, want %q", asked, path)
+	}
+}
+
 // TestWatchdogWithNoRoundYet: when nothing was ever published the first mark
 // is round 1 at the start time, counted from the start of the watchdog.
 func TestWatchdogWithNoRoundYet(t *testing.T) {

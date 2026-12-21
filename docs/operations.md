@@ -37,11 +37,14 @@ wildcard `admin.bind` is refused by the config check while a listener has
 `solace-proxy healthcheck [--config <file>]` reads `admin.bind` from the
 config and calls `/readyz` there, with a 5 s limit, no proxy from the
 environment and no redirect followed. A wildcard or empty host is called on
-the loopback address of its family. Exit codes: 0 when the answer is 200
-(it prints `ready`), 1 when the endpoint cannot be reached, answers anything
-else or the config cannot be read (the message on stderr names the URL and
-what it saw), 2 for a bad command line. The image has no shell, so Compose
-and quadlet health checks use it.
+the loopback address of its family. It reads that one key only: a mistake in
+any other key (an edit that waits for the next start) does not make a running
+instance unhealthy, and the exit follows `/readyz`. Exit codes: 0 when the
+answer is 200 (it prints `ready`), 1 when the endpoint cannot be reached,
+answers anything else, the file cannot be read or is not YAML, or `admin.bind`
+itself is invalid (the message on stderr names the URL and what it saw), 2 for
+a bad command line. The image has no shell, so Compose and quadlet health
+checks use it.
 
 ### /status
 
@@ -232,16 +235,22 @@ error names the file path, never the content.
 | INFO | Lifecycle and every state change: verdicts, site results, VPN values and results, route targets, hold start and end, kept readings, the close of a conflict episode, the end of `active-vpn-not-up`, the mate's view, the reload summary, shutdown steps. |
 | DEBUG | Per connection. |
 
-The startup summary is one INFO-level line that every `log.level` shows. It
-carries the version, commit, `instance` (the host name read at start), mode,
-group, config hash, admin bind, the listeners and the log settings. When the
-host name cannot be read the instance is `unknown` and a WARN says why.
+The startup summary is one INFO-level line that every `log.level` shows, and
+the first line of the log. It carries the version, commit, `instance` (the
+host name read at start), mode, group, config hash, admin bind, the listeners
+and the log settings, the names of the opt-ins in use (`opt_ins`, `none` when
+there is none) and what the self-checks read: `fd_hard` and `fd_need`,
+`port_range`, `pipe` (`ok`, `hard-limit-set` or `probe-failed`), `somaxconn`,
+`gomemlimit_bytes` and `gomaxprocs`. A figure that could not be read shows as
+`unreadable`; the text of the error is in the WARN line of that check. When
+the host name cannot be read the instance is `unknown` and a WARN says why.
 
 ## Start, self-checks and stop
 
 `solace-proxy run [--config <file>]` starts in the order of design 8: read and
 parse the config, read the credential files and the CA file, set up logging
-and metrics, write the startup summary, run the self-checks, bind the admin
+and metrics, run the self-checks, write the startup summary (with their
+results), write the lines of the checks, bind the admin
 endpoint and then every listener, start the probe rounds and the accept
 loops. `/readyz` is 503 with `listeners-not-bound` until the last bind has
 succeeded and with `warming-up` until `max(rise, fall)` rounds have been
@@ -254,7 +263,10 @@ listed), an unreadable credential file, a self-check that enforces, an
 address that cannot be bound (the message names `admin.bind` or the
 listener), a credential file the prober cannot read.
 
-The self-checks log one line each, component `selfcheck`:
+The self-checks run before the startup summary, so its line holds their
+results at every `log.level`. They also log one line each, component
+`selfcheck`, right after the summary (INFO when a check is fine, WARN
+otherwise, so `log.level` filters these lines):
 
 | Check | Line | Meaning |
 | --- | --- | --- |
@@ -269,6 +281,9 @@ Warnings of the load are logged at every start, component `startup`: one WARN
 `solace_proxy_tls_verify_disabled` and `solace_proxy_semp_plaintext` set to 1
 (0 when off), and one WARN `config warning` for each other warning of the
 config, among them `fall * interval + hold` above 120 s.
+
+A SIGHUP is ignored until the reload is built (WO-14); it does not end the
+process.
 
 A SIGINT or SIGTERM, or the end of the admin endpoint, stops the process:
 `/readyz` reports `draining`, the listening sockets close, every open

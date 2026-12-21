@@ -20,6 +20,9 @@ import (
 func OSProcess(info model.BuildInfo, configPath string) (Process, func()) {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+	// Until the reload is built (WO-14) a SIGHUP is ignored: the default
+	// action would end the process at once, with every connection cut.
+	signal.Ignore(syscall.SIGHUP)
 	var p Process
 	p.Build = info
 	p.ConfigPath = configPath
@@ -34,7 +37,7 @@ func OSProcess(info model.BuildInfo, configPath string) (Process, func()) {
 	p.Dialer = proxy.NewDialer()
 	p.Resolver = net.DefaultResolver
 	p.Sys = sysinfo.OS()
-	return p, func() { signal.Stop(signals) }
+	return p, func() { signal.Stop(signals); signal.Reset(syscall.SIGHUP) }
 }
 
 // osListen is Process.Listen on the real network.

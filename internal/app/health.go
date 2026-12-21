@@ -26,20 +26,22 @@ type Health struct {
 }
 
 // Healthcheck is `solace-proxy healthcheck`: it reads the admin address from
-// the config and asks /readyz there (design 9). It returns nil when the answer
-// is 200 and an error that says what it saw otherwise; main turns that into
-// exit code 0 or 1. The image has no shell, so Compose and quadlet health
-// checks call this command.
+// the config and asks /readyz there (design 9). It reads only admin.bind: a
+// mistake in any other key (an edit that waits for the next start) does not
+// make a running instance unhealthy. It returns nil when the answer is 200
+// and an error that says what it saw otherwise; main turns that into exit
+// code 0 or 1. The image has no shell, so Compose and quadlet health checks
+// call this command.
 func Healthcheck(ctx context.Context, h Health) error {
 	raw, err := h.ReadFile(h.ConfigPath)
 	if err != nil {
 		return fmt.Errorf("healthcheck: cannot read the config file %q: %w; check the path given with --config", h.ConfigPath, err)
 	}
-	cfg, err := config.Parse(raw)
+	bind, err := config.AdminBind(raw)
 	if err != nil {
-		return fmt.Errorf("%w\nhealthcheck: the config file %q has problems, so the admin address is unknown; run check-config", err, h.ConfigPath)
+		return fmt.Errorf("%w\nhealthcheck: the admin address in the config file %q cannot be read, so it is unknown; fix admin.bind, or run check-config", err, h.ConfigPath)
 	}
-	url := readyURL(cfg.Admin.Bind)
+	url := readyURL(bind)
 	status, err := h.Get(ctx, url)
 	if err != nil {
 		return fmt.Errorf("healthcheck: GET %s failed: %w; the proxy is not running, or admin.bind in the config differs from the running one", url, err)

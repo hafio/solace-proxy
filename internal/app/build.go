@@ -32,6 +32,11 @@ type instance struct {
 	counts *counting
 	host   string
 
+	// checks holds the figures of the self-checks for the startup summary;
+	// queued holds their log lines until the summary is written.
+	checks admin.SelfChecks
+	queued *queue
+
 	store        *state.Store
 	ready        *readiness
 	beats        *beats
@@ -62,7 +67,7 @@ type instance struct {
 
 // step is one named stage of the start. Naming it lets the error say which
 // stage failed, and keeps the stages in the order of design 8: load the
-// config, self-checks, bind, start the rounds, ready.
+// config, self-checks, summary, bind, start the rounds, ready.
 type step struct {
 	name string
 	run  func() error
@@ -109,8 +114,8 @@ func (a *instance) steps(ctx context.Context) []step {
 	return []step{
 		{"logging", a.openLogging},
 		{"metrics", a.openMetrics},
-		{"startup summary", a.announce},
 		{"self-checks", a.selfChecks},
+		{"startup summary", a.announce},
 		{"state store", a.openState},
 		{"route tables", a.openTables},
 		{"relayer", a.openRelayer},
@@ -184,21 +189,27 @@ func (a *instance) openRelayer() (err error) {
 }
 
 func (a *instance) openRegistry() (err error) {
-	a.registry, err = proxy.NewRegistry(proxy.RegistryOptions{Clock: a.p.WallClock, Recorder: a.rec})
+	// The registry sets no socket deadline: its clock stamps the admission
+	// time and paces the spread of CloseAll, which the stop bounds on the
+	// control clock (design 8 step 5). So it is on the control clock.
+	a.registry, err = proxy.NewRegistry(proxy.RegistryOptions{Clock: a.p.Clock, Recorder: a.rec})
 	return err
 }
 
 func (a *instance) openHandler() (err error) {
 	a.handler, err = proxy.NewHandler(proxy.HandlerOptions{
-		Clock:     a.p.WallClock,
-		Recorder:  a.rec,
-		Logger:    a.base,
-		Limiter:   a.logging.Limiter(),
-		Snapshots: a.store,
-		Tables:    a.tableStore,
-		Registry:  a.registry,
-		Relayer:   a.relayer,
-		Dialer:    a.p.Dialer,
+		// The wall clock sets socket deadlines; the decision is judged on the
+		// control clock, which stamped valid_until and the holds (design 8).
+		Clock:         a.p.WallClock,
+		DecisionClock: a.p.Clock,
+		Recorder:      a.rec,
+		Logger:        a.base,
+		Limiter:       a.logging.Limiter(),
+		Snapshots:     a.store,
+		Tables:        a.tableStore,
+		Registry:      a.registry,
+		Relayer:       a.relayer,
+		Dialer:        a.p.Dialer,
 	})
 	return err
 }
@@ -216,6 +227,7 @@ func (a *instance) openProber() (err error) {
 	}
 	d.Sink = a.sink
 	d.LoadSecret = a.p.Files.Secret
+	d.LoadCA = a.p.Files.File
 	a.prober, err = probe.New(d)
 	return err
 }

@@ -41,7 +41,7 @@ func (h *Handler) routeCount(id model.RouteID) *routeCount {
 func (h *Handler) ListenerStatuses() []model.ListenerStatus {
 	tables := h.tables.Load()
 	snap := h.snapshots.Snapshot()
-	now := h.clock.Now()
+	now := h.decisions.Now()
 	all := tables.Tables()
 	out := make([]model.ListenerStatus, 0, len(all))
 	for _, t := range all {

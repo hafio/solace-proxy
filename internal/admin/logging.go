@@ -108,12 +108,48 @@ func (l *Logging) Connections() model.LogConnections {
 
 // Startup is the content of the startup summary (design 9): the `/status`
 // header facts, so that `instance` is in the first line of the log, and the
-// admin settings. Listeners is the comma-joined list of listener names.
+// admin settings. Listeners is the comma-joined list of listener names. OptIns
+// are the names of the opt-ins in use (design 3) and Checks the results of the
+// self-checks (design 8), so that the one line every log.level shows records
+// them.
 type Startup struct {
 	Header    model.StatusHeader
 	AdminBind string
 	Pprof     bool
 	Listeners []model.ListenerName
+	OptIns    []string
+	Checks    SelfChecks
+}
+
+// SelfChecks are the figures that the self-checks read, as words: a number, a
+// range or a short status (`unreadable` when the read failed). An empty field
+// is left out of the line. The text of an error is never here; the warning
+// line of the check has it.
+type SelfChecks struct {
+	// FdHard is the hard file descriptor limit and FdNeed the budget for
+	// limits.max_connections.
+	FdHard, FdNeed string
+	// PortRange is the ephemeral port range as low-high.
+	PortRange string
+	// Pipe is ok, hard-limit-set or probe-failed.
+	Pipe string
+	// Somaxconn, MemLimit (GOMEMLIMIT in bytes, or unset) and MaxProcs
+	// (GOMAXPROCS).
+	Somaxconn, MemLimit, MaxProcs string
+}
+
+// attrs returns the non-empty figures as log attributes.
+func (c SelfChecks) attrs() []any {
+	var out []any
+	for _, f := range []struct{ key, val string }{
+		{"fd_hard", c.FdHard}, {"fd_need", c.FdNeed}, {"port_range", c.PortRange}, {"pipe", c.Pipe},
+		{"somaxconn", c.Somaxconn}, {"gomemlimit_bytes", c.MemLimit}, {"gomaxprocs", c.MaxProcs},
+	} {
+		if f.val != "" {
+			out = append(out, slog.String(f.key, f.val))
+		}
+	}
+	return out
 }
 
 // LogStartup writes the startup summary, the one line every level shows: it
@@ -123,7 +159,11 @@ func (l *Logging) LogStartup(s Startup) {
 	for i, n := range s.Listeners {
 		names[i] = string(n)
 	}
-	slog.New(newHandler(l.w, l.clock, nil)).Info("solace-proxy starting",
+	optIns := "none"
+	if len(s.OptIns) > 0 {
+		optIns = strings.Join(s.OptIns, ",")
+	}
+	args := []any{
 		slog.String("component", "startup"),
 		slog.String("version", s.Header.Build.Version),
 		slog.String("commit", s.Header.Build.Commit),
@@ -136,7 +176,9 @@ func (l *Logging) LogStartup(s Startup) {
 		slog.String("listeners", strings.Join(names, ",")),
 		slog.String("log_level", l.level.Level().String()),
 		slog.String("log_connections", l.Connections().String()),
-	)
+		slog.String("opt_ins", optIns),
+	}
+	slog.New(newHandler(l.w, l.clock, nil)).Info("solace-proxy starting", append(args, s.Checks.attrs()...)...)
 }
 
 // newHandler is the text handler of design 9 on w, wrapped so that the

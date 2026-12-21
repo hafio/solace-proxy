@@ -180,6 +180,8 @@ func TestStartupSummaryShowsAtEveryLevelWithInstance(t *testing.T) {
 	s.Header.Instance, s.Header.Mode, s.Header.Group, s.Header.ConfigHash = "host-1", model.ModeDR, "grp", "ff00"
 	s.AdminBind, s.Pprof = "127.0.0.1:9900", true
 	s.Listeners = []model.ListenerName{"main", "plain"}
+	s.OptIns = []string{"probes.tls.insecure_skip_verify", "probes.semp.allow_plaintext"}
+	s.Checks = SelfChecks{FdHard: "100", FdNeed: "7024", PortRange: "32768-60999", Pipe: "hard-limit-set", Somaxconn: "unreadable", MemLimit: "unset", MaxProcs: "4"}
 	l.LogStartup(s)
 	out := buf.String()
 	if strings.Contains(out, "filtered out") {
@@ -192,9 +194,26 @@ func TestStartupSummaryShowsAtEveryLevelWithInstance(t *testing.T) {
 		"level=INFO", `msg="solace-proxy starting"`, "component=startup", "version=1.2.3", "commit=abc", "instance=host-1",
 		"mode=dr", "group=grp", "config_hash=ff00", "admin_bind=127.0.0.1:9900", "pprof=true", "listeners=main,plain",
 		"log_level=ERROR", "log_connections=all",
+		"opt_ins=probes.tls.insecure_skip_verify,probes.semp.allow_plaintext",
+		"fd_hard=100", "fd_need=7024", "port_range=32768-60999", "pipe=hard-limit-set", "somaxconn=unreadable",
+		"gomemlimit_bytes=unset", "gomaxprocs=4",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("summary lacks %q: %s", want, out)
+		}
+	}
+}
+
+func TestStartupSummaryNamesNoOptInAndLeavesOutUnsetChecks(t *testing.T) {
+	l, buf, _ := newLogging(t, slog.LevelInfo, model.LogConnectionsOff)
+	l.LogStartup(Startup{})
+	out := buf.String()
+	if !strings.Contains(out, "opt_ins=none") {
+		t.Errorf("no opt-in must read opt_ins=none: %s", out)
+	}
+	for _, key := range []string{"fd_hard", "fd_need", "port_range", "pipe=", "somaxconn", "gomemlimit_bytes", "gomaxprocs"} {
+		if strings.Contains(out, key) {
+			t.Errorf("an unset check left %q in the line: %s", key, out)
 		}
 	}
 }

@@ -130,3 +130,34 @@ func TestListenerRunsTheConnectionPathAndShowsInTheStatus(t *testing.T) {
 		t.Fatalf("%d connections open after the close, want 0", got)
 	}
 }
+
+func TestDecisionClockJudgesTheOutcomeApartFromTheSocketClock(t *testing.T) {
+	g := newPathRig(t, nil)
+	log, _ := newTestLog(slog.LevelDebug)
+	decisions := testkit.NewFakeClock(g.clock.Now())
+	h, err := NewHandler(HandlerOptions{
+		Clock: g.clock, DecisionClock: decisions, Recorder: g.rec, Logger: log,
+		Limiter: model.NewLogLimiter(g.clock, time.Minute), Snapshots: g.snaps, Tables: g.store,
+		Registry: g.reg, Relayer: newTestRelayer(t, g.clock, nil), Dialer: g.dialer,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	g.h = h
+	until := decisions.Now().Add(3 * time.Second)
+	g.publish(time.Time{}, model.DialOutcome(node("a"), until, model.ReasonHAConflict).WithHold())
+	// The socket clock is far past the deadline; the decision clock is not.
+	g.clock.Advance(time.Minute)
+	if r := h.ListenerStatuses()[0].Routes[0]; !r.Outcome.IsDial() {
+		t.Fatalf("outcome with the decision clock before the deadline = %+v, want the Dial", r.Outcome)
+	}
+	decisions.Advance(3 * time.Second)
+	if r := h.ListenerStatuses()[0].Routes[0]; r.Outcome.IsDial() || r.Outcome.Reason != model.ReasonHAConflict {
+		t.Fatalf("outcome at the deadline of the decision clock = %+v, want Refuse(ha-conflict)", r.Outcome)
+	}
+	// A new connection is decided on the same clock.
+	g.reset(g.connect(bindPlain))
+	if r := h.ListenerStatuses()[0].Routes[0]; r.Counters.Refused != 1 {
+		t.Fatalf("counters = %+v, want the connection refused", r.Counters)
+	}
+}

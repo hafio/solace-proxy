@@ -2,12 +2,12 @@ package app
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
 	"net/netip"
 	"os"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -175,43 +175,117 @@ func TestStopTwiceDoesNothingTheSecondTime(t *testing.T) {
 	}
 }
 
-// spyClock counts the readings of a real clock.
-type spyClock struct {
-	model.Clock
-	calls atomic.Int64
+// drSNIConfig is a dr config with one sni listener, for the tests that need a
+// connection to wait in the peek.
+const drSNIConfig = `version: 1
+mode: dr
+group: test-group
+sites:
+  - name: site-a
+    nodes:
+      - { name: a1, host: a1.example.test }
+      - { name: a2, host: a2.example.test }
+  - name: site-b
+    nodes:
+      - { name: b1, host: b1.example.test }
+      - { name: b2, host: b2.example.test }
+probes:
+  semp:
+    username_file: /run/secrets/semp-username
+    password_file: /run/secrets/semp-password
+vpns:
+  - name: orders
+listeners:
+  - name: tls
+    bind: "127.0.0.1:55557"
+    protocol: tcps
+    backend_port: 55443
+    sni:
+      routes:
+        - { host: orders.example.test, vpn: orders }
+admin:
+  bind: "127.0.0.1:9900"
+`
+
+// eventually polls cond until it holds or testkit.Wait passes.
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(testkit.Wait)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s did not happen within %v", what, testkit.Wait)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
-func (s *spyClock) Now() time.Time {
-	s.calls.Add(1)
-	return s.Clock.Now()
-}
-
-func TestDataPlaneRunsOnTheWallClockAndCarriesItsSettings(t *testing.T) {
-	r := newRig(t, baseConfig)
-	// The control clock starts at the wall time: the round published at start
-	// carries a valid_until of publish time + 12 s (design 4.9, R28), which the
-	// data plane judges on the wall clock. A control clock set years back
-	// would publish an expired round and every route would give signal-lost.
-	r.clock = &notifyClock{FakeClock: testkit.NewFakeClock(time.Now()), timers: make(chan time.Duration, 256)}
-	r.proc.Clock = r.clock
-	spy := &spyClock{Clock: model.NewSystemClock()}
-	r.proc.WallClock = spy
+// TestSocketDeadlinesRunOnTheWallClockAndRoutesCarryTheSettings pins the data
+// plane's clock: the control clock of the rig stands at 2026-01-01, so a peek
+// deadline taken from it would lie in the past and the connection would end
+// with peek-timeout. A client that sends its ClientHello after a pause gets the
+// route's reason, starting, because the handler's socket deadlines come from
+// the wall clock (design 8).
+func TestSocketDeadlinesRunOnTheWallClockAndRoutesCarryTheSettings(t *testing.T) {
+	r := newRig(t, drSNIConfig)
 	a := r.up()
-	before := spy.calls.Load()
-	// Every route refuses with starting while the group warms up (design 4.9,
-	// R26), so the client is reset.
-	expectReset(t, testkit.Addr(r.sock("127.0.0.1:55555")))
-	if spy.calls.Load() <= before {
-		t.Errorf("the connection path did not read the wall clock")
+	c, err := net.DialTimeout("tcp", testkit.Addr(r.sock("127.0.0.1:55557")), testkit.Wait)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	time.Sleep(150 * time.Millisecond)
+	// A ClientHello is all the test sends; the proxy resets the connection, so
+	// the handshake fails.
+	hello := tls.Client(c, &tls.Config{ServerName: "orders.example.test", MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}) // #nosec G402
+	_ = hello.Handshake()
+	rejects := func() string {
+		_, m := get(t, a, "/metrics")
+		return grep(m, "connection_rejects")
+	}
+	eventually(t, "the reject", func() bool { return strings.Contains(rejects(), `reason="starting"`) })
+	if got := rejects(); !strings.Contains(got, `solace_proxy_connection_rejects_total{listener="tls",reason="starting"} 1`) || strings.Contains(got, "peek-timeout") {
+		t.Errorf("rejects:\n%s\nwant one reject with reason starting and no peek-timeout", got)
 	}
 	// The reason is the route's, not "cap-global": the route tables carry the
 	// settings of the config (a table without them admits nothing).
-	_, metrics := get(t, a, "/metrics")
-	if !strings.Contains(metrics, `solace_proxy_connection_rejects_total{listener="smf",reason="starting"} 1`) {
-		t.Errorf("/metrics lacks the reject with reason starting:\n%s", grep(metrics, "connection_rejects"))
-	}
 	if got := a.tableStore.Load().Settings().Limits.MaxConnections; got != a.cfg.Limits.MaxConnections || got == 0 {
 		t.Errorf("route tables carry max_connections %d, want %d", got, a.cfg.Limits.MaxConnections)
+	}
+}
+
+// TestConnectionsAreDecidedOnTheControlClock pins F3: valid_until and the holds
+// are stamped on the control clock, so the connection path judges them on it.
+// With the rig's clocks (control 2026-01-01, wall now) a connection after two
+// (A, N) rounds must dial a1, and one after the control clock has passed
+// valid_until with no further round must be reset with signal-lost.
+func TestConnectionsAreDecidedOnTheControlClock(t *testing.T) {
+	r := newRig(t, baseConfig)
+	dialer := &recDialer{}
+	r.proc.Dialer = dialer
+	a := r.up()
+	round(a, 1, "A", "N")
+	round(a, 2, "A", "N")
+	expectReset(t, testkit.Addr(r.sock("127.0.0.1:55555"))) // the recorded dial fails, so the client is reset
+	got := dialer.dials()
+	if len(got) != 1 || got[0].Addr.String() != "192.0.2.1:55555" {
+		t.Fatalf("dials after two (A, N) rounds = %+v, want one dial to a1 at 192.0.2.1:55555", got)
+	}
+	// Past valid_until = publish time + (fall + 2) * interval: no round, no
+	// watchdog (the prober is closed, so nothing publishes), only the clock.
+	a.prober.Close()
+	r.clock.Advance(time.Duration(a.cfg.Probes.Fall+2)*a.cfg.Probes.Interval + time.Second)
+	expectReset(t, testkit.Addr(r.sock("127.0.0.1:55555")))
+	if n := len(dialer.dials()); n != 1 {
+		t.Errorf("%d dials in all, want the one before the expiry only", n)
+	}
+	_, metrics := get(t, a, "/metrics")
+	if !strings.Contains(metrics, `solace_proxy_connection_rejects_total{listener="smf",reason="signal-lost"} 1`) {
+		t.Errorf("/metrics lacks the reject with reason signal-lost:\n%s", grep(metrics, "connection_rejects"))
+	}
+	for _, st := range routeStates(t, a) {
+		if st == "dial" {
+			t.Errorf("/status still shows a dial past valid_until: %v", routeStates(t, a))
+		}
 	}
 }
 
@@ -242,6 +316,62 @@ func TestHeartbeatsCoverTheRoundsTheWatchdogAndEveryAcceptLoop(t *testing.T) {
 	// Staleness is measured against the interval in force.
 	if got := a.probeInterval(); got != 3*time.Second {
 		t.Errorf("probeInterval = %v, want 3s", got)
+	}
+}
+
+// TestEachAcceptLoopBeatsOnItsOwnAccept pins that every accept loop has its own
+// heartbeat: the beat of a loop moves when a client connects to that listener
+// and to no other.
+func TestEachAcceptLoopBeatsOnItsOwnAccept(t *testing.T) {
+	r := newRig(t, baseConfig)
+	a := r.up()
+	last := func(name string) time.Time {
+		for _, h := range a.beats.Heartbeats() {
+			if h.Name() == name {
+				return h.Last()
+			}
+		}
+		t.Fatalf("no heartbeat named %s", name)
+		return time.Time{}
+	}
+	start := r.clock.Now()
+	for i, bind := range []string{"127.0.0.1:55555", "127.0.0.1:55556"} {
+		self, other := "accept-smf", "accept-smf2"
+		if i == 1 {
+			self, other = other, self
+		}
+		otherBefore := last(other)
+		r.clock.Advance(time.Second)
+		now := r.clock.Now()
+		expectReset(t, testkit.Addr(r.sock(bind)))
+		eventually(t, self+" beat", func() bool { return last(self).Equal(now) })
+		if got := last(other); !got.Equal(otherBefore) || got.Equal(now) {
+			t.Errorf("%s moved to %v when only %s was connected to (it was %v)", other, got, self, otherBefore)
+		}
+	}
+	if !last("accept-smf").After(start) || !last("accept-smf2").After(start) {
+		t.Errorf("a loop never beat after the start")
+	}
+}
+
+// TestEachBindGetsTheClientKeepaliveLeg pins the leg that reaches Listen: the
+// client leg, for the admin bind and for every listener (the upstream leg is
+// for dials).
+func TestEachBindGetsTheClientKeepaliveLeg(t *testing.T) {
+	cfg := withConfig("", "", "keepalive:\n  user_timeout: auto\n  client:\n    idle: 21s\n    interval: 7s\n    count: 5\n"+
+		"  upstream:\n    idle: 33s\n    interval: 9s\n    count: 4\n")
+	r := newRig(t, cfg)
+	a := r.up()
+	want := model.KeepaliveLeg{Idle: 21 * time.Second, Interval: 7 * time.Second, Count: 5}
+	if a.cfg.Keepalive.Client != want || a.cfg.Keepalive.Upstream == want {
+		t.Fatalf("the config holds client %+v and upstream %+v, want the distinct client leg %+v", a.cfg.Keepalive.Client, a.cfg.Keepalive.Upstream, want)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, bind := range []string{adminBind, "127.0.0.1:55555", "127.0.0.1:55556"} {
+		if got, ok := r.legs[bind]; !ok || got != want {
+			t.Errorf("Listen(%s) got the leg %+v (bound: %v), want the client leg %+v", bind, got, ok, want)
+		}
 	}
 }
 

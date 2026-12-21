@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -94,18 +95,33 @@ func (resolver) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, er
 	return nil, fmt.Errorf("no such host %q in this test", host)
 }
 
+// pairedPortTries is how often pairedPort looks for a port that is free on
+// both loopback addresses.
+const pairedPortTries = 10
+
 // pairedPort finds a port that is free on both loopback addresses and returns
-// the two listeners. It skips the test when the second address cannot be bound.
+// the two listeners. It skips the test only when the host has no second
+// loopback address (EADDRNOTAVAIL); a port that is taken on the second address
+// is tried again with a fresh one, and the test fails when none is found.
 func pairedPort(t *testing.T) (*net.TCPListener, *net.TCPListener) {
 	t.Helper()
-	first := testkit.Listen(t)
-	port := first.Addr().(*net.TCPAddr).Port
-	l, err := net.Listen("tcp", net.JoinHostPort(ipA2, strconv.Itoa(port)))
-	if err != nil {
-		t.Skipf("this host cannot bind %s:%d (%v); the smoke test needs two loopback addresses", ipA2, port, err)
+	var last error
+	for i := 0; i < pairedPortTries; i++ {
+		first := testkit.Listen(t)
+		port := first.Addr().(*net.TCPAddr).Port
+		l, err := net.Listen("tcp", net.JoinHostPort(ipA2, strconv.Itoa(port)))
+		if err == nil {
+			t.Cleanup(func() { _ = l.Close() })
+			return first, l.(*net.TCPListener)
+		}
+		_ = first.Close()
+		if errors.Is(err, syscall.EADDRNOTAVAIL) {
+			t.Skipf("this host cannot bind %s (%v); the smoke test needs two loopback addresses", ipA2, err)
+		}
+		last = err
 	}
-	t.Cleanup(func() { _ = l.Close() })
-	return first, l.(*net.TCPListener)
+	t.Fatalf("no port free on 127.0.0.1 and %s after %d tries: %v", ipA2, pairedPortTries, last)
+	return nil, nil
 }
 
 // status is the part of /status that the smoke test reads.

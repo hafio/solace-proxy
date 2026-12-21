@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -474,6 +475,103 @@ func TestLogLevelMapping(t *testing.T) {
 	for word, want := range map[string]string{"debug": "DEBUG", "info": "INFO", "warn": "WARN", "error": "ERROR", "other": "INFO"} {
 		if got := logLevel(word).String(); got != want {
 			t.Errorf("logLevel(%q) = %s, want %s", word, got, want)
+		}
+	}
+}
+
+func TestTheCAFileIsReadThroughTheFileSeam(t *testing.T) {
+	const ca = "/etc/solace-proxy/ca.pem"
+	cfg := withConfig("", "  tls:\n    ca_file: "+ca+"\n", "")
+	t.Run("the seam serves the config load and the prober", func(t *testing.T) {
+		r := newRig(t, cfg)
+		pem := testCAPEM(t)
+		var reads atomic.Int64
+		r.proc.Files.File = func(path string) ([]byte, error) {
+			if path != ca {
+				t.Errorf("the seam was asked for %q, want %q", path, ca)
+			}
+			reads.Add(1)
+			return pem, nil
+		}
+		r.up()
+		if got := reads.Load(); got < 2 {
+			t.Errorf("the seam was read %d times, want at least 2 (the config load and the prober)", got)
+		}
+	})
+	t.Run("a failing seam at the prober's read fails the start", func(t *testing.T) {
+		r := newRig(t, cfg)
+		pem := testCAPEM(t)
+		var reads atomic.Int64
+		r.proc.Files.File = func(string) ([]byte, error) {
+			if reads.Add(1) > 1 {
+				return nil, errors.New("seam went away")
+			}
+			return pem, nil
+		}
+		_, err := start(context.Background(), r.proc)
+		if err == nil || !strings.Contains(err.Error(), "start failed at probe rounds") ||
+			!strings.Contains(err.Error(), ca) || !strings.Contains(err.Error(), "seam went away") {
+			t.Fatalf("start = %v, want a failure at probe rounds that names the CA path and the cause", err)
+		}
+		socketClosed(t, r.sock(adminBind))
+	})
+}
+
+// The summary is the first line of the log and every log.level shows what the
+// self-checks read and which opt-ins are in use (design 8, 9).
+func TestStartupSummaryCarriesTheSelfChecksAndOptInsAtEveryLevel(t *testing.T) {
+	r := newRig(t, withConfig("", "  tls:\n    insecure_skip_verify: true\n",
+		"limits:\n  max_connections: 1000\n  fd_check: warn\nlog:\n  level: error\n"))
+	r.proc.Sys.FdLimit = func() (sysinfo.FdLimits, error) { return sysinfo.FdLimits{Soft: 100, Hard: 200}, nil }
+	r.proc.Sys.Runtime = func() sysinfo.Runtime { return sysinfo.Runtime{MemLimit: 1 << 30, MaxProcs: 2} }
+	r.proc.Sys.Pipe = func() (sysinfo.Pipe, error) { return sysinfo.Pipe{}, errors.New("EMFILE") }
+	r.up()
+	all := strings.Split(strings.TrimSpace(r.log.String()), "\n")
+	if len(all) != 1 {
+		t.Fatalf("log.level error left %d lines, want only the summary:\n%s", len(all), r.log.String())
+	}
+	for _, want := range []string{
+		"msg=\"solace-proxy starting\"", "log_level=ERROR", "opt_ins=probes.tls.insecure_skip_verify",
+		"fd_hard=200", "fd_need=7024", "port_range=32768-60999", "pipe=probe-failed", "somaxconn=4096",
+		"gomemlimit_bytes=1073741824", "gomaxprocs=2",
+	} {
+		if !strings.Contains(all[0], want) {
+			t.Errorf("the summary lacks %q:\n%s", want, all[0])
+		}
+	}
+	if strings.Contains(all[0], "EMFILE") {
+		t.Errorf("an error text reached the summary: %s", all[0])
+	}
+}
+
+func TestSummaryIsTheFirstLineAndTheSelfCheckLinesFollowIt(t *testing.T) {
+	r := newRig(t, withConfig("", "", "limits:\n  max_connections: 1000\n  fd_check: warn\n"))
+	r.proc.Sys.FdLimit = func() (sysinfo.FdLimits, error) { return sysinfo.FdLimits{Soft: 100, Hard: 200}, nil }
+	r.up()
+	lines := strings.Split(strings.TrimSpace(r.log.String()), "\n")
+	if !strings.Contains(lines[0], "solace-proxy starting") {
+		t.Fatalf("the first line is not the summary:\n%s", r.log.String())
+	}
+	warn := r.log.lines("level=WARN", "component=selfcheck", "the hard file descriptor limit")
+	if len(warn) != 1 || !strings.Contains(warn[0], "hard=200") {
+		t.Errorf("the fd warning stays a separate line: %v", warn)
+	}
+}
+
+func TestUnreadableChecksShowAsUnreadableInTheSummary(t *testing.T) {
+	r := newRig(t, baseConfig)
+	r.proc.Sys.FdLimit = func() (sysinfo.FdLimits, error) { return sysinfo.FdLimits{}, errors.New("getrlimit failed") }
+	r.proc.Sys.PortRange = func() (sysinfo.PortRange, error) { return sysinfo.PortRange{}, errors.New("no /proc") }
+	r.proc.Sys.Somaxconn = func() (int, error) { return 0, errors.New("no /proc") }
+	r.proc.Sys.Pipe = func() (sysinfo.Pipe, error) { return sysinfo.Pipe{SoftPages: 1, HardPages: 2}, nil }
+	r.up()
+	line := r.log.lines("solace-proxy starting")
+	if len(line) != 1 {
+		t.Fatalf("summary lines: %v", line)
+	}
+	for _, want := range []string{"fd_hard=unreadable", "port_range=unreadable", "somaxconn=unreadable", "pipe=hard-limit-set", "opt_ins=none", "gomemlimit_bytes=unset"} {
+		if !strings.Contains(line[0], want) {
+			t.Errorf("the summary lacks %q: %s", want, line[0])
 		}
 	}
 }

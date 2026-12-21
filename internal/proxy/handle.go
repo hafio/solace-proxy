@@ -66,6 +66,13 @@ type HandlerOptions struct {
 	// Clock gives the handshake deadline and the decision time. The deadline
 	// is a socket deadline, so the clock must read wall time.
 	Clock model.Clock
+	// DecisionClock gives the time that the route decision and the listener
+	// status are judged at: the snapshot's valid_until and the deadlines of
+	// its outcomes come from the state store's clock, not from a socket
+	// deadline (design 4.9). Nil means Clock. app passes its control clock, so
+	// that Clock is used only for socket deadlines and what is measured
+	// against them.
+	DecisionClock model.Clock
 	// Recorder receives the connection metrics (design 9).
 	Recorder model.Recorder
 	// Logger and Limiter write the reject and close lines.
@@ -92,6 +99,7 @@ type HandlerOptions struct {
 // value serves every listener. It is safe for concurrent use.
 type Handler struct {
 	clock     model.Clock
+	decisions model.Clock
 	rec       model.Recorder
 	log       *slog.Logger
 	limiter   model.LogLimiter
@@ -140,6 +148,7 @@ func NewHandler(o HandlerOptions) (*Handler, error) {
 	}
 	h := &Handler{
 		clock:     o.Clock,
+		decisions: o.DecisionClock,
 		rec:       o.Recorder,
 		log:       o.Logger.With(slog.String("component", logComponent)),
 		limiter:   o.Limiter,
@@ -149,6 +158,9 @@ func NewHandler(o HandlerOptions) (*Handler, error) {
 		relayer:   o.Relayer,
 		dialer:    o.Dialer,
 		peer:      o.PeerAddr,
+	}
+	if h.decisions == nil {
+		h.decisions = h.clock
 	}
 	if h.dialer == nil {
 		h.dialer = NewDialer()
@@ -350,7 +362,7 @@ func (h *Handler) Handle(client *net.TCPConn, bind string) {
 	snap := h.snapshots.Snapshot()
 	out := model.RefuseOutcome(model.ReasonStarting)
 	if snap != nil {
-		out = snap.Decide(d.Route.Index, d.Route.ID, now)
+		out = snap.Decide(d.Route.Index, d.Route.ID, h.decisions.Now())
 	}
 	counts := h.routeCount(d.Route.ID)
 	if !out.IsDial() {

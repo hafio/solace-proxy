@@ -56,14 +56,17 @@ type Process struct {
 	// passes.
 	Signals <-chan os.Signal
 	// Clock is the clock of the control plane: the log time, the probe
-	// rounds, the state store, the heartbeats, the admin endpoint and the
-	// bound of the stop. Tests pass the fake clock.
+	// rounds, the state store, the heartbeats, the admin endpoint, the
+	// registry's close spread, the bound of the stop, and the time at which
+	// the connection path judges a route's outcome (valid_until and the
+	// holds are stamped on this clock). Tests pass the fake clock.
 	Clock model.Clock
-	// WallClock is the clock of the data plane: socket deadlines, the accept
-	// loops, the dial budget and the half-close timer. A socket deadline is
-	// an absolute wall time, so this clock must read wall time: production
-	// passes the system clock, and a test with a fake Clock passes the system
-	// clock here too.
+	// WallClock is the clock of the data plane, for socket deadlines and what
+	// is measured against them: the accept loops, the handshake deadline, the
+	// dial budget and the half-close timer. A socket deadline is an absolute
+	// wall time, so this clock must read wall time: production passes the
+	// system clock, and a test with a fake Clock passes the system clock here
+	// too.
 	WallClock model.Clock
 	// LogWriter receives every log line: stderr in production.
 	LogWriter io.Writer

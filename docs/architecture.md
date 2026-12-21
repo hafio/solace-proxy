@@ -203,9 +203,10 @@ What exists so far, and what each package must not do:
   tests fail each seam in turn; `OSProcess` fills it with the real ones, and
   `RunOS` and `HealthcheckOS` are what `main` calls. The start is a list of
   named stages in the order of design 8 (`build.go`): load and parse the
-  config, read the credential files, logging, metrics, the opt-in gauges and
-  warnings and the startup summary, the self-checks (`selfcheck.go`), the
-  state store, the route tables (with the proxy settings: a table set
+  config, read the credential files, logging, metrics, the self-checks
+  (`selfcheck.go`, whose figures and queued lines wait for the summary), the
+  startup summary with their results and the opt-ins in use, the opt-in
+  gauges and warnings, the state store, the route tables (with the proxy settings: a table set
   without them admits nothing), the relayer, the registry, the connection
   handler, the prober, the admin endpoint, then the binds (admin first, then
   every listener, so a failed bind leaves nothing open), the probe rounds,
@@ -220,8 +221,11 @@ What exists so far, and what each package must not do:
   the body of `stop` with the shutdown sequence of design 8, and WO-14 adds
   the reload triggers; the pieces that start once (route tables, heartbeats,
   the probe settings, the status header) are the ones it will feed.
-  `healthcheck` (`health.go`) reads the admin address from the config and
-  asks `/readyz`.
+  `healthcheck` (`health.go`) reads only `admin.bind` from the config
+  (`config.AdminBind`) and asks `/readyz`. Two clocks: the control clock also
+  decides a connection's route (valid_until and the holds are stamped on it,
+  through `proxy.HandlerOptions.DecisionClock`) and paces the registry; the
+  wall clock only sets socket deadlines.
 - `internal/integration`: test files only. `TestSmoke...` starts the whole
   proxy in process over the fake brokers and checks `/status` against a real
   listener; nothing imports the package.

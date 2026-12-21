@@ -171,6 +171,11 @@ func loadCAPool(path string) (*x509.CertPool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("probe: read probes.tls.ca_file %q: %w", path, err)
 	}
+	return parseCAPool(path, data)
+}
+
+// parseCAPool builds the pool from the bytes of the CA file at path.
+func parseCAPool(path string, data []byte) (*x509.CertPool, error) {
 	if len(data) > maxCAFileBytes {
 		return nil, fmt.Errorf("probe: probes.tls.ca_file %q is larger than 1 MiB; name a PEM file of CA certificates", path)
 	}
@@ -179,6 +184,19 @@ func loadCAPool(path string) (*x509.CertPool, error) {
 		return nil, fmt.Errorf("probe: probes.tls.ca_file %q holds no PEM certificate; name a PEM file of CA certificates", path)
 	}
 	return pool, nil
+}
+
+// loadCA loads the CA file at path: through Deps.LoadCA when the owner gave
+// one, else from the file system.
+func (p *Prober) loadCA(path string) (*x509.CertPool, error) {
+	if p.d.LoadCA == nil {
+		return loadCAPool(path)
+	}
+	data, err := p.d.LoadCA(path)
+	if err != nil {
+		return nil, fmt.Errorf("probe: read probes.tls.ca_file %q: %w; check the path and that the proxy user can read it", path, err)
+	}
+	return parseCAPool(path, data)
 }
 
 // newNodeClient builds the client of one node.

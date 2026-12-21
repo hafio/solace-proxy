@@ -128,6 +128,39 @@ func parse(data []byte, g gates) (*Config, error) {
 	return cfg, nil
 }
 
+// defaultAdminBind is the value of admin.bind when the key is absent.
+const defaultAdminBind = "0.0.0.0:9900"
+
+// AdminBind returns the canonical admin.bind of a config file and nothing
+// else: the key is decoded without the strict rules of Parse and the default
+// applies when it is absent. The value is held to the same rule as Parse
+// holds it to (validate.BindAddr). It is for `healthcheck`, which must reach
+// the running instance's /readyz even when the file on disk has a mistake in
+// another key (an edit waiting for the next start, design 9). The error says
+// that the YAML cannot be read, or names admin.bind and what is wrong with it.
+func AdminBind(data []byte) (string, error) {
+	var doc struct {
+		Admin struct {
+			Bind text `yaml:"bind"`
+		} `yaml:"admin"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return "", notYAML(err)
+	}
+	bind := doc.Admin.Bind
+	if !bind.Set {
+		bind.Value, bind.Kind = defaultAdminBind, yaml.ScalarNode
+	}
+	if bind.Kind != yaml.ScalarNode {
+		return "", withheld("admin.bind", "not a single value (a list or a block was written)", "write one value after the key")
+	}
+	addr, err := validate.BindAddr("admin.bind", bind.Value)
+	if err != nil {
+		return "", err
+	}
+	return addr.String(), nil
+}
+
 // decode is the YAML decode. The first result is nil when the file cannot be
 // read at all (empty, not YAML), when it holds what the strict decoder takes
 // without a word or that the loader would misread (a null list entry, a null

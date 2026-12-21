@@ -40,6 +40,33 @@ func TestHealthcheckAsksReadyzOnTheAdminAddress(t *testing.T) {
 	}
 }
 
+// A mistake outside admin.bind must not make a running instance unhealthy:
+// the check still asks /readyz and the exit follows the answer.
+func TestHealthcheckIgnoresMistakesOutsideAdminBind(t *testing.T) {
+	cases := map[string]string{
+		"an unknown top-level key": baseConfig + "colour: red\n",
+		"a broken listener":        strings.Replace(baseConfig, "protocol: tcp", "protocol: smtp", 1),
+	}
+	if cases["a broken listener"] == baseConfig {
+		t.Fatal("the broken-listener case did not change the config")
+	}
+	for name, cfg := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newHealthRig(cfg)
+			if err := Healthcheck(context.Background(), r.h); err != nil {
+				t.Fatalf("Healthcheck = %v, want nil on 200", err)
+			}
+			if r.asked != "http://127.0.0.1:9900/readyz" {
+				t.Fatalf("asked %q", r.asked)
+			}
+			r.status = http.StatusServiceUnavailable
+			if err := Healthcheck(context.Background(), r.h); err == nil || !strings.Contains(err.Error(), "answered 503") {
+				t.Fatalf("Healthcheck = %v, want the 503 to fail it", err)
+			}
+		})
+	}
+}
+
 func TestHealthcheckFailures(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -54,9 +81,12 @@ func TestHealthcheckFailures(t *testing.T) {
 		{"config unreadable", func(r *healthRig) {
 			r.h.ReadFile = func(string) ([]byte, error) { return nil, errors.New("no such file") }
 		}, []string{`cannot read the config file "/etc/solace-proxy/config.yaml"`, "no such file", "--config"}},
-		{"config invalid", func(r *healthRig) {
-			r.h.ReadFile = func(string) ([]byte, error) { return []byte("version: 2\n"), nil }
-		}, []string{"admin address is unknown", "check-config"}},
+		{"admin.bind invalid", func(r *healthRig) {
+			r.h.ReadFile = func(string) ([]byte, error) { return []byte("admin:\n  bind: \"127.0.0.1:80\"\n"), nil }
+		}, []string{"admin.bind", "admin address", "unknown", "check-config"}},
+		{"config is not YAML", func(r *healthRig) {
+			r.h.ReadFile = func(string) ([]byte, error) { return []byte("admin: [\n"), nil }
+		}, []string{"not valid YAML", "unknown", "check-config"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

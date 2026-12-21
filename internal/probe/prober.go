@@ -100,7 +100,7 @@ func (p *Prober) buildConfig(s Settings) (*config, error) {
 	}
 	cfg := &config{s: s, creds: creds, vpns: newVPNSet(s.VPNs)}
 	if pr.Semp.TLS.CAFile != "" {
-		if cfg.pool, err = loadCAPool(pr.Semp.TLS.CAFile); err != nil {
+		if cfg.pool, err = p.loadCA(pr.Semp.TLS.CAFile); err != nil {
 			return nil, err
 		}
 	}
