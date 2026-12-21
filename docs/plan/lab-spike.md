@@ -72,7 +72,26 @@ account used (U4).
 3. `lab.json` for `labcapture`: the nodes of the lab (name, host, SEMP port
    and scheme), the monitor node, the VPN names to pick out of the replies
    (compared with reply text and never sent to a broker), the client ports
-   per VPN, the credential and CA file paths.
+   per VPN, the credential and CA file paths. The shape (every path
+   absolute; `monitor` and `ca_file` are optional; `service` is one of
+   `smf`, `smf-compressed`, `smf-tls`, `web`, `web-tls`, `rest`, `rest-tls`,
+   `mqtt`, `amqp`; a VPN with a `rest` or `rest-tls` port needs the two
+   `rest_` files, the client user of that VPN):
+
+   ```
+   {"nodes": [{"name": "a1", "host": "a1.lab.test", "semp_port": 8080,
+               "semp_scheme": "http", "monitor": false}],
+    "vpns": [{"name": "default",
+              "ports": [{"service": "smf", "port": 55555},
+                        {"service": "rest", "port": 9000}],
+              "rest_user_file": "/path/rest-user",
+              "rest_password_file": "/path/rest-password"}],
+    "semp": {"user_file": "/path/semp-user", "password_file": "/path/semp-password",
+             "ca_file": "/path/ca.pem"}}
+   ```
+
+   The tool writes `manifest.json` next to the exchanges; its `vpns_seen`
+   lists, per node, the configured VPN names found in the replies.
 4. A scrub mapping file kept outside the repo.
 5. For the SNI checks, host names that end in `.test` (for example
    `vpn1.lab.test`) pointing at the machine that runs `sni-listen`, through
@@ -294,6 +313,16 @@ added to `facts.md`).
   conservative default.
 - The outputs of section 8 hold client, host and broker addresses; they
   are scrubbed like the rest.
+- The mapping file of `scrub` is one JSON object with the classes `hosts`,
+  `addresses`, `router_names`, `vpn_names`, `client_usernames`,
+  `client_names`, `queue_names`, `topic_names`, `certificate_subjects`,
+  `serial_numbers` and `licence_details`; each maps a real text to its
+  replacement (host replacements end in `.test`, address replacements are
+  IP addresses, the others plain text without a quote, a backslash or a
+  slash). The longest real text wins; file names are replaced too; a file
+  that still holds a real text after the replacement is not written and the
+  run ends with exit code 1. Raw `.clienthello` files are copied as they
+  are, links are not followed.
 
 ## 8. Transparent-mode drills (H15)
 

@@ -30,9 +30,9 @@
     "semantic_hash": ""
   },
   "go.mod": {
-    "mtime": 1797777901.00763,
-    "seen": 1797785156.35548,
-    "ast_hash": "0d079b3f4f91d1d28745d20c6f7c6445",
+    "mtime": 1797866414.7836938,
+    "seen": 1797868296.8168662,
+    "ast_hash": "046f38e29d393fd90b0288fb710cfcae",
     "semantic_hash": ""
   },
   "internal/model/buildinfo.go": {
@@ -72,15 +72,15 @@
     "semantic_hash": ""
   },
   "docs/architecture.md": {
-    "mtime": 1797781101.4720337,
-    "seen": 1797785156.3557215,
-    "ast_hash": "6fa922b2b4b091564354ac3b74800e89",
+    "mtime": 1797850874.2619936,
+    "seen": 1797868296.817434,
+    "ast_hash": "353431f99def6b203ef8b4184a5e969e",
     "semantic_hash": ""
   },
   "docs/plan/README.md": {
-    "mtime": 1797781089.0182607,
-    "seen": 1797785156.355723,
-    "ast_hash": "0edc4cf03bdea75a83e73c234c452b37",
+    "mtime": 1797786917.8419964,
+    "seen": 1797868296.817438,
+    "ast_hash": "3a30e477d8e68d5049136465ef129b46",
     "semantic_hash": ""
   },
   "docs/plan/design.md": {
@@ -96,9 +96,9 @@
     "semantic_hash": ""
   },
   "docs/plan/lab-spike.md": {
-    "mtime": 1797676691.2723048,
-    "seen": 1797686345.4233098,
-    "ast_hash": "992fdc49f18499b96286480ebf693999",
+    "mtime": 1797850874.2580924,
+    "seen": 1797868296.817444,
+    "ast_hash": "5d234f62d2e188f8751271ce003c08a0",
     "semantic_hash": ""
   },
   "docs/plan/licence.md": {
@@ -1035,6 +1035,156 @@
     "mtime": 1797780346.4251149,
     "seen": 1797785156.355636,
     "ast_hash": "d62b8d762ab1c5ca799f35159114297e",
+    "semantic_hash": ""
+  },
+  "internal/probe/labexport.go": {
+    "mtime": 1797850044.792085,
+    "seen": 1797868296.8169887,
+    "ast_hash": "7cf97313e2442bc3fc9d0111a7ae3ec2",
+    "semantic_hash": ""
+  },
+  "internal/probe/labexport_test.go": {
+    "mtime": 1797850044.7940848,
+    "seen": 1797868296.816991,
+    "ast_hash": "e4e659cb5286afccf40c583e45e50a5d",
+    "semantic_hash": ""
+  },
+  "tools/labcapture/capture.go": {
+    "mtime": 1797868077.834637,
+    "seen": 1797868296.817389,
+    "ast_hash": "4f68f8aa14a76cc20a4e396fb1582e59",
+    "semantic_hash": ""
+  },
+  "tools/labcapture/capture_test.go": {
+    "mtime": 1797868120.6644104,
+    "seen": 1797868296.8173916,
+    "ast_hash": "99eab42ebb0eb649700b5218d078ebb5",
+    "semantic_hash": ""
+  },
+  "tools/labcapture/config.go": {
+    "mtime": 1797868077.8353226,
+    "seen": 1797868296.817394,
+    "ast_hash": "cd54029238ac7ad6bbfabeb9c51d930f",
+    "semantic_hash": ""
+  },
+  "tools/labcapture/config_test.go": {
+    "mtime": 1797850568.0922723,
+    "seen": 1797868296.8173957,
+    "ast_hash": "01117e8ae982e530b1bf8017e0ec8fc9",
+    "semantic_hash": ""
+  },
+  "tools/labcapture/forward.go": {
+    "mtime": 1797868077.8361688,
+    "seen": 1797868296.8173976,
+    "ast_hash": "d63660cdde15bdc3aec2351e12fe3518",
+    "semantic_hash": ""
+  },
+  "tools/labcapture/forward_test.go": {
+    "mtime": 1797868104.5063508,
+    "seen": 1797868296.8173993,
+    "ast_hash": "fcb3e37101574e89bd487112e69307fe",
+    "semantic_hash": ""
+  },
+  "tools/labcapture/helpers_test.go": {
+    "mtime": 1797867301.684357,
+    "seen": 1797868296.817401,
+    "ast_hash": "909fc588dd98cd19fd00d4ff81857deb",
+    "semantic_hash": ""
+  },
+  "tools/labcapture/main.go": {
+    "mtime": 1797868077.8341248,
+    "seen": 1797868296.8174026,
+    "ast_hash": "b83591fe8e9a51985e5e97510bcb0eee",
+    "semantic_hash": ""
+  },
+  "tools/labcapture/probes.go": {
+    "mtime": 1797868104.5045838,
+    "seen": 1797868296.8174038,
+    "ast_hash": "c0c63cfbce78a4045ade7f7d2112ca39",
+    "semantic_hash": ""
+  },
+  "tools/labcapture/probes_test.go": {
+    "mtime": 1797868104.5050318,
+    "seen": 1797868296.8174055,
+    "ast_hash": "825479af0e9c1129ea87292b3aa223ee",
+    "semantic_hash": ""
+  },
+  "tools/labcapture/run_test.go": {
+    "mtime": 1797868104.5057006,
+    "seen": 1797868296.817407,
+    "ast_hash": "a49d4f2e60cee3be194b118040813e50",
+    "semantic_hash": ""
+  },
+  "tools/labcapture/scrub.go": {
+    "mtime": 1797868077.8367293,
+    "seen": 1797868296.8174083,
+    "ast_hash": "650f2b697b2ffef2067f46410d61f00f",
+    "semantic_hash": ""
+  },
+  "tools/labcapture/scrub_test.go": {
+    "mtime": 1797868104.5053682,
+    "seen": 1797868296.8174107,
+    "ast_hash": "2e7e6573311a27b4400ba31cc4783762",
+    "semantic_hash": ""
+  },
+  "tools/labcapture/sni.go": {
+    "mtime": 1797868077.8357842,
+    "seen": 1797868296.8174126,
+    "ast_hash": "0136623b9669c960e343988403658f74",
+    "semantic_hash": ""
+  },
+  "tools/labcapture/sni_test.go": {
+    "mtime": 1797868114.376813,
+    "seen": 1797868296.8174143,
+    "ast_hash": "59e7c2d89ebb498f799a84ac4dbfea32",
+    "semantic_hash": ""
+  },
+  "tools/labcapture/store.go": {
+    "mtime": 1797850917.0663724,
+    "seen": 1797868296.8174162,
+    "ast_hash": "5333ff851eb0bf4852d6368961fed990",
+    "semantic_hash": ""
+  },
+  "tools/labcapture/transparent.go": {
+    "mtime": 1797850228.9657989,
+    "seen": 1797868296.8174183,
+    "ast_hash": "461e67c1b702b6ad186ca0354c17ee46",
+    "semantic_hash": ""
+  },
+  "tools/labcapture/transparent_linux.go": {
+    "mtime": 1797850228.9687989,
+    "seen": 1797868296.8174198,
+    "ast_hash": "618f4090d6e545be8d7ae26268c75e72",
+    "semantic_hash": ""
+  },
+  "tools/labcapture/transparent_linux_test.go": {
+    "mtime": 1797850719.7620368,
+    "seen": 1797868296.8174217,
+    "ast_hash": "8d17aa410ced7cc8793649b626adea9a",
+    "semantic_hash": ""
+  },
+  "tools/labcapture/transparent_other.go": {
+    "mtime": 1797850228.970799,
+    "seen": 1797868296.817423,
+    "ast_hash": "3158957273f58169bfddada269280d40",
+    "semantic_hash": ""
+  },
+  "tools/labcapture/transparent_other_test.go": {
+    "mtime": 1797850719.7650368,
+    "seen": 1797868296.817425,
+    "ast_hash": "da4c57a1d3e1232e037c715dcaaaf8fb",
+    "semantic_hash": ""
+  },
+  "tools/labcapture/transparent_test.go": {
+    "mtime": 1797850681.762993,
+    "seen": 1797868296.8174267,
+    "ast_hash": "39742b790df45dc3d5c77e6c119dec94",
+    "semantic_hash": ""
+  },
+  "docs/behaviour.md": {
+    "mtime": 1797786894.9979622,
+    "seen": 1797868296.817436,
+    "ast_hash": "9d8e88dbfb960ff2b30738ee3fd1c89d",
     "semantic_hash": ""
   }
 }

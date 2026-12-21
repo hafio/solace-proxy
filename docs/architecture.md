@@ -18,7 +18,7 @@ yet.
 | `fakebroker` (exists) | `model` |
 | `testkit` (exists) | `model`; imported by test files only |
 | `app` (planned) | all of the above except `fakebroker` and `testkit` |
-| `archtest`, `tools/fakebroker` (exist), `integration`, other `tools/*`, `deploy` tests (planned) | anything; nothing imports them |
+| `archtest`, `tools/fakebroker`, `tools/labcapture` (exist), `integration`, other `tools/*`, `deploy` tests (planned) | anything; nothing imports them |
 | `cmd/solace-proxy` (exists) | `app`, `config`, `model` |
 
 Version and commit are the link-time variables `main.version` and
@@ -60,6 +60,17 @@ What exists so far, and what each package must not do:
   refuses any other bind for it. The `fakebroker` stage of the
   `Dockerfile` builds it for the dev stack and sits before the runtime
   stage, which stays last.
+- `tools/labcapture`: the lab capture tool of the lab spike (WO-04). Modes
+  `capture`, `tcp-probe`, `rest-probe`, `sni-listen`, `forward` and
+  `scrub`; every invocation is printed in `docs/plan/lab-spike.md`
+  section 3. `capture` asks the two requests of design 4.1 (P1, P2a) and
+  follows the paging cookie with `probe.CheckMoreCookie`, the prober's own
+  check, which `internal/probe` exports for it together with the request
+  bodies, the path and the page cap. `forward -transparent` is
+  `transparent_linux.go` (option numbers and `setsockopt` from
+  `golang.org/x/sys/unix`) plus a stub elsewhere; the hook and the dial
+  logic take both as values, so the tests need no capability. It is built
+  by the module's `go build ./...` and is not part of the image.
 - `internal/proxy`: the data plane. `Listen` binds one bind address with
   a `net.ListenConfig` (client keepalive, MPTCP off). `StartListener`
   runs its accept loop, which ends only when the socket is closed, backs
