@@ -51,7 +51,9 @@ What exists so far, and what each package must not do:
   rules) live in `loader.go` and `listeners.go`. The result holds the
   `model` settings structs, so the mapping that `app` does is a field read.
   `ResolveFiles` reads the credential and CA files through
-  `internal/secret` and an injected `Reader`; `Hash` is the SHA-256 over the
+  `internal/secret` and an injected `Reader`; `ReadFile` is the one bounded
+  reader of the config file and the CA bundle (a regular file of at most 1 MiB,
+  read with a limit) and is what `check-config`, `run` and reload use; `Hash` is the SHA-256 over the
   bytes of the config file only (no credential or CA content: `/status` shows it); `Diff` classifies a reload by bind address
   (design 7); `Report` is the text of `check-config`. The stage gates of
   WO-16 (role targets) and WO-22 (`upstream_source: client`) are the

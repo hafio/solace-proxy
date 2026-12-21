@@ -6,13 +6,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 
 	"github.com/hafio/solace-proxy/internal/secret"
 )
-
-// maxCAFile is the largest CA bundle ResolveFiles reads: 1 MiB.
-const maxCAFile = 1 << 20
 
 // Reader is the file access of ResolveFiles, injected so that tests (and the
 // reload watcher) need no real file system. Secret reads a credential file
@@ -24,23 +23,61 @@ type Reader struct {
 
 // OSReader reads the real file system.
 func OSReader() Reader {
-	return Reader{Secret: secret.LoadFile, File: readCAFile}
+	return Reader{Secret: secret.LoadFile, File: ReadFile}
 }
 
-// readCAFile reads a regular file of at most maxCAFile bytes.
-func readCAFile(path string) ([]byte, error) {
-	info, err := os.Stat(path)
-	if err == nil && !info.Mode().IsRegular() {
-		err = errors.New("is not a regular file")
+// fileOps is the file system access of readBounded, injected so that the
+// refusals a real file system cannot always produce (a pipe, a file that
+// grows) are tested on every operating system.
+type fileOps struct {
+	stat func(path string) (fs.FileInfo, error)
+	open func(path string) (io.ReadCloser, error)
+}
+
+func osFileOps() fileOps {
+	return fileOps{
+		stat: os.Stat,
+		open: func(path string) (io.ReadCloser, error) { return os.Open(path) },
 	}
-	if err == nil && info.Size() > maxCAFile {
-		err = errors.New("is larger than 1 MiB")
-	}
+}
+
+// ReadFile reads a file of at most MaxFileSize bytes: the config file and the
+// CA bundle. It is the one reader of them, used by check-config, run and
+// reload, so that the size rule holds before the file is in memory. The file
+// must be a regular file (checked with Stat before it is opened, so a FIFO or
+// a device cannot block the read), and the read itself stops one byte past the
+// limit, so a file that grows or reports no size cannot fill the memory.
+func ReadFile(path string) ([]byte, error) {
+	return readBounded(osFileOps(), path)
+}
+
+func readBounded(ops fileOps, path string) ([]byte, error) {
+	info, err := ops.stat(path)
 	if err != nil {
 		return nil, err
 	}
-	return os.ReadFile(path)
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("is not a regular file; name the file itself, not a directory, a pipe or a device")
+	}
+	if info.Size() > MaxFileSize {
+		return nil, errTooLarge
+	}
+	f, err := ops.open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, MaxFileSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > MaxFileSize {
+		return nil, errTooLarge
+	}
+	return data, nil
 }
+
+var errTooLarge = errors.New("is larger than 1 MiB; check that the path names the right file")
 
 // Files is what ResolveFiles reads: the SEMP credentials, and the CA bundle
 // when probes.tls.ca_file is set (CA is its raw content, CAPool the parsed

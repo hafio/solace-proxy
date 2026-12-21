@@ -292,6 +292,17 @@ func TestSempBlockRequiredInEveryMode(t *testing.T) {
 			if strings.Contains(got, "/run/secrets") {
 				t.Fatalf("error echoes a credential path: %s", got)
 			}
+			// A value pasted where a path goes is refused and never echoed.
+			for key, pasted := range map[string]string{
+				"password_file": "hunter2-pasted",
+				"username_file": "relative/user",
+			} {
+				good := "    " + key + ": /run/secrets/semp-" + strings.TrimSuffix(key, "_file") + "\n"
+				got := refuse(t, mut(t, base, good, "    "+key+": "+pasted+"\n"), "probes.semp."+key+" (value not shown)")
+				if strings.Contains(got, pasted) {
+					t.Fatalf("error echoes the pasted %s: %s", key, got)
+				}
+			}
 			refuse(t, noUser(base), "probes.semp.username_file (value not shown)", "SEMP v1 is the only signal")
 			refuse(t, noPass(base), "probes.semp.password_file (value not shown)", "SEMP v1 is the only signal")
 		})
@@ -389,7 +400,7 @@ func TestVPNNameGrammar(t *testing.T) {
 			refuse(t, withName(c.yamlName), "config: vpns[1].name "+c.quoted+":")
 		})
 	}
-	refuse(t, withName("orders"), `vpns[1].name "orders": repeats entry 0`)
+	refuse(t, withName("orders"), `vpns[1].name "orders": repeats vpns[0].name`)
 }
 
 func TestPinnedSiteMustBeDeclared(t *testing.T) {
@@ -447,15 +458,30 @@ func TestVPNCountCap(t *testing.T) {
 func TestNodeNameIsUniqueInTheWholeGroup(t *testing.T) {
 	// H42: a node name is unique across both sites.
 	got := refuse(t, mut(t, baseDR, "      - name: b1\n", "      - name: a1\n"),
-		`sites[1].nodes[0].name "a1": repeats entry 0`, "must be unique")
+		`sites[1].nodes[0].name "a1": repeats sites[0].nodes[0].name`, "must be unique")
 	if strings.Count(got, "\n") != 0 {
 		t.Fatalf("want one problem, got %q", got)
 	}
 	// And inside one site.
-	refuse(t, mut(t, baseHA, "      - name: a2\n", "      - name: a1\n"), `sites[0].nodes[1].name "a1": repeats entry 0`)
+	refuse(t, mut(t, baseHA, "      - name: a2\n", "      - name: a1\n"), `sites[0].nodes[1].name "a1": repeats sites[0].nodes[0].name`)
 	// The same site name twice, and a role word as a site name.
-	refuse(t, mut(t, baseDR, "  - name: site-b\n", "  - name: site-a\n"), `sites[1].name "site-a": repeats entry 0`)
+	refuse(t, mut(t, baseDR, "  - name: site-b\n", "  - name: site-a\n"), `sites[1].name "site-a": repeats sites[0].name`)
 	refuse(t, mut(t, baseDR, "  - name: site-b\n", "  - name: active\n"), `sites[1].name "active"`, "reserved word")
+}
+
+func TestARepeatNamesTheEntryOfTheFileAndEveryRepeatIsReported(t *testing.T) {
+	// b1 renamed a2 repeats the node at sites[0].nodes[1], not "entry 1".
+	refuse(t, mut(t, baseDR, "      - name: b1\n", "      - name: a2\n"),
+		`sites[1].nodes[0].name "a2": repeats sites[0].nodes[1].name`)
+	// Two repeated pairs are two lines.
+	two := mut(t, mut(t, baseDR, "      - name: b1\n", "      - name: a1\n"), "      - name: b2\n", "      - name: a2\n")
+	got := refuse(t, two, `sites[1].nodes[0].name "a1": repeats sites[0].nodes[0].name`, `sites[1].nodes[1].name "a2": repeats sites[0].nodes[1].name`)
+	if n := strings.Count(got, "\n") + 1; n != 2 {
+		t.Fatalf("%d problems, want 2:\n%s", n, got)
+	}
+	// An invalid entry before a repeated pair does not shift the entry named.
+	bad := mut(t, baseDR, "vpns:\n  - name: orders\n", "vpns:\n  - name: \"bad*\"\n  - name: orders\n  - name: orders\n")
+	refuse(t, bad, `vpns[0].name "bad*"`, `vpns[2].name "orders": repeats vpns[1].name`)
 }
 
 func TestNamesAreValidated(t *testing.T) {

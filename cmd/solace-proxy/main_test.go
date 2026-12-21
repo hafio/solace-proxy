@@ -293,3 +293,13 @@ func TestOSEnvHasEveryFunction(t *testing.T) {
 		t.Fatalf("osEnv = %+v", e)
 	}
 }
+
+func TestOSEnvReadsTheConfigWithTheBoundedReader(t *testing.T) {
+	// A directory is no config file: check-config says so and exits 1, it does
+	// not try to read it.
+	dir := t.TempDir()
+	code, _, errs := checkConfigRun(t, osEnv(), "--config", dir)
+	if code != 1 || !strings.Contains(errs, "is not a regular file") {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+}

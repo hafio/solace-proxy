@@ -76,3 +76,11 @@ func TestHealthcheckOSAsksARunningEndpoint(t *testing.T) {
 		t.Errorf("HealthcheckOS = %v, want a failure that names http://%s/readyz", err, addr)
 	}
 }
+
+func TestOSProcessReadsTheConfigWithTheBoundedReader(t *testing.T) {
+	p, done := OSProcess(model.BuildInfo{}, "/x")
+	defer done()
+	if _, err := p.ReadFile(t.TempDir()); err == nil || !strings.Contains(err.Error(), "is not a regular file") {
+		t.Fatalf("a directory as config file: %v", err)
+	}
+}

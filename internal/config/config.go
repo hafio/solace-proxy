@@ -119,7 +119,7 @@ func parse(data []byte, g gates) (*Config, error) {
 	if raw == nil {
 		return nil, errors.Join(problems...)
 	}
-	l := &loader{reg: validate.New(), g: g, errs: problems}
+	l := &loader{reg: validate.New(), g: g, errs: problems, badSources: map[int]bool{}}
 	cfg := l.load(raw)
 	if len(l.errs) > 0 {
 		return nil, errors.Join(l.errs...)
@@ -128,36 +128,125 @@ func parse(data []byte, g gates) (*Config, error) {
 	return cfg, nil
 }
 
-// decode is the strict YAML decode. The first result is nil when the file
-// cannot be read at all (empty, not YAML, several documents); otherwise the
-// problems are the unknown and repeated keys and the values of the wrong
-// shape, and the rest of the file is still checked.
+// decode is the YAML decode. The first result is nil when the file cannot be
+// read at all (empty, not YAML), when it holds what the strict decoder takes
+// without a word or that the loader would misread (a null list entry, a null
+// key, an anchor, an alias, a merge key, a second document, see lint), or
+// when the decoder dropped part of it (a repeated key, a value of the wrong
+// shape): the loader would then report keys as missing that the file holds,
+// or number entries wrongly. Otherwise the problems are the unknown keys, and
+// the rest of the file is still checked.
 func decode(data []byte) (*rawConfig, []error) {
 	if len(data) > MaxFileSize {
 		return nil, []error{withheld("file", "larger than 1 MiB",
 			"check that --config names the config file")}
 	}
-	var raw rawConfig
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
-	err := dec.Decode(&raw)
-	var te *yaml.TypeError
-	switch {
+	// The first pass reads the document as nodes: syntax errors, and what lint
+	// refuses. The second is the strict typed decode.
+	var doc yaml.Node
+	first := yaml.NewDecoder(bytes.NewReader(data))
+	switch err := first.Decode(&doc); {
 	case errors.Is(err, io.EOF):
 		return nil, []error{withheld("file", "is empty",
 			"write the config; deploy/examples has one per deployment shape")}
+	case err != nil:
+		return nil, []error{notYAML(err)}
+	}
+	problems := lint(&doc)
+	if !errors.Is(first.Decode(&yaml.Node{}), io.EOF) {
+		problems = append(problems, withheld("file", "holds more than one YAML document",
+			"keep one document and remove the --- separators"))
+	}
+	var raw rawConfig
+	strict := yaml.NewDecoder(bytes.NewReader(data))
+	strict.KnownFields(true)
+	err := strict.Decode(&raw)
+	var te *yaml.TypeError
+	dropped := len(problems) > 0
+	switch {
 	case err == nil:
 	case errors.As(err, &te):
-		return &raw, yamlProblems(te)
+		dropped = dropped || lossy(te)
+		problems = append(problems, yamlProblems(te)...)
 	default:
-		return nil, []error{withheld("file", "is not valid YAML: "+plain(err.Error()),
-			"fix the syntax at the line named")}
+		return nil, append(problems, notYAML(err))
 	}
-	if !errors.Is(dec.Decode(&yaml.Node{}), io.EOF) {
-		return nil, []error{withheld("file", "holds more than one YAML document",
-			"keep one document and remove the --- separators")}
+	if dropped {
+		return nil, problems
 	}
-	return &raw, nil
+	return &raw, problems
+}
+
+// notYAML is the error of a file that the decoder cannot read.
+func notYAML(err error) error {
+	return withheld("file", "is not valid YAML: "+decoderText(err.Error()),
+		"fix the syntax; the line is named when the decoder knows it")
+}
+
+// decoderText is the decoder's message without any text of the file: two of
+// its messages quote the file (an alias name, the text of a value), and a
+// credential path key must never echo what was pasted in its place.
+func decoderText(msg string) string {
+	switch {
+	case strings.Contains(msg, "unknown anchor "):
+		return "an alias (*name) names no anchor"
+	case strings.Contains(msg, "cannot decode "):
+		return "a value does not fit its tag"
+	}
+	return plain(msg)
+}
+
+const (
+	anchorRule = "uses a YAML anchor, alias or merge key"
+	anchorHint = "write the value out; YAML anchors, aliases and merge keys are not accepted in this file"
+)
+
+// lint reports what the strict decoder takes without a word, or in a way
+// that the loader would misread:
+//   - a null entry of a list is dropped, so `allow_sources: [~]` would read as
+//     the empty list (every source allowed) and later entries would move up
+//     one index;
+//   - a null key is skipped with its value;
+//   - an anchor, an alias and a merge key are not accepted anywhere: a merged
+//     key is a key written twice in effect, and the decoder resolves an alias
+//     before the loader sees it.
+//
+// Null values stay "not set": `rise: ~` is the default.
+func lint(n *yaml.Node) []error {
+	var out []error
+	at := func(c *yaml.Node) string { return "line[" + strconv.Itoa(c.Line) + "]" }
+	if n.Anchor != "" || n.Kind == yaml.AliasNode {
+		out = append(out, withheld(at(n), anchorRule, anchorHint))
+	}
+	switch n.Kind {
+	case yaml.DocumentNode:
+		for _, c := range n.Content {
+			out = append(out, lint(c)...)
+		}
+	case yaml.SequenceNode:
+		for _, c := range n.Content {
+			if c.Kind == yaml.ScalarNode && c.ShortTag() == "!!null" {
+				out = append(out, withheld(at(c), "empty list entry", "write the entry, or remove the dash"))
+				continue
+			}
+			out = append(out, lint(c)...)
+		}
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k := n.Content[i]
+			if k.Kind == yaml.ScalarNode {
+				switch k.ShortTag() {
+				case "!!null":
+					out = append(out, withheld(at(k), "empty key", "name the key, or remove the line"))
+				case "!!merge":
+					out = append(out, withheld(at(k), anchorRule, anchorHint))
+				}
+			}
+			out = append(out, lint(k)...)
+			out = append(out, lint(n.Content[i+1])...)
+		}
+	}
+	return out
 }
 
 // yamlProblems turns the messages of the YAML decoder into errors of the
@@ -170,6 +259,19 @@ func yamlProblems(te *yaml.TypeError) []error {
 		out[i] = yamlProblem(m)
 	}
 	return out
+}
+
+// lossy reports whether the decoder dropped part of the file: any problem
+// other than an unknown key. A repeated key makes it skip the whole block,
+// and a value of the wrong shape is dropped, a list entry with it.
+func lossy(te *yaml.TypeError) bool {
+	for _, m := range te.Errors {
+		_, body, _ := strings.Cut(m, ": ")
+		if !strings.HasPrefix(body, "field ") || !strings.Contains(body, " not found in type ") {
+			return true
+		}
+	}
+	return false
 }
 
 func yamlProblem(msg string) error {

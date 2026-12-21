@@ -92,6 +92,27 @@ value used when the key is absent or null. An empty string means "not set"
 for `sites[].nodes[].probe_host`, `probes.tls.ca_file` and
 `probes.tls.server_name`.
 
+How values are written. The file is one YAML document of at most 1 MiB. A
+duration is a number with a unit (`500ms`, `3s`, `2m`, `1h`); `0` is accepted
+where the range starts at 0. A whole number is plain decimal: no `+`, no
+leading zero. A switch is exactly `true` or `false`. A file path is absolute
+and clean (no `..`, no doubled or trailing separator), at most 4096 bytes, of
+letters, digits, `. _ - + @ , = :`, space and the separators only. Quote a
+value that YAML would read as something else: a bind address, an SNI host that
+starts with `*`, a VPN name such as `"null"` or `"~"`.
+
+What the file may not hold. A null entry of a list (`allow_sources: [~]`, a
+lone dash) and a null key (`~: x`) are refused with a line number: the YAML
+decoder would drop them without a word, and `allow_sources: [~]` would then
+read as the empty list, which allows every source. A null value is not set, so
+the default applies. YAML anchors (`&name`), aliases (`*name`) and merge keys
+(`<<`) are not accepted anywhere: write the value out. The config file is read
+with a bound: it must be a regular file (not a directory, a pipe or a device)
+of at most 1 MiB, and the read stops at that size, so `check-config`, `run`
+and reload all refuse a larger file before it is in memory. When the decoder
+drops part of the file (a key written twice, a value of the wrong shape), the
+run reports that problem alone and checks the rest once it is fixed.
+
 ### Top level
 
 | Key | Default | Range | Reload |
@@ -197,6 +218,8 @@ socket or connection changes.
 | `vpns[].name` | required | 1 to 32 printable ASCII characters (0x20 to 0x7E), not `*`, not `?`, no leading or trailing space; unique | yes |
 | `vpns[].pinned_site` | empty (replicated) | a declared site | yes |
 
+At most 64 VPNs are declared (the bound keeps the metric label sets small).
+
 An inner space is allowed in a VPN name; a control character, a non-ASCII
 letter (a zero-width character included), `*`, `?`, a leading or trailing space
 and a name over 32 characters are each refused with an error that names the
@@ -221,9 +244,27 @@ active site is always `pinned_site`.
 | `listeners[].upstream_source` | `proxy` | `proxy` or `client` | yes (new connections only) |
 
 A config needs at least one listener, and at most 64 are allowed (a proxy
-with no listener serves nothing, so it is refused at load). Until role targets are enabled, `target` accepts only
-the default `{site: active, node: active}`. Until transparent mode ships,
-`upstream_source` accepts only `proxy`.
+with no listener serves nothing, so it is refused at load). Until role targets
+are enabled, `target` accepts only the default `{site: active, node: active}`.
+Until transparent mode ships, `upstream_source` accepts only `proxy`.
+
+Binds. Every listener and the admin endpoint own one socket, and the sockets
+are opened on the network `tcp` of Linux, so two binds that would open the same
+socket are refused at load, in either order:
+
+- the same address and port, or `0.0.0.0:P` next to `[::]:P` or
+  `[::ffff:0.0.0.0]:P` (the wildcard of either family is one dual-stack
+  socket), or an IPv4-mapped address next to its IPv4 address;
+- a wildcard address (`0.0.0.0` or `::`) next to any other address on the same
+  port, of either family (`0.0.0.0:P` next to `127.0.0.1:P` or `[::1]:P`): the
+  operating system refuses the second socket. This includes `admin.bind`, which
+  defaults to `0.0.0.0:9900`.
+
+Two specific addresses on one port (`127.0.0.1:P` and `10.0.0.5:P`) are two
+sockets and are accepted. The identity of a socket in a reload is the bind as
+written: respelling a bind (`0.0.0.0:P` to `[::]:P`) is a removal plus an
+addition of one socket, which a reload cannot do while the old socket is open,
+so it needs a restart.
 
 `allow_sources` entries are IPv4 or IPv6 CIDR prefixes, or single addresses
 (taken as `/32` or `/128`), parsed into canonical prefixes. A prefix with host

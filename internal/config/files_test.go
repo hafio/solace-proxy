@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -8,6 +9,8 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"io"
+	"io/fs"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -85,7 +88,7 @@ func TestResolveFilesReadsCredentialsAndCA(t *testing.T) {
 	}
 }
 
-func TestResolveFilesReportsEveryProblemAndNoContent(t *testing.T) {
+func TestResolveFilesReportsEveryProblem(t *testing.T) {
 	cfg := mustParse(t, withProbes(t, baseHA, "tls:", "  ca_file: /etc/ssl/missing.pem"))
 	f, err := ResolveFiles(cfg, fakeReader(nil, nil))
 	if f != nil || err == nil {
@@ -116,8 +119,14 @@ func TestResolveFilesReportsEveryProblemAndNoContent(t *testing.T) {
 func TestResolveFilesRefusesACAWithoutCertificates(t *testing.T) {
 	cfg := mustParse(t, withProbes(t, baseHA, "tls:", "  ca_file: /etc/ssl/semp-ca.pem"))
 	_, err := ResolveFiles(cfg, fakeReader(goodSecrets, map[string][]byte{"/etc/ssl/semp-ca.pem": []byte("not a certificate")}))
-	if err == nil || !strings.Contains(err.Error(), "holds no PEM certificate") || strings.Contains(err.Error(), "not a certificate") {
+	if err == nil || !strings.Contains(err.Error(), "holds no PEM certificate") {
 		t.Fatalf("err = %v", err)
+	}
+	// Neither the content of the CA file nor a credential is in the error.
+	for _, content := range []string{"not a certificate", "semp-user-9f3", "hunter2-very-secret"} {
+		if strings.Contains(err.Error(), content) {
+			t.Errorf("the error holds %q: %v", content, err)
+		}
 	}
 }
 
@@ -147,7 +156,7 @@ func TestOSReaderReadsRealFiles(t *testing.T) {
 	if _, err := ResolveFiles(cfg, rd); err == nil || !strings.Contains(err.Error(), "is not a regular file") {
 		t.Fatalf("a directory as CA file: %v", err)
 	}
-	cfg.Probes.Semp.TLS.CAFile = write("big.pem", make([]byte, maxCAFile+1))
+	cfg.Probes.Semp.TLS.CAFile = write("big.pem", make([]byte, MaxFileSize+1))
 	if _, err := ResolveFiles(cfg, rd); err == nil || !strings.Contains(err.Error(), "larger than 1 MiB") {
 		t.Fatalf("an oversized CA file: %v", err)
 	}
@@ -167,20 +176,165 @@ func TestHash(t *testing.T) {
 	}
 }
 
-func TestHashIgnoresCredentialAndCAContent(t *testing.T) {
-	cfg := mustParse(t, withProbes(t, baseHA, "tls:", "  ca_file: /etc/ssl/semp-ca.pem"))
-	before := Hash([]byte(baseHA))
-	files := map[string][]byte{"/etc/ssl/semp-ca.pem": caPEM(t)}
-	if _, err := ResolveFiles(cfg, fakeReader(goodSecrets, files)); err != nil {
+// fakeInfo is the FileInfo of a fake file system.
+type fakeInfo struct {
+	mode fs.FileMode
+	size int64
+}
+
+func (fakeInfo) Name() string {
+	return "f"
+}
+
+func (i fakeInfo) Size() int64 {
+	return i.size
+}
+
+func (i fakeInfo) Mode() fs.FileMode {
+	return i.mode
+}
+
+func (fakeInfo) ModTime() time.Time {
+	return time.Time{}
+}
+
+func (i fakeInfo) IsDir() bool {
+	return i.mode.IsDir()
+}
+
+func (fakeInfo) Sys() any {
+	return nil
+}
+
+// fakeFile is an open file that counts what is read from it.
+type fakeFile struct {
+	r      io.Reader
+	read   int
+	closed bool
+}
+
+func (f *fakeFile) Read(p []byte) (int, error) {
+	n, err := f.r.Read(p)
+	f.read += n
+	return n, err
+}
+
+func (f *fakeFile) Close() error {
+	f.closed = true
+	return nil
+}
+
+type failReader struct{}
+
+func (failReader) Read([]byte) (int, error) {
+	return 0, errors.New("input/output error")
+}
+
+// opsFor is a file system of one file: info and the file the open returns.
+func opsFor(info fakeInfo, f *fakeFile) fileOps {
+	return fileOps{
+		stat: func(string) (fs.FileInfo, error) { return info, nil },
+		open: func(string) (io.ReadCloser, error) { return f, nil },
+	}
+}
+
+func TestReadBoundedRefusals(t *testing.T) {
+	regular := fakeInfo{mode: 0o600}
+	t.Run("stat fails", func(t *testing.T) {
+		boom := errors.New("stat /x: no such file or directory")
+		_, err := readBounded(fileOps{stat: func(string) (fs.FileInfo, error) { return nil, boom }}, "/x")
+		if !errors.Is(err, boom) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	for name, mode := range map[string]fs.FileMode{
+		"a directory": fs.ModeDir | 0o755,
+		"a pipe":      fs.ModeNamedPipe | 0o600,
+		"a device":    fs.ModeDevice | fs.ModeCharDevice | 0o600,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ops := fileOps{
+				stat: func(string) (fs.FileInfo, error) { return fakeInfo{mode: mode}, nil },
+				open: func(string) (io.ReadCloser, error) { t.Fatal("a file that is not regular was opened"); return nil, nil },
+			}
+			_, err := readBounded(ops, "/x")
+			if err == nil || !strings.Contains(err.Error(), "is not a regular file") {
+				t.Fatalf("err = %v", err)
+			}
+		})
+	}
+	t.Run("too large by its size", func(t *testing.T) {
+		ops := fileOps{
+			stat: func(string) (fs.FileInfo, error) { return fakeInfo{mode: 0o600, size: MaxFileSize + 1}, nil },
+			open: func(string) (io.ReadCloser, error) { t.Fatal("a file over the limit was opened"); return nil, nil },
+		}
+		if _, err := readBounded(ops, "/x"); err == nil || !strings.Contains(err.Error(), "is larger than 1 MiB") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("too large while reading", func(t *testing.T) {
+		// A file that reports no size (or grows) is stopped by the limit of the
+		// read, one byte past the bound, not read to its end.
+		f := &fakeFile{r: bytes.NewReader(make([]byte, 4*MaxFileSize))}
+		_, err := readBounded(opsFor(regular, f), "/x")
+		if err == nil || !strings.Contains(err.Error(), "is larger than 1 MiB") {
+			t.Fatalf("err = %v", err)
+		}
+		if f.read > MaxFileSize+1 {
+			t.Fatalf("read %d bytes, want at most %d", f.read, MaxFileSize+1)
+		}
+		if !f.closed {
+			t.Fatal("the file is not closed")
+		}
+	})
+	t.Run("open fails", func(t *testing.T) {
+		boom := errors.New("open /x: permission denied")
+		ops := fileOps{
+			stat: func(string) (fs.FileInfo, error) { return regular, nil },
+			open: func(string) (io.ReadCloser, error) { return nil, boom },
+		}
+		if _, err := readBounded(ops, "/x"); !errors.Is(err, boom) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("read fails", func(t *testing.T) {
+		f := &fakeFile{r: failReader{}}
+		if _, err := readBounded(opsFor(regular, f), "/x"); err == nil || !strings.Contains(err.Error(), "input/output error") {
+			t.Fatalf("err = %v", err)
+		}
+		if !f.closed {
+			t.Fatal("the file is not closed")
+		}
+	})
+	t.Run("exactly the limit", func(t *testing.T) {
+		f := &fakeFile{r: bytes.NewReader(make([]byte, MaxFileSize))}
+		data, err := readBounded(opsFor(fakeInfo{mode: 0o600, size: MaxFileSize}, f), "/x")
+		if err != nil || len(data) != MaxFileSize || !f.closed {
+			t.Fatalf("len %d, err %v, closed %v", len(data), err, f.closed)
+		}
+	})
+}
+
+func TestReadFileOnTheRealFileSystem(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte("version: 1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Other credentials and another CA behind the same config file: same hash.
-	other := map[string]string{"/run/secrets/semp-username": "u2", "/run/secrets/semp-password": "p2"}
-	files["/etc/ssl/semp-ca.pem"] = caPEM(t)
-	if _, err := ResolveFiles(cfg, fakeReader(other, files)); err != nil {
+	if data, err := ReadFile(path); err != nil || string(data) != "version: 1\n" {
+		t.Fatalf("data %q, err %v", data, err)
+	}
+	if _, err := ReadFile(filepath.Join(dir, "absent.yaml")); err == nil || !strings.Contains(err.Error(), "absent.yaml") {
+		t.Fatalf("a missing file: %v", err)
+	}
+	if _, err := ReadFile(dir); err == nil || !strings.Contains(err.Error(), "is not a regular file") {
+		t.Fatalf("a directory: %v", err)
+	}
+	big := filepath.Join(dir, "big.yaml")
+	if err := os.WriteFile(big, make([]byte, MaxFileSize+1), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if Hash([]byte(baseHA)) != before {
-		t.Fatal("the hash changed with file content")
+	if _, err := ReadFile(big); err == nil || !strings.Contains(err.Error(), "is larger than 1 MiB") {
+		t.Fatalf("a file over 1 MiB: %v", err)
 	}
 }

@@ -111,3 +111,15 @@ func TestDiffRestartKeys(t *testing.T) {
 		t.Fatalf("an explicit default is no change: %+v", d)
 	}
 }
+
+func TestDiffRespellingABindIsARemovalAndAnAddition(t *testing.T) {
+	// The identity of a socket is the bind as written. 0.0.0.0:55555 and
+	// [::]:55555 open one socket, but a reload cannot move a socket to another
+	// spelling while the old one is open: it is a restart.
+	old := mustParse(t, baseHA)
+	respelled := mustParse(t, mut(t, baseHA, `bind: "0.0.0.0:55555"`, `bind: "[::]:55555"`))
+	want := Delta{Added: []string{"[::]:55555"}, Removed: []string{"0.0.0.0:55555"}}
+	if d := Diff(old, respelled); !reflect.DeepEqual(d, want) {
+		t.Fatalf("delta = %+v, want %+v", d, want)
+	}
+}

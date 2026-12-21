@@ -17,7 +17,8 @@ import (
 type text struct {
 	Value string
 	// Kind is the YAML node kind of the value; a value that is not a scalar
-	// (a list, a block, an alias) is refused by the loader.
+	// (a list or a block) is refused by the loader. An alias or an anchor
+	// never gets here: lint refuses them in the whole file.
 	Kind yaml.Kind
 	// Set is true when the key is present with a value.
 	Set bool

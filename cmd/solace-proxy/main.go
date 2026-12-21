@@ -38,7 +38,7 @@ type env struct {
 
 // osEnv is the real operating system.
 func osEnv() env {
-	return env{readFile: os.ReadFile, files: config.OSReader(), run: app.RunOS, health: app.HealthcheckOS}
+	return env{readFile: config.ReadFile, files: config.OSReader(), run: app.RunOS, health: app.HealthcheckOS}
 }
 
 func main() {

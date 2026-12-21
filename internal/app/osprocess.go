@@ -23,7 +23,7 @@ func OSProcess(info model.BuildInfo, configPath string) (Process, func()) {
 	var p Process
 	p.Build = info
 	p.ConfigPath = configPath
-	p.ReadFile = os.ReadFile
+	p.ReadFile = config.ReadFile
 	p.Files = config.OSReader()
 	p.Hostname = os.Hostname
 	p.Listen = osListen
@@ -57,5 +57,5 @@ func RunOS(info model.BuildInfo, configPath string) error {
 
 // HealthcheckOS is `solace-proxy healthcheck` on the real operating system.
 func HealthcheckOS(configPath string) error {
-	return Healthcheck(context.Background(), Health{ConfigPath: configPath, ReadFile: os.ReadFile, Get: osGet})
+	return Healthcheck(context.Background(), Health{ConfigPath: configPath, ReadFile: config.ReadFile, Get: osGet})
 }

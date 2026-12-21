@@ -29,17 +29,39 @@ func (l *loader) listeners(rs []rawListener, cx *refs, adminBind string) []model
 	if len(rs) > maxListeners {
 		l.fail(structErr("listeners", count(len(rs), "listener"), "more than 64 listeners", "list at most 64"))
 	}
+	// binds holds the socket key of every bind claimed; wild and specific the
+	// wildcard and the specific binds per port.
+	type claimed struct{ path, bind string }
 	binds := map[string]string{}
+	wild, specific := map[uint16]claimed{}, map[uint16]claimed{}
+	overlap := func(path, bind string, other claimed) {
+		l.fail(validate.NewError(path, bind, "overlaps "+other.path+" ("+other.bind+"): a wildcard address and another address on the same port cannot both be bound, the operating system refuses the second",
+			"give them different ports, or bind only specific addresses"))
+	}
 	claim := func(path, bind string) {
 		if bind == "" {
 			return
 		}
-		if other, dup := binds[bind]; dup {
+		key := socketKey(bind)
+		if other, dup := binds[key]; dup {
 			l.fail(validate.NewError(path, bind, "repeats the bind address of "+other,
-				"give each listener and the admin endpoint its own address and port"))
+				"give each listener and the admin endpoint its own address and port; 0.0.0.0 and :: open one wildcard socket, and an IPv4-mapped address is its IPv4 address"))
 			return
 		}
-		binds[bind] = path
+		binds[key] = path
+		ap, _ := netip.ParseAddrPort(bind) // bind is the String of a validated AddrPort
+		here := claimed{path, bind}
+		if ap.Addr().Unmap().IsUnspecified() {
+			if other, ok := specific[ap.Port()]; ok {
+				overlap(path, bind, other)
+			}
+			wild[ap.Port()] = here
+			return
+		}
+		if other, ok := wild[ap.Port()]; ok {
+			overlap(path, bind, other)
+		}
+		specific[ap.Port()] = here
 	}
 	claim("admin.bind", adminBind)
 	var out []model.ListenerSpec
@@ -55,6 +77,20 @@ func (l *loader) listeners(rs []rawListener, cx *refs, adminBind string) []model
 	}
 	l.unique(names)
 	return out
+}
+
+// socketKey is the form of a canonical bind address in which two addresses
+// that open one socket are equal. The sockets are opened on the network "tcp"
+// (internal/proxy Listen): there an IPv4-mapped address binds its IPv4
+// address, and the unspecified address of either family opens the one
+// dual-stack wildcard socket.
+func socketKey(bind string) string {
+	ap, _ := netip.ParseAddrPort(bind) // bind is the String of a validated AddrPort
+	addr := ap.Addr().Unmap()
+	if addr.IsUnspecified() {
+		addr = netip.IPv6Unspecified()
+	}
+	return netip.AddrPortFrom(addr, ap.Port()).String()
 }
 
 // listener loads one listener. Its Bind is empty when the bind was refused;
@@ -77,7 +113,9 @@ func (l *loader) listener(i int, r rawListener, cx *refs) (model.ListenerSpec, b
 	ls.BackendPort, _ = l.count(p+".backend_port", r.BackendPort, "")
 	ls.PortOverride = l.overrides(p+".backend_port_overrides", r.BackendPortOverrides, cx)
 	ls.MaxConnections, _ = l.count(p+".max_connections", r.MaxConnections, "0")
-	ls.AllowSources = l.allowSources(p+".allow_sources", r.AllowSources)
+	var sourcesOK bool
+	ls.AllowSources, sourcesOK = l.allowSources(p+".allow_sources", r.AllowSources)
+	l.badSources[i] = !sourcesOK
 	src, _ := l.value(p+".upstream_source", r.UpstreamSource, "proxy")
 	ls.SourceMode = model.SourceMode(src)
 	if ls.SourceMode == model.SourceClient && !l.g.transparent {
@@ -130,7 +168,9 @@ func (l *loader) listener(i int, r rawListener, cx *refs) (model.ListenerSpec, b
 }
 
 // target loads a target block. ok is false when a value failed its rule or
-// the selector is refused by the stage gate.
+// names no declared site. A selector that the stage gate refuses is reported
+// and still returned as read, so the rules on it (exactly one of vpn, sni or
+// a named site; the pinned VPN) judge what the file says.
 func (l *loader) target(p string, r rawTarget, cx *refs) (model.Target, bool) {
 	site, okS := l.value(p+".site", r.Site, "active")
 	node, okN := l.value(p+".node", r.Node, "active")
@@ -145,7 +185,6 @@ func (l *loader) target(p string, r rawTarget, cx *refs) (model.Target, bool) {
 	if !l.g.targets && t != model.DefaultTarget() {
 		l.fail(validate.NewError(p, site+"/"+node, "only the default selector (site active, node active) is accepted in this build",
 			"remove target, or write site: active and node: active"))
-		return t, false
 	}
 	return t, true
 }
@@ -183,35 +222,44 @@ func (l *loader) overrides(p string, m map[string]text, cx *refs) map[model.Node
 	out := make(map[model.NodeID]int, len(m))
 	for _, k := range slices.Sorted(maps.Keys(m)) {
 		kp := p + "[" + k + "]"
-		port, ok := l.count(kp, m[k], "")
 		id, known := cx.nodes[k]
-		switch {
-		case !known:
+		if !known {
 			l.fail(validate.NewError(kp, k, "names no declared node", "use the name of a node under sites"))
-		case ok:
+			continue
+		}
+		if port, ok := l.count(kp, m[k], ""); ok {
 			out[id] = port
 		}
 	}
 	return out
 }
 
-func (l *loader) allowSources(p string, ts []text) []netip.Prefix {
+// allowSources loads an allow_sources list. ok is false when an entry was
+// refused: the list was written, so it is not the empty list that allows
+// every source.
+func (l *loader) allowSources(p string, ts []text) (prefixes []netip.Prefix, ok bool) {
 	values := make([]string, 0, len(ts))
+	ok = true
 	for i, t := range ts {
-		v, ok := l.scalar(p+"["+strconv.Itoa(i)+"]", t, "")
-		if !ok {
-			return nil
+		v, good := l.scalar(p+"["+strconv.Itoa(i)+"]", t, "")
+		if !good {
+			ok = false
+			continue
 		}
 		values = append(values, v)
+	}
+	if !ok {
+		return nil, false
 	}
 	prefixes, err := validate.AllowSources(p, values)
 	if err != nil {
 		l.fail(err)
+		return nil, false
 	}
 	if len(prefixes) == 0 {
-		return nil
+		return nil, true
 	}
-	return prefixes
+	return prefixes, true
 }
 
 // sni loads an sni block: the policy and its routes, and the default route
@@ -310,7 +358,7 @@ func (l *loader) transparent(c *Config, admin netip.AddrPort, adminOK bool) {
 			continue
 		}
 		anyClient = true
-		if c.Topology == model.TopologyMultiActive && len(ls.AllowSources) == 0 {
+		if c.Topology == model.TopologyMultiActive && len(ls.AllowSources) == 0 && !l.badSources[i] {
 			l.fail(&validate.Error{
 				Path:  fmt.Sprintf("listeners[%d].allow_sources", i),
 				Value: "[]",

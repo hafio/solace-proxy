@@ -26,6 +26,10 @@ type loader struct {
 	reg  *validate.Registry
 	g    gates
 	errs []error
+	// badSources holds the indexes of the listeners whose allow_sources was
+	// written but refused, so that the multi-active rule does not add a
+	// false "empty list" to the real error.
+	badSources map[int]bool
 }
 
 func (l *loader) fail(err error) { l.errs = append(l.errs, err) }
@@ -60,7 +64,7 @@ func (l *loader) scalar(path string, t text, def string) (string, bool) {
 		return def, true
 	}
 	if t.Kind != yaml.ScalarNode {
-		l.fail(withheld(path, "not a single value (a list, a block or an alias was written)",
+		l.fail(withheld(path, "not a single value (a list or a block was written)",
 			"write one value after the key"))
 		return "", false
 	}
@@ -113,12 +117,14 @@ func (l *loader) flag(path string, t text, def string) (bool, bool) {
 type named struct{ path, name string }
 
 func (l *loader) unique(items []named) {
-	values := make([]string, len(items))
-	for i, it := range items {
-		values[i] = it.name
-	}
-	if err := validate.Unique(func(i int) string { return items[i].path }, values); err != nil {
-		l.fail(err)
+	first := make(map[string]string, len(items))
+	for _, it := range items {
+		if other, dup := first[it.name]; dup {
+			l.fail(validate.NewError(it.path, it.name, "repeats "+other+", names must be unique in their scope",
+				"rename or remove one of the two"))
+			continue
+		}
+		first[it.name] = it.path
 	}
 }
 
@@ -319,13 +325,13 @@ func (l *loader) vpns(rs []rawVPN, cx *refs) []model.VPNSpec {
 
 // uniqueVPN is unique for VPN names, which are echoed quoted to ASCII.
 func (l *loader) uniqueVPN(items []named) {
-	seen := make(map[string]int, len(items))
-	for i, it := range items {
-		if j, dup := seen[it.name]; dup {
-			l.fail(vpnErr(it.path, it.name, "repeats entry "+strconv.Itoa(j)+", VPN names must be unique", "rename or remove one of the two"))
+	first := make(map[string]string, len(items))
+	for _, it := range items {
+		if other, dup := first[it.name]; dup {
+			l.fail(vpnErr(it.path, it.name, "repeats "+other+", VPN names must be unique", "rename or remove one of the two"))
 			continue
 		}
-		seen[it.name] = i
+		first[it.name] = it.path
 	}
 }
 
