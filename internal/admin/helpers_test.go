@@ -39,9 +39,20 @@ type fakeStatus struct{ h model.StatusHeader }
 
 func (f *fakeStatus) StatusHeader() model.StatusHeader { return f.h }
 
-type fakeListeners struct{ ls []model.ListenerStatus }
+type fakeListeners struct {
+	ls    []model.ListenerStatus
+	calls int
+	// hook, when set, runs inside each call with its number (1 for the first).
+	hook func(call int)
+}
 
-func (f *fakeListeners) ListenerStatuses() []model.ListenerStatus { return f.ls }
+func (f *fakeListeners) ListenerStatuses() []model.ListenerStatus {
+	f.calls++
+	if f.hook != nil {
+		f.hook(f.calls)
+	}
+	return f.ls
+}
 
 type fakeHeartbeats struct{ hbs []model.Heartbeat }
 

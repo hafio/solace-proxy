@@ -43,7 +43,7 @@ func TestOperationsDocNamesEveryMetricAndReason(t *testing.T) {
 		names = append(names, r.String())
 	}
 	for _, n := range names {
-		if !strings.Contains(doc, "`"+n+"`") {
+		if !strings.Contains(doc, "\n| `"+n+"` |") {
 			t.Errorf("docs/operations.md does not name `%s` in backticks; add its entry with what the operator does about it", n)
 		}
 	}

@@ -35,7 +35,9 @@ func (h *Handler) routeCount(id model.RouteID) *routeCount {
 //
 // RouteCounters.TargetChanges stays 0 here: the state store counts the
 // changes of a route's node (route_target_changes_total), the connection
-// path does not see them.
+// path does not see them. app fills the field in what it hands to the admin
+// endpoint, from the recorder it wraps (design E69); proxy.ListenerStatuses
+// leaves it 0.
 func (h *Handler) ListenerStatuses() []model.ListenerStatus {
 	tables := h.tables.Load()
 	snap := h.snapshots.Snapshot()

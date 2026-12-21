@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -93,6 +94,54 @@ func TestHeadAnswersLikeGetWithoutBody(t *testing.T) {
 	}
 }
 
+// httptest.ResponseRecorder keeps the body of a HEAD answer; only the real
+// server drops it, so this goes through a listener.
+func TestHeadOverTheWireHasNoBody(t *testing.T) {
+	r := newRig(t)
+	addr, _, _ := startServing(t, r)
+	client := &http.Client{Timeout: testkit.Wait, Transport: &http.Transport{}}
+	defer client.CloseIdleConnections()
+	for _, p := range []string{"/status", "/healthz", "/metrics"} {
+		get, err := client.Get("http://" + addr + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gb, _ := io.ReadAll(get.Body)
+		_ = get.Body.Close()
+		head, err := client.Head("http://" + addr + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hb, _ := io.ReadAll(head.Body)
+		_ = head.Body.Close()
+		if len(gb) == 0 || len(hb) != 0 || head.StatusCode != get.StatusCode {
+			t.Errorf("%s: GET gave %d bytes (%d), HEAD gave %d bytes (%d)", p, len(gb), get.StatusCode, len(hb), head.StatusCode)
+		}
+	}
+}
+
+// net/http answers "OPTIONS *" itself unless told not to; the endpoint must
+// answer it 405 like every other method.
+func TestOptionsStarIsRefused(t *testing.T) {
+	r := newRig(t)
+	addr, _, _ := startServing(t, r)
+	c := testkit.Dial(t, addr, testkit.Wait)
+	if err := c.SetDeadline(time.Now().Add(testkit.Wait)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Write([]byte("OPTIONS * HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed || resp.Header.Get("Allow") != "GET, HEAD" {
+		t.Errorf("OPTIONS * = %d, Allow %q; want 405 with Allow: GET, HEAD", resp.StatusCode, resp.Header.Get("Allow"))
+	}
+}
+
 func TestSecurityHeadersAndFixedErrors(t *testing.T) {
 	r := newRig(t)
 	w := r.get("/nope?token=" + secretValue)
@@ -147,6 +196,13 @@ func TestPprofOnlyWhenEnabled(t *testing.T) {
 	}
 	if w := on.do(http.MethodPost, "/debug/pprof/"); w.Code != http.StatusMethodNotAllowed {
 		t.Errorf("pprof enabled: POST = %d, want 405", w.Code)
+	}
+	// Only a clean path reaches the pprof ServeMux, which would redirect any
+	// other and repeat the path and the query in Location.
+	for _, p := range []string{"/debug/pprof//cmdline?x=1", "/debug/pprof/x/../heap", "/debug/pprof/./heap"} {
+		if w := on.get(p); w.Code != http.StatusNotFound || w.Header().Get("Location") != "" {
+			t.Errorf("pprof enabled: GET %s = %d with Location %q, want a plain 404", p, w.Code, w.Header().Get("Location"))
+		}
 	}
 	if w := on.get("/debug/pprof"); w.Code != http.StatusNotFound {
 		t.Errorf("pprof enabled: /debug/pprof without a slash = %d, want 404", w.Code)
@@ -252,12 +308,19 @@ func TestReadyzIgnoresRoutes(t *testing.T) {
 	}
 }
 
+// TestNoSecretIsEchoed catches one thing only: an endpoint that echoes the
+// request (path, query, headers) into a body, a header or a log line. It
+// cannot catch a secret that arrives from data: no fake here holds one, and no
+// model type behind /status has a field for one. The end-to-end property (a
+// real config with credential files, run through app, whose responses and log
+// lines hold neither the value nor, outside the ERROR lines design 9 names, the
+// path) belongs to an integration test over internal/app (WO-15).
 func TestNoSecretIsEchoed(t *testing.T) {
 	r := newRig(t, func(d *Deps) { d.Pprof = true })
 	r.snaps.Set(fullSnapshot(r.clock.Now()))
 	r.ls.ls = fullListeners(r.clock.Now())
 	r.hbs.hbs = []model.Heartbeat{model.NewHeartbeat("rounds", r.clock)}
-	paths := []string{"/healthz", "/readyz", "/status", "/metrics", "/nope", "/debug/pprof/cmdline"}
+	paths := []string{"/healthz", "/readyz", "/status", "/metrics", "/nope", "/debug/pprof/cmdline", "/debug/pprof//cmdline"}
 	for _, p := range paths {
 		for _, m := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {
 			req := p + "?password=" + secretValue + "&file=" + secretPath

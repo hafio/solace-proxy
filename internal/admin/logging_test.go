@@ -251,3 +251,34 @@ func TestBaseLoggerCarriesNoComponentAndFollowsTheSameLevelAndLimiter(t *testing
 		t.Error("the shared limiter does not rate-limit a repeated key")
 	}
 }
+
+// A package that adds its own component (admin.New does, as probe, state and
+// proxy do) must get the logger without one, or every line carries two.
+func TestPackagesThatAddTheirOwnComponentGetOneAttributePerLine(t *testing.T) {
+	buf := &syncBuf{}
+	clock := testkit.NewFakeClock(time.Time{})
+	l, err := NewLogging(buf, clock, LogConfig{Level: slog.LevelDebug, Connections: model.LogConnectionsOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(t, func(d *Deps) { d.Logger = l.Base() })
+	_, cancel, done := startServing(t, r)
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Serve: %v", err)
+		}
+	case <-time.After(testkit.Wait):
+		t.Fatal("Serve did not return")
+	}
+	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
+	if len(lines) < 2 {
+		t.Fatalf("want the serving and stopped lines, got %q", buf.String())
+	}
+	for _, line := range lines {
+		if strings.Count(line, "component=") != 1 || !strings.Contains(line, "component=admin") {
+			t.Errorf("want exactly one component=admin: %s", line)
+		}
+	}
+}

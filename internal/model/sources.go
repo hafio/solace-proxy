@@ -68,9 +68,10 @@ type StatusHeader struct {
 	// Group is the `group` label.
 	Group     string
 	Readiness Readiness
-	// ConfigHash is the hash of the config in force, as app computes it for the
-	// reload watcher (design 7: SHA-256 over the config file and every file it
-	// references), in hex.
+	// ConfigHash is config.Hash of the config in force: SHA-256 over the bytes
+	// of the config file only, in hex (E67). It is not the reload watcher's
+	// hash, which also covers the credential and CA files (design 7) and must
+	// never be shown: /status and the startup summary print this value.
 	ConfigHash string
 	Reload     ReloadStatus
 }

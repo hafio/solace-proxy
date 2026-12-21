@@ -20,9 +20,11 @@ write (60 s) and idle (60 s) timeouts and a 16 KiB header limit, so a slow
 client is cut. Every response carries `Cache-Control: no-store` and
 `X-Content-Type-Options: nosniff`.
 
-The standard examples never publish the admin port. The transparent examples
-bind it to a loopback or a management address; a wildcard `admin.bind` is
-refused by the config check.
+The design has the standard runtime examples never publish the admin port and
+the transparent ones bind it to a loopback or a management address; those
+examples come with a later work order and are not in the repository yet. A
+wildcard `admin.bind` is refused by the config check while a listener has
+`upstream_source: client`, and only then.
 
 | Path | Answer |
 | --- | --- |
@@ -45,7 +47,14 @@ and quadlet health checks use it.
 
 The document is indented JSON. Times are RFC 3339 in UTC; `seconds_left` and
 `age_seconds` are whole seconds read at the moment of the request. A field
-that has no value is left out, except where a field says `null`.
+that has no value is left out, except where a field says `null`. Ticks, and
+the deadlines counted from them, are scheduled on the monotonic clock: after
+a step of the system clock their printed times, and the two hold timestamp
+gauges, are off by the step until the process restarts, while `seconds_left`
+and `age_seconds` stay right. The `listeners` part is decided at the moment of the request;
+the rest is the last published round, so a request that crosses a publication
+shows the new listener section next to the old round at most once (the answer
+is read again once when the round changed in between).
 
 - Header: `schema`, `version`, `commit`, `instance` (the host name read once
   at start), `mode`, `group`, `ready`, `readiness` (`listeners_bound`,
@@ -80,7 +89,7 @@ that has no value is left out, except where a field says `null`.
   (`connections`, `refused`, `target_changes`).
 
 No secret and no credential file path is ever in the document. Broker text
-(role, activity, status, `down-reason`, router name, certificate names) is
+(role, activity, status, `down-reason`, router name) is
 cut to 256 bytes with invalid UTF-8 replaced, and every string is escaped by
 the JSON encoder.
 
@@ -96,6 +105,12 @@ also carries the Go and process collectors (`go_goroutines`,
 `go_memstats_*`, `process_resident_memory_bytes`, `process_open_fds`,
 `process_max_fds`). `process_open_fds` against `6 * connections_open` shows
 whether splice is in use.
+
+Series are not removed when a reload removes what they name: the series of
+the counters and of the histogram for a listener, node, site or route that a
+reload removed stay exported until the process restarts, and
+`connections_open` of a removed listener stays at 0 until then. Gauges of the
+state store (sites, VPNs, routes, nodes) are forgotten at the reload.
 
 | Metric | Labels | Meaning |
 | --- | --- | --- |
@@ -125,7 +140,7 @@ whether splice is in use.
 | `solace_proxy_reload_total` | `result` | Reloads: `ok` or `rejected`. |
 | `solace_proxy_config_last_reload_success_timestamp_seconds` | none | Time of the last successful load. |
 | `solace_proxy_tls_verify_disabled` | none | 1 while `insecure_skip_verify` is on. |
-| `solace_proxy_semp_plaintext` | none | 1 while `allow_plaintext` is on. |
+| `solace_proxy_semp_plaintext` | none | 1 while SEMP probes run over plain HTTP (`scheme: http`). |
 | `solace_proxy_transparent_listeners` | none | Listeners that dial from the client address. |
 
 Fixed label values:
@@ -159,13 +174,13 @@ never touched. The route `state` carries the same word.
 
 | Reason | Meaning | What the operator does |
 | --- | --- | --- |
-| `starting` | The route has no result yet: before the first round after a start, or for a route a reload just added. | Nothing; it ends with the first published round. If it lasts, check `/readyz` and that probes reach the brokers. |
+| `starting` | Warm-up: for the first `max(rise, fall)` published rounds after a start (3 to 5 s at the defaults) a route that does not resolve to a dial resets with `starting`, whatever its own reason would be; a route that resolves is served at once. Also the routes of a VPN that a reload added, until the first round after that reload. | Nothing; `/readyz` answers `warming-up` until warm-up ends, and from then on the route shows its own reason (`signal-lost`, `none-active`, ...). Failed and watchdog rounds count, so unreachable brokers do not prolong it: a `starting` that lasts means that no round is published at all; check `/healthz` and the log of the round runner. |
 | `signal-lost` | The target was silent longer than the hold, or the snapshot is older than `valid_until`. | Check SEMP on the node: credentials, TLS, the management path, the SEMP port. `probe_total` by result names the class (`auth`, `tls`, `timeout`, `connect`). |
 | `none-active` | Every node of the site answers but none is active, or no VPN site is active. | A failover is running or the pair is down; check the brokers. Clears when a node is confirmed active. |
 | `ha-conflict` | Two nodes of one site answer as active (or the held target ran out of time). | Fix the broker HA pair; this is a broker fault. See the conflict log lines below. |
 | `dr-conflict` | A replicated VPN is up at both sites. | Disable or demote the VPN at one site. See the conflict log lines below. |
 | `vpn-not-up` | The VPN is not up at the active site (or at the pinned site). | Enable the VPN at the site. If the VPN is missing from every reply, `vpn_absent` is 1: check the SEMP user's access and the VPN name. |
-| `standby-unavailable` | A route asks for a standby node or site that does not exist or is not usable. | Check the pair and the standby site; a standby slot that can never be provided is a config error. |
+| `standby-unavailable` | A route asks for a standby that is not there now: the site has no standby node (its other node is not confirmed `not-active`, the site has one node, or the site is in an HA conflict round), or the VPN has no standby site (the other site does not read it `Standby`, or that reading has ended). | Check the other node of the pair in `/status` (`verdict`, `standby_node`) and, for a standby-site route, the VPN's value at the other site. A standby slot that can never be provided is refused when the config is loaded; in a group with a two-node and a one-node site a `node: standby` route refuses like this while the one-node site is the one selected, which is expected. |
 
 ### Reject reasons
 
@@ -213,8 +228,8 @@ error names the file path, never the content.
 | Level | Meaning |
 | --- | --- |
 | ERROR | Needs attention: a conflict, a rejected reload, rejected credentials (with the file paths), an excluded node, `semp-outage`, two nodes answering as one broker, a configured VPN absent from every reply, a cross-check that lasts `fall` rounds. |
-| WARN | Recoverable: probe failures by class (rate-limited), an activity text outside the five known, a cross-check, the start of `active-vpn-not-up`, a failed DNS lookup, resets by a cap. |
-| INFO | Lifecycle and every state change: verdicts, site results, VPN values and results, route targets, hold start and end, kept readings, the close of a conflict episode, the mate's view, the reload summary, shutdown steps. |
+| WARN | Recoverable: probe failures by class (rate-limited), an activity text outside the five known, a cross-check, the start of `active-vpn-not-up`, a duplicate VPN entry with another `local-status`, a failed DNS lookup, resets by a cap. |
+| INFO | Lifecycle and every state change: verdicts, site results, VPN values and results, route targets, hold start and end, kept readings, the close of a conflict episode, the end of `active-vpn-not-up`, the mate's view, the reload summary, shutdown steps. |
 | DEBUG | Per connection. |
 
 The startup summary is one INFO-level line that every `log.level` shows. It

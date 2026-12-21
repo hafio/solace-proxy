@@ -52,7 +52,9 @@ type Logging struct {
 }
 
 // NewLogging builds the logging on w, which production passes as stderr. The
-// clock stamps every line and drives the limiter.
+// clock stamps every line and drives the limiter. w must be safe for
+// concurrent use: LogStartup writes through a second handler on the same
+// writer, so Write can be called by two goroutines at once (os.Stderr is).
 func NewLogging(w io.Writer, clock model.Clock, cfg LogConfig) (*Logging, error) {
 	if w == nil || clock == nil {
 		return nil, errors.New("admin: NewLogging needs a writer and a clock; pass os.Stderr and the system clock")

@@ -8,13 +8,17 @@ metrics so far. The threat table itself is `docs/plan/design.md` section 10.
 
 - Read-only. Only `GET` and `HEAD` are served; every other method gets 405
   with `Allow: GET, HEAD`. There is no write endpoint and no control channel.
-- Its own listener, never published in the standard examples, bound to a
-  loopback or a named management address in the transparent set; a wildcard
-  `admin.bind` is refused by the config check. A named management address is
-  exposure the operator owns; the Kubernetes example adds a NetworkPolicy.
+- Its own listener. The design (13) has the standard runtime examples never
+  publish it, the transparent set bind it to a loopback or a named management
+  address, and the Kubernetes example add a NetworkPolicy; those examples are
+  not in the repository yet. The configs in `deploy/examples` bind
+  `0.0.0.0:9900`, which is safe only inside a container that does not publish
+  the port. The config check refuses a wildcard `admin.bind` only while a
+  listener has `upstream_source: client`. A named management address is
+  exposure the operator owns.
 - Server timeouts and limits: read-header 5 s, read 10 s, write 60 s, idle
-  60 s, 16 KiB of headers. A slow client is cut; a stopped context or a
-  `Close` ends the listener and every connection at once.
+  60 s, 16 KiB of headers. A slow client is cut; a cancelled context ends the
+  listener and every connection at once.
 - An exact path switch, not a `ServeMux`: no redirect, so no response ever
   repeats a request's path or query. Unknown paths and wrong methods get a
   fixed one-line JSON body. Every response is `Cache-Control: no-store` and
@@ -22,7 +26,11 @@ metrics so far. The threat table itself is `docs/plan/design.md` section 10.
 - `/debug/pprof` is mounted only when `admin.pprof` is true, which the config
   allows on a loopback bind only. `pprof` is reachable only through the admin
   listener; its `cmdline` shows the process arguments, which never hold a
-  secret (secrets are files, never argv or environment).
+  secret (secrets are files, never argv or environment). A local client can
+  also ask for a CPU profile or an execution trace of as many seconds as it
+  likes: Go extends the write deadline by that time itself, so the write
+  timeout does not bound it, and it ends when the client goes away (loopback
+  only, opt-in).
 - `/status` is built from the `model` seams only. No type behind it has a
   field for a secret or a credential file path, so none can be rendered. Every
   string that came from a broker is cut to 256 bytes with invalid UTF-8
@@ -42,7 +50,10 @@ metrics so far. The threat table itself is `docs/plan/design.md` section 10.
   dropped and reported; it never panics and never creates a series.
 - Label values come from validated config or fixed words; broker text and
   client input (an SNI value, a role or status text) are never labels. A
-  hostile text that reaches the recorder is refused by the fixed-list check.
+  hostile text that reaches a label with a fixed list is refused by that
+  check. The labels without one (site, node, VPN, listener, route, version,
+  commit) take what the caller passes, escaped: there the rule rests on the
+  callers passing config names only.
 - The exposition escapes label values (backslash, double quote, line feed),
   so a VPN name with a space, a quote or a backslash stays one value on one
   line. Help texts are cut like broker text.

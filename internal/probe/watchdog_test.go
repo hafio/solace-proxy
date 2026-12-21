@@ -76,6 +76,25 @@ func TestR28Watchdog(t *testing.T) {
 	}
 }
 
+// TestWatchdogHeartbeatBeatsEveryIntervalWhateverFall: with probes.fall 10 and
+// healthy rounds the watchdog's natural wait is (fall + 1) * interval, yet its
+// heartbeat is never older than the 10 * interval that /healthz allows
+// (design 8): it wakes at least once per interval.
+func TestWatchdogHeartbeatBeatsEveryIntervalWhateverFall(t *testing.T) {
+	e := newEnv(t)
+	_, spec := e.startNode("a", "a1")
+	e.startWith(func(p *model.ProbeSpec) { p.Fall = 10 }, spec)
+	e.settle(3) // ticker, DNS timer, watchdog timer
+	limit := 10 * e.probes().Interval
+	for i := 0; i < 36; i++ { // 36 s: past (fall + 1) * interval = 33 s
+		e.clock.Advance(time.Second)
+		e.settle(3)
+		if age := e.dog.age(); age > limit {
+			t.Fatalf("after %d s the watchdog heartbeat is %v old, want at most %v", i+1, age, limit)
+		}
+	}
+}
+
 // TestDepsAndLifecycle: a missing dependency is named, Start twice and Reload
 // before Start are refused, Close is idempotent, and bad settings fail loudly.
 func TestDepsAndLifecycle(t *testing.T) {

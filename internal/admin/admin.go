@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/pprof"
+	"path"
 	"strings"
 	"time"
 
@@ -28,8 +29,9 @@ const staleFactor = 10
 // logComponent is the `component` attribute of the endpoint's log lines.
 const logComponent = "admin"
 
-// Server timeouts and limits (design 9). The write timeout leaves room for a
-// 30 s pprof profile.
+// Server timeouts and limits (design 9). The write timeout does not bound a
+// pprof profile or trace: net/http/pprof extends the deadline by the seconds
+// the client asks for.
 const (
 	readHeaderTimeout = 5 * time.Second
 	readTimeout       = 10 * time.Second
@@ -97,6 +99,9 @@ func New(d Deps) (*Server, error) {
 		s.pprof = pprofHandler()
 	}
 	s.srv = &http.Server{Handler: http.HandlerFunc(s.serve), MaxHeaderBytes: maxHeaderBytes}
+	// Without this net/http answers "OPTIONS *" itself with 200 and serve,
+	// with its 405, is never reached.
+	s.srv.DisableGeneralOptionsHandler = true
 	s.srv.ReadHeaderTimeout = readHeaderTimeout
 	s.srv.ReadTimeout = readTimeout
 	s.srv.WriteTimeout = writeTimeout
@@ -154,7 +159,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	case "/metrics":
 		s.d.Metrics.ServeHTTP(w, r)
 	default:
-		if s.pprof != nil && strings.HasPrefix(r.URL.Path, "/debug/pprof/") {
+		// Only a clean path reaches the pprof ServeMux: for any other it
+		// would answer with a redirect that repeats the path and the query.
+		if s.pprof != nil && strings.HasPrefix(r.URL.Path, "/debug/pprof/") &&
+			path.Clean(r.URL.Path) == strings.TrimSuffix(r.URL.Path, "/") {
 			s.pprof.ServeHTTP(w, r)
 			return
 		}
@@ -241,6 +249,15 @@ func (s *Server) readyz(w http.ResponseWriter) {
 
 func (s *Server) status(w http.ResponseWriter) {
 	now := s.d.Clock.Now()
-	doc := buildStatus(s.d.Status.StatusHeader(), s.d.Snapshots.Snapshot(), s.d.Listeners.ListenerStatuses(), now)
+	header := s.d.Status.StatusHeader()
+	snap := s.d.Snapshots.Snapshot()
+	ls := s.d.Listeners.ListenerStatuses()
+	if again := s.d.Snapshots.Snapshot(); again != snap {
+		// A round or a reload was published while the listener statuses (which
+		// read the snapshot themselves) were taken: read both once more, so
+		// that the answer does not mix two rounds.
+		snap, ls = again, s.d.Listeners.ListenerStatuses()
+	}
+	doc := buildStatus(header, snap, ls, now)
 	writeJSON(w, http.StatusOK, doc, true)
 }

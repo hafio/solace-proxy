@@ -225,6 +225,22 @@ func TestSamples(t *testing.T) {
 	}
 }
 
+// A counter whose only label has a fixed list reads 0 for every value from
+// the first scrape, so the first increment is an increase a query can see.
+func TestReloadCounterStartsAtZero(t *testing.T) {
+	r, _ := newRecorder(t)
+	out := scrape(t, r)
+	for _, v := range []string{`result="ok"`, `result="rejected"`} {
+		if !hasSample(out, "solace_proxy_reload_total", []string{v}, "0") {
+			t.Errorf("solace_proxy_reload_total{%s} is not 0 before the first reload:\n%s", v, out)
+		}
+	}
+	r.Inc(model.CounterReload, "rejected")
+	if !hasSample(scrape(t, r), "solace_proxy_reload_total", []string{`result="rejected"`}, "1") {
+		t.Error("the first rejected reload did not raise the series to 1")
+	}
+}
+
 func TestHistogramBucketsFollowTheTable(t *testing.T) {
 	r, _ := newRecorder(t)
 	r.Observe(model.HistogramProbeDuration, 40, "s1", "n1", "message-vpn")
@@ -310,6 +326,18 @@ func TestBrokerTextNeverBecomesALabelValue(t *testing.T) {
 	}
 }
 
+// ours is the solace_proxy_ part of an exposition, without the collectors
+// whose values move between scrapes.
+func ours(out string) string {
+	var keep []string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "solace_proxy_") {
+			keep = append(keep, line)
+		}
+	}
+	return strings.Join(keep, "\n")
+}
+
 func TestBadCallsAreDroppedNotPanics(t *testing.T) {
 	cases := []struct {
 		name string
@@ -334,6 +362,7 @@ func TestBadCallsAreDroppedNotPanics(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			r, d := newRecorder(t)
+			before := ours(scrape(t, r))
 			c.call(r)
 			if d.count() != 1 {
 				t.Fatalf("%d drops reported, want 1", d.count())
@@ -343,6 +372,9 @@ func TestBadCallsAreDroppedNotPanics(t *testing.T) {
 			}
 			if out := scrape(t, r); strings.Contains(out, "\xff") {
 				t.Errorf("a dropped call left a series behind")
+			}
+			if after := ours(scrape(t, r)); after != before {
+				t.Errorf("a dropped call changed the series of the registry\nbefore:\n%s\nafter:\n%s", before, after)
 			}
 		})
 	}

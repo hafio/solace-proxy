@@ -162,6 +162,7 @@ type countBeat struct {
 	name  string
 	clock model.Clock
 	n     atomic.Int64
+	last  atomic.Pointer[time.Time]
 }
 
 func (c *countBeat) Name() string {
@@ -169,7 +170,18 @@ func (c *countBeat) Name() string {
 }
 
 func (c *countBeat) Beat() {
+	now := c.clock.Now()
+	c.last.Store(&now)
 	c.n.Add(1)
+}
+
+// age is the clock's time since the last beat; zero before the first.
+func (c *countBeat) age() time.Duration {
+	p := c.last.Load()
+	if p == nil {
+		return 0
+	}
+	return c.clock.Now().Sub(*p)
 }
 
 func (c *countBeat) Last() time.Time {

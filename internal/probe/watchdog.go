@@ -40,6 +40,9 @@ func (p *Prober) watchdogLoop(ctx context.Context, startedAt time.Time) {
 		}
 		now := p.d.Clock.Now()
 		if wait := ref.Add(step).Sub(now); wait > 0 {
+			// Design 8: the heartbeat ticks at least once per interval,
+			// whatever fall is; /healthz allows 10 intervals.
+			wait = min(wait, interval)
 			t := p.d.Clock.NewTimer(wait)
 			select {
 			case <-ctx.Done():

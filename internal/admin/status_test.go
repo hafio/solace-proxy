@@ -125,6 +125,8 @@ func TestStatusEveryFieldOfDesign9(t *testing.T) {
 		{"listeners.0.routes.0.outcome.kind", "dial"}, {"listeners.0.routes.0.outcome.node", "a/n1"},
 		{"listeners.0.routes.0.outcome.deadline", tm(20 * time.Second)}, {"listeners.0.routes.0.outcome.seconds_left", "20"},
 		{"listeners.0.routes.0.outcome.cause", "ha-conflict"},
+		// target_changes comes from the fake listener status here; in production
+		// app fills it from the recorder, pinned in internal/integration/smoke_test.go.
 		{"listeners.0.routes.0.counters.connections", "5"}, {"listeners.0.routes.0.counters.refused", "2"},
 		{"listeners.0.routes.0.counters.target_changes", "1"},
 		{"listeners.0.routes.1.route", "sni-x"}, {"listeners.0.routes.1.outcome.state", "vpn-not-up"},
@@ -157,6 +159,29 @@ func TestStatusReadinessComesFromTheSnapshotsWarmUp(t *testing.T) {
 	expect(t, decode(t, r.get("/status").Body.String()), [][2]string{{"ready", "false"}, {"readiness.warming_up", "true"}})
 }
 
+// A round published while the listener statuses are taken must not leave an
+// answer that mixes the old round with listener outcomes of the new one.
+func TestStatusReadsAgainWhenTheSnapshotChangedMeanwhile(t *testing.T) {
+	r := newRig(t)
+	old := model.NewSnapshot(model.SnapshotData{Round: model.Round{Number: 41}})
+	next := model.NewSnapshot(model.SnapshotData{Round: model.Round{Number: 42}})
+	r.snaps.Set(old)
+	r.ls.hook = func(call int) {
+		if call == 1 {
+			r.snaps.Set(next)
+		}
+	}
+	expect(t, decode(t, r.get("/status").Body.String()), [][2]string{{"round.number", "42"}})
+	if r.ls.calls != 2 {
+		t.Errorf("listener statuses read %d times, want 2 (once again after the change)", r.ls.calls)
+	}
+	r.ls.calls = 0
+	expect(t, decode(t, r.get("/status").Body.String()), [][2]string{{"round.number", "42"}})
+	if r.ls.calls != 1 {
+		t.Errorf("listener statuses read %d times with no change, want 1", r.ls.calls)
+	}
+}
+
 func TestStatusHostileBrokerText(t *testing.T) {
 	hostile := "Primary\"\n</script><b>\u2028 and \"quoted\" text"
 	long := strings.Repeat("y", 300)
@@ -168,14 +193,20 @@ func TestStatusHostileBrokerText(t *testing.T) {
 	n.Mate = model.MateView{Known: true, RouterName: bad}
 	n.Addresses.LastError = "x509: certificate is valid for " + long + ", not h"
 	n.HasP2a = true
-	n.Readings = []model.Reading{{VPNEntry: model.VPNEntry{VPN: "my \"vpn\" \\ x", Kind: model.ReadingText, LocalStatus: bad, DownReason: hostile}}}
+	n.Readings = []model.Reading{
+		{VPNEntry: model.VPNEntry{VPN: "my \"vpn\" \\ x", Kind: model.ReadingText, LocalStatus: bad, DownReason: hostile}},
+		{VPNEntry: model.VPNEntry{VPN: "v2", Kind: model.ReadingText, DownReason: bad}},
+	}
+	n2 := n
+	n2.Spec.Name = "n2"
+	n2.P1.Role = bad
 	var v model.VPNView
 	v.Name = "my \"vpn\" \\ x"
 	v.Result = model.VPNResult{Reason: model.ReasonVPNNotUp, Detail: bad}
 	v.Slots[model.SlotActiveActive] = model.RefuseOutcome(model.ReasonVPNNotUp).WithDetail(long)
 
 	r := newRig(t)
-	r.snaps.Set(model.NewSnapshot(model.SnapshotData{Nodes: []model.NodeView{n}, VPNs: []model.VPNView{v}}))
+	r.snaps.Set(model.NewSnapshot(model.SnapshotData{Nodes: []model.NodeView{n, n2}, VPNs: []model.VPNView{v}}))
 	w := r.get("/status")
 	body := w.Body.String()
 	if strings.Contains(body, "</script>") || strings.Contains(body, "<b>") {
@@ -191,6 +222,7 @@ func TestStatusHostileBrokerText(t *testing.T) {
 	for _, p := range []string{
 		"nodes.0.primary_activity", "nodes.0.backup_activity", "nodes.0.mate_router_name", "nodes.0.addresses.last_error",
 		"nodes.0.readings.0.local_status", "nodes.0.readings.0.down_reason", "vpns.0.result.detail", "vpns.0.slots.0.outcome.detail",
+		"nodes.1.role", "nodes.0.readings.1.down_reason",
 	} {
 		s, ok := at(doc, p).(string)
 		if !ok || len(s) > model.BrokerTextMax || !utf8.ValidString(s) {
