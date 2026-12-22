@@ -16,6 +16,7 @@ capacity gates are still open work orders.
 - Build, test and scan: `./scripts/dev.sh <task>...` (`dev.ps1` on Windows);
   `./scripts/dev.sh help` lists the tasks. The gate before a commit is
   `./scripts/dev.sh all cov scan`; logs land in `scripts/logs/`.
+- Capacity, sizing and the load gates: `docs/capacity.md`
 - Plan and design: `docs/plan/README.md`
 - Architecture and package map: `docs/architecture.md`
 - Licence: `LICENSE` (solace-proxy Non-Production License 1.0; production

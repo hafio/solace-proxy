@@ -18,7 +18,7 @@ yet.
 | `fakebroker` (exists) | `model` |
 | `testkit` (exists) | `model`; imported by test files only |
 | `app` (exists) | all of the above except `fakebroker` and `testkit`; its test files also `testkit` |
-| `archtest`, `integration` (test files only), `tools/fakebroker`, `tools/labcapture` (exist), other `tools/*`, `deploy` tests (planned) | anything; nothing imports them |
+| `archtest`, `integration` (test files only), `tools/fakebroker`, `tools/labcapture`, `tools/loadgen`, `deploy` tests (exist), other `tools/*` (planned) | anything; nothing imports them |
 | `cmd/solace-proxy` (exists) | `app`, `config`, `model` |
 
 Version and commit are the link-time variables `main.version` and
@@ -91,6 +91,10 @@ What exists so far, and what each package must not do:
   `golang.org/x/sys/unix`) plus a stub elsewhere; the hook and the dial
   logic take both as values, so the tests need no capability. It is built
   by the module's `go build ./...` and is not part of the image.
+- `tools/loadgen`: the load generator of the capacity gates (WO-18).
+  `loadgen -h` lists its flags and `docs/capacity.md` has the commands. It
+  takes its error classes from `internal/proxy` and its flag checks from
+  `internal/validate`. It is not part of the image.
 - `internal/proxy`: the data plane. `Listen` binds one bind address with
   a `net.ListenConfig` (client keepalive, MPTCP off). `StartListener`
   runs its accept loop, which ends only when the socket is closed, backs
