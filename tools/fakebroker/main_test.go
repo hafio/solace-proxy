@@ -484,16 +484,19 @@ func TestStartErrors(t *testing.T) {
 	})
 }
 
-func TestRunUntilServesAndStops(t *testing.T) {
+// The config asks for port 0, which the flags refuse: a port that a test picks
+// itself and releases can be taken again before the stack binds it.
+func TestServeServesAndStops(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	args := []string{
-		"-control", loop(freePort(t)),
-		"-node", "a1=" + loop(freePort(t)),
-		"-backend", "a1=" + loop(freePort(t)),
+	port0 := netip.MustParseAddrPort("127.0.0.1:0")
+	cfg := config{
+		control:  port0,
+		nodes:    []nodeSpec{{name: "a1", addr: port0, role: "Primary"}},
+		backends: []backendSpec{{name: "a1", addr: port0, mode: fakebroker.BackendEcho}},
 	}
 	var out, errb syncBuffer
 	done := make(chan int, 1)
-	go func() { done <- runUntil(ctx, args, &out, &errb) }()
+	go func() { done <- serve(ctx, cfg, &out, &errb) }()
 	// The control line is the last one printed; wait for it, then stop.
 	waitFor(t, func() bool { return strings.Contains(out.String(), "control http://") })
 	cancel()

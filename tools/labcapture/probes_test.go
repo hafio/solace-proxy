@@ -171,13 +171,13 @@ func TestTCPProbeRepeatsAndNeedsPorts(t *testing.T) {
 	_, p := splitAddr(t, l.Addr().String())
 	h.cfg.VPNs = []vpnConf{{Name: "default", Ports: []portConf{{Service: "smf", Port: p}}}}
 	h.writeConfig()
-	h.env.firstByteWait = 2 * time.Millisecond // a run must fit in the 20 ms between ticks
-	if code := h.run("tcp-probe", "-config", h.cfgPath, "-label", "again", "-out", h.out, "-every", "20ms", "-for", "40ms"); code != 0 {
+	h.env.firstByteWait = 2 * time.Millisecond // a run must fit in the 50 ms between ticks
+	if code := h.run("tcp-probe", "-config", h.cfgPath, "-label", "again", "-out", h.out, "-every", "50ms", "-for", "500ms"); code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, h.stderr.String())
 	}
-	// Runs 1 to 3 on each of 2 nodes; a loaded runner may drop a last run.
-	if got := len(files(t, h.labDir("again"), "*_tcp.json")); got < 4 || got > 6 {
-		t.Errorf("%d tcp files, want 3 runs of 2 nodes", got)
+	// Runs 1 to 11 on each of 2 nodes; a loaded runner may drop runs.
+	if got := len(files(t, h.labDir("again"), "*_tcp.json")); got < 4 || got > 22 {
+		t.Errorf("%d tcp files, want 2 to 11 runs of 2 nodes", got)
 	}
 }
 
@@ -295,12 +295,13 @@ func TestRESTProbeRefusedAndUnreachable(t *testing.T) {
 	t.Cleanup(secure.Close)
 	h := restHarness(t, deny, secure)
 	secure.Close() // the TLS port refuses the connection
-	if code := h.run("rest-probe", "-config", h.cfgPath, "-label", "down", "-out", h.out, "-every", "20ms", "-for", "20ms"); code != 0 {
+	if code := h.run("rest-probe", "-config", h.cfgPath, "-label", "down", "-out", h.out, "-every", "50ms", "-for", "500ms"); code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, h.stderr.String())
 	}
 	runFiles := files(t, h.labDir("down"), "*_a1_rest.json")
-	if len(runFiles) != 2 {
-		t.Fatalf("%d files, want 2 runs", len(runFiles))
+	// A loaded runner may drop runs, as a tick that comes late is skipped.
+	if len(runFiles) < 2 {
+		t.Fatalf("%d files, want the runs to repeat", len(runFiles))
 	}
 	var recs []restRecord
 	readJSON(t, runFiles[0], &recs)

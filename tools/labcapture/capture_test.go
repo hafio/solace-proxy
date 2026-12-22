@@ -387,13 +387,13 @@ func TestCaptureReplyProblems(t *testing.T) {
 
 func TestCaptureRepeats(t *testing.T) {
 	h := newHarness(t, 1)
-	if code := h.capture("repeat", "-every", "20ms", "-for", "40ms"); code != 0 {
+	if code := h.capture("repeat", "-every", "50ms", "-for", "500ms"); code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, h.stderr.String())
 	}
-	// Runs 1 to 3 start at 0, 20 and 40 ms; a loaded runner may drop the last.
+	// Runs 1 to 11 start at 0, 50, ... 500 ms; a loaded runner may drop some.
 	m := readManifest(t, h.labDir("repeat"))
 	made := m.NodeRuns["a1"]
-	if len(made) < 2 || made[0] != 1 || m.Runs != made[len(made)-1] || m.Runs > 3 || m.Every != "20ms" || m.For != "40ms" || len(m.Files) != 2*len(made) {
+	if len(made) < 2 || made[0] != 1 || m.Runs != made[len(made)-1] || m.Runs > 11 || m.Every != "50ms" || m.For != "500ms" || len(m.Files) != 2*len(made) {
 		t.Errorf("manifest = %+v", m)
 	}
 	if c := h.nodes[0].Counts(); c.Redundancy != len(made) || c.MessageVPN != len(made) {

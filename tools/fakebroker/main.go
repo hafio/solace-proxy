@@ -48,6 +48,11 @@ func runUntil(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		say(stderr, "fakebroker: %v\n", err)
 		return 2
 	}
+	return serve(ctx, cfg, stdout, stderr)
+}
+
+// serve starts the stack of a parsed config and serves until ctx ends.
+func serve(ctx context.Context, cfg config, stdout, stderr io.Writer) int {
 	s, err := start(cfg, stdout)
 	if err != nil {
 		say(stderr, "fakebroker: %v\n", err)

@@ -967,6 +967,17 @@ func TestRegistryCloseAllEndsAtOnceWhenNoConnectionIsLeft(t *testing.T) {
 	done := startCloseAll(r, 5*time.Minute)
 	awaitArmed(t, clock)
 	log.next(t, 1)
+	// CloseAll waits: it has asked for the signal that the last release gives.
+	waiting := func() bool {
+		r.waitMu.Lock()
+		defer r.waitMu.Unlock()
+		return r.idle != nil
+	}
+	for end := time.Now().Add(testkit.Wait); !waiting(); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("CloseAll did not wait for its connections within %v", testkit.Wait)
+		}
+	}
 	entries[0].Release()
 	entries[1].Release() // ends by itself before its turn at 150 s
 	if n := closedCount(t, done); n != 1 {
