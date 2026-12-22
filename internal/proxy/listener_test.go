@@ -633,8 +633,11 @@ func TestPanicLineIsRateLimitedPerListener(t *testing.T) {
 	l, buf, ended := startPanickingListener(t, clock, bindPlain)
 
 	// A storm inside the window: every connection ends, one line is written.
-	panicStorm(t, l, ended, 5)
+	// The line of the first panic is out before the others begin: one that is
+	// suppressed while that line is being made would be counted in it.
+	panicStorm(t, l, ended, 1)
 	awaitLog(t, buf, "connection path panicked")
+	panicStorm(t, l, ended, 4)
 	// The recovered step runs after the handler's own deferred steps; wait
 	// for the counter of the suppressed panics before reading the log.
 	deadline := time.Now().Add(testkit.Wait)
