@@ -1328,7 +1328,10 @@ A is set to standby within the hold, nothing is refused (SC63). When a1 reads th
 in the round that confirms it, that row is missing and the outcome depends on what the proxy
 published before: after a loss longer than the hold (`orders` was refused with `signal-lost` in
 between) new connections are refused (`dr-conflict`) at once, with no hold of site B; after a
-promotion while a1 was still held, site B is held as in the table (see Variants; 7.6).
+promotion while a1 was still held, site B is held as in the table when a1 is confirmed after the
+episode of the first conflict has closed (the first round without the conflict at least `hold`
+after its last conflict round); before that the old deadline stands (R30 point 1), so site B is
+held for the rest of it or not at all (see Variants; 7.6).
 Established connections on b1 are untouched; both sites active means proper operation cannot be
 guaranteed (F-D6). Both sites are configured active from a1's first answer; counting the conflict
 only once both read `Up` is the agent's reading of a decision of the human (open, O5): until then
@@ -1349,7 +1352,10 @@ a1 serves nobody, and b1 is the only site that can.
   The same holds for a proxy that started while a1 was down.
 - After a promotion while a1 was still held (SC34 with P before 21, SC47, SC51) the VPN went from
   the held site A to site B with no refusal published in between. The run that read A `Up` beside
-  B `Standby` goes on, and site B is held as in the table.
+  B `Standby` goes on, and site B is held as in the table when a1 is confirmed after the episode
+  of the first conflict has closed (the first round without the conflict at least `hold` after its
+  last conflict round); before that the old deadline stands (R30 point 1), so site B is held for
+  the rest of it or not at all.
 - The exception is a promotion that the proxy read in the first round after a1's last answer (B's
   `Up` seen in the round at 3 of SC34): its conflict deadline, 18, gave one `dr-conflict` round
   before 21, which ended the run.
@@ -1579,7 +1585,7 @@ Spec: scenarios.md SC46; rules R19, R21 rule 2, R29; not verified on a broker: C
 | --- | --- |
 | a1 dies and the operator promotes B while a1 is held | A's `Up` is kept, B's `Up` is current -> a conflict (R21 rule 1); site A is held (R30): new orders fail on a1 until the earlier of the conflict deadline and the end of a1's hold, `dr-conflict` between the two only when the conflict deadline comes first, then -> b1 when a1's reading ends (18 to 21 s after the crash), as SC34 |
 | the operator sets A standby and B active while B's own HA failover runs | A `Standby`; B's resolved node not reading `Up` (`vpn-not-up`), or B unresolved (B's reason) -> refused until B's new active node is confirmed and reads `Up` |
-| A returns still active after the first case | SC35: site B held for `hold`, then `dr-conflict`; the VPN was seen settled before the loss and no refusal was published in between (when one was, `dr-conflict` at once) |
+| A returns still active after the first case | SC35: site B held for `hold`, then `dr-conflict`; the VPN was seen settled before the loss and no refusal was published in between (when one was, `dr-conflict` at once). The full `hold` applies when a1 is confirmed after the episode of the first conflict has closed (the first round without the conflict at least `hold` after its last conflict round); before that the old deadline stands (R30 point 1), so site B is held for the rest of it or not at all |
 
 **What clients see.** As the table states, row by row.
 
