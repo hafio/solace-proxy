@@ -70,11 +70,16 @@ func TestSNIListenNotTLSAndNoHello(t *testing.T) {
 func TestSNIListenReset(t *testing.T) {
 	h := newHarness(t, 1)
 	addr, stop := startSNI(t, h, "-reset")
-	c := testkit.Dial(t, addr, testkit.Wait)
-	waitFor(t, h.stdout, "reset")
-	if err := testkit.ExpectClosed(t, c, testkit.Wait); !proxy.IsReset(err) {
+	// On loopback the reset can arrive before the dial has returned.
+	c, err := net.DialTimeout("tcp", addr, testkit.Wait)
+	if err == nil {
+		t.Cleanup(func() { _ = c.Close() })
+		err = testkit.ExpectClosed(t, c, testkit.Wait)
+	}
+	if !proxy.IsReset(err) {
 		t.Errorf("the connection ended with %v, want a reset", err)
 	}
+	waitFor(t, h.stdout, "reset")
 	if code := stop(); code != 0 {
 		t.Errorf("exit %d", code)
 	}
