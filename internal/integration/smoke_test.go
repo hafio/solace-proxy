@@ -12,11 +12,8 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/netip"
-	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -28,15 +25,6 @@ import (
 	"github.com/hafio/solace-proxy/internal/secret"
 	"github.com/hafio/solace-proxy/internal/sysinfo"
 	"github.com/hafio/solace-proxy/internal/testkit"
-)
-
-// The two fake brokers answer on the same ports at two loopback addresses,
-// because the config has one SEMP port and one backend port for the group.
-const (
-	hostA1 = "a1.example.test"
-	hostA2 = "a2.example.test"
-	ipA1   = "127.0.0.1"
-	ipA2   = "127.0.0.2"
 )
 
 const configText = `version: 1
@@ -68,99 +56,9 @@ shutdown:
   close_spread: 0s
 `
 
-// logBuffer is a log writer that the test reads while the proxy writes.
-type logBuffer struct {
-	mu  sync.Mutex
-	buf strings.Builder
-}
-
-func (b *logBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *logBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
-// resolver maps the two node names to their loopback addresses.
-type resolver struct{}
-
-func (resolver) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
-	switch host {
-	case hostA1:
-		return []netip.Addr{netip.MustParseAddr(ipA1)}, nil
-	case hostA2:
-		return []netip.Addr{netip.MustParseAddr(ipA2)}, nil
-	}
-	return nil, fmt.Errorf("no such host %q in this test", host)
-}
-
-// pairedPortTries is how often pairedPort looks for a port that is free on
-// both loopback addresses.
-const pairedPortTries = 10
-
-// pairedPort finds a port that is free on both loopback addresses and returns
-// the two listeners. It skips the test only when the host has no second
-// loopback address (EADDRNOTAVAIL); a port that is taken on the second address
-// is tried again with a fresh one, and the test fails when none is found.
-func pairedPort(t *testing.T) (*net.TCPListener, *net.TCPListener) {
-	t.Helper()
-	var last error
-	for i := 0; i < pairedPortTries; i++ {
-		first := testkit.Listen(t)
-		port := first.Addr().(*net.TCPAddr).Port
-		l, err := net.Listen("tcp", net.JoinHostPort(ipA2, strconv.Itoa(port)))
-		if err == nil {
-			t.Cleanup(func() { _ = l.Close() })
-			return first, l.(*net.TCPListener)
-		}
-		_ = first.Close()
-		if errors.Is(err, syscall.EADDRNOTAVAIL) {
-			t.Skipf("this host cannot bind %s (%v); the smoke test needs two loopback addresses", ipA2, err)
-		}
-		last = err
-	}
-	t.Fatalf("no port free on 127.0.0.1 and %s after %d tries: %v", ipA2, pairedPortTries, last)
-	return nil, nil
-}
-
-// status is the part of /status that the smoke test reads.
-type status struct {
-	Ready     bool `json:"ready"`
-	Listeners []struct {
-		Name     string `json:"name"`
-		Bind     string `json:"bind"`
-		Protocol string `json:"protocol"`
-		Open     int64  `json:"open"`
-		Routes   []struct {
-			Outcome struct {
-				State string `json:"state"`
-				Node  string `json:"node"`
-			} `json:"outcome"`
-			Counters struct {
-				Connections   uint64 `json:"connections"`
-				TargetChanges uint64 `json:"target_changes"`
-			} `json:"counters"`
-		} `json:"routes"`
-	} `json:"listeners"`
-}
-
-func fetch(client *http.Client, url string) (int, []byte, error) {
-	resp, err := client.Get(url)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
-	return resp.StatusCode, body, err
-}
-
 func TestSmokeStatusShowsARealListenerThatRelaysToTheActiveNode(t *testing.T) {
 	// Two fake brokers: a1 answers as the active node, a2 as the standby.
+	groupListeners(t, ipApp) // skips on a host without the app's address
 	semp1, semp2 := pairedPort(t)
 	back1, back2 := pairedPort(t)
 	clock := model.NewSystemClock()
@@ -204,11 +102,14 @@ func TestSmokeStatusShowsARealListenerThatRelaysToTheActiveNode(t *testing.T) {
 	}
 	p.Hostname = func() (string, error) { return "smoke-host", nil }
 	p.Listen = func(_ context.Context, bind string, _ model.KeepaliveLeg) (proxy.Socket, error) {
-		l := testkit.Listen(t)
+		l, err := appListen()
+		if err != nil {
+			return nil, err
+		}
 		mu.Lock()
-		socks[bind] = l
+		socks[bind] = l.(*net.TCPListener)
 		mu.Unlock()
-		return l, nil
+		return l.(*net.TCPListener), nil
 	}
 	p.Clock = clock
 	p.WallClock = clock
