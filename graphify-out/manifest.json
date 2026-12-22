@@ -66,9 +66,9 @@
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1797967640.0874927,
-    "seen": 1797968169.1160467,
-    "ast_hash": "36ae65c8ff8563a8b057c78dcf843112",
+    "mtime": 1797969385.3326051,
+    "seen": 1797970876.14998,
+    "ast_hash": "7f10ed93063a0244426e019ff921393d",
     "semantic_hash": ""
   },
   "docs/architecture.md": {
@@ -84,15 +84,15 @@
     "semantic_hash": ""
   },
   "docs/plan/design.md": {
-    "mtime": 1797968580.2673051,
-    "seen": 1797968713.909998,
-    "ast_hash": "6026162a5811ec320f68bc306d890306",
+    "mtime": 1797970679.9321856,
+    "seen": 1797970876.1499956,
+    "ast_hash": "9ff12299d70dcea85b8df0de8f56cb83",
     "semantic_hash": ""
   },
   "docs/plan/facts.md": {
-    "mtime": 1797703762.8811975,
-    "seen": 1797703811.4798841,
-    "ast_hash": "44bc42551d10bc72125829c485abad26",
+    "mtime": 1797970679.9325612,
+    "seen": 1797970876.1499968,
+    "ast_hash": "921f38dab25a35a62c59757f7129ee77",
     "semantic_hash": ""
   },
   "docs/plan/lab-spike.md": {
@@ -114,9 +114,9 @@
     "semantic_hash": ""
   },
   "docs/plan/work-orders.md": {
-    "mtime": 1797876650.8932228,
-    "seen": 1797877222.0812378,
-    "ast_hash": "eac5edb7583b05578e6703aefd1e5b25",
+    "mtime": 1797970766.3772151,
+    "seen": 1797970876.150001,
+    "ast_hash": "a9fd8762014112045889c26a27098256",
     "semantic_hash": ""
   },
   "internal/archtest/archtest_test.go": {
@@ -1386,15 +1386,15 @@
     "semantic_hash": ""
   },
   "docs/operations.md": {
-    "mtime": 1797968580.2789214,
-    "seen": 1797968713.9099936,
-    "ast_hash": "20b07f4cf8ecfad83d07d9c141f451b3",
+    "mtime": 1797970679.927158,
+    "seen": 1797970876.149993,
+    "ast_hash": "326eae7e44282a69c7cc05c1387df272",
     "semantic_hash": ""
   },
   "docs/security.md": {
-    "mtime": 1797967121.2955227,
-    "seen": 1797968169.1160755,
-    "ast_hash": "32c0899d3139f1a82baad283fcecb97a",
+    "mtime": 1797970679.9284658,
+    "seen": 1797970876.1500025,
+    "ast_hash": "ae6b6ad7f65d21f34719fe4aa34af1ac",
     "semantic_hash": ""
   },
   "internal/app/app.go": {
@@ -1614,9 +1614,9 @@
     "semantic_hash": ""
   },
   "deploy/compose/config.yaml": {
-    "mtime": 1797966970.5840847,
-    "seen": 1797968169.1153696,
-    "ast_hash": "7e5b98a7243bf1db37fe1f765eeb65a3",
+    "mtime": 1797969459.403965,
+    "seen": 1797970876.1495445,
+    "ast_hash": "d714addcd692ac544b49c1c61dc94559",
     "semantic_hash": ""
   },
   "deploy/dev/compose.yaml": {
@@ -1632,9 +1632,9 @@
     "semantic_hash": ""
   },
   "deploy/posture_test.go": {
-    "mtime": 1797968560.527442,
-    "seen": 1797968713.9090817,
-    "ast_hash": "34a6b7e81a96edab710ad7452e5e7a34",
+    "mtime": 1797970714.8331406,
+    "seen": 1797970876.1495667,
+    "ast_hash": "68ef2f948612cb8d9bf4a7dc4a795217",
     "semantic_hash": ""
   },
   "internal/config/notices.go": {
@@ -1662,9 +1662,69 @@
     "semantic_hash": ""
   },
   "deploy/compose/README.md": {
-    "mtime": 1797968556.0646963,
-    "seen": 1797968713.909985,
-    "ast_hash": "c124564e4496589735fd5280aa2f8d1e",
+    "mtime": 1797970679.917249,
+    "seen": 1797970876.1499827,
+    "ast_hash": "d29c543e958977b872f3242e3240facf",
+    "semantic_hash": ""
+  },
+  "deploy/kubernetes/config.yaml": {
+    "mtime": 1797969214.8262475,
+    "seen": 1797970876.1495585,
+    "ast_hash": "37a53f17890e04d3d8b63de7b2d4e16e",
+    "semantic_hash": ""
+  },
+  "deploy/kubernetes/deployment.yaml": {
+    "mtime": 1797969214.8292475,
+    "seen": 1797970876.14956,
+    "ast_hash": "46d190427ff05138a32e9b7810fb720a",
+    "semantic_hash": ""
+  },
+  "deploy/kubernetes/kustomization.yaml": {
+    "mtime": 1797969214.8422475,
+    "seen": 1797970876.1495614,
+    "ast_hash": "5031606331b46a96a64a7d3c4b8eec4e",
+    "semantic_hash": ""
+  },
+  "deploy/kubernetes/networkpolicy.yaml": {
+    "mtime": 1797969214.8382475,
+    "seen": 1797970876.1495626,
+    "ast_hash": "d5bf1d616cfb79b7ad7f69a84ef92ad0",
+    "semantic_hash": ""
+  },
+  "deploy/kubernetes/pdb.yaml": {
+    "mtime": 1797969214.8332474,
+    "seen": 1797970876.1495638,
+    "ast_hash": "3e6e3349540ca61cc5237667d5c950ef",
+    "semantic_hash": ""
+  },
+  "deploy/kubernetes/service.yaml": {
+    "mtime": 1797969214.8312476,
+    "seen": 1797970876.149565,
+    "ast_hash": "253da5bdd5471faa9a0162eaa7731fc1",
+    "semantic_hash": ""
+  },
+  "deploy/quadlet/config.yaml": {
+    "mtime": 1797969214.8172474,
+    "seen": 1797970876.1495683,
+    "ast_hash": "644cad3a7f3b26a9fba04b2ea6da4cfc",
+    "semantic_hash": ""
+  },
+  "deploy/kubernetes/README.md": {
+    "mtime": 1797970679.921201,
+    "seen": 1797970876.1499848,
+    "ast_hash": "a783e3c8ebf32cf0f052c4d94ce81382",
+    "semantic_hash": ""
+  },
+  "deploy/quadlet/README.md": {
+    "mtime": 1797970679.9145212,
+    "seen": 1797970876.1499863,
+    "ast_hash": "e103e7249e4ff64fb3fdc12f0e98170b",
+    "semantic_hash": ""
+  },
+  "docs/deployment.md": {
+    "mtime": 1797970679.927041,
+    "seen": 1797970876.149992,
+    "ast_hash": "5ed511f29e38786a7d1214ba1a45c1a8",
     "semantic_hash": ""
   }
 }

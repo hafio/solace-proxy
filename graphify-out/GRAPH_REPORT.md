@@ -1,17 +1,17 @@
 # Graph Report - solace-proxy  (2026-12-23)
 
 ## Corpus Check
-- 278 files · ~514,156 words
+- 288 files · ~523,712 words
 - Verdict: corpus is large enough that graph structure adds value.
-- Unclassified: 18 file(s) not represented in the graph (top: (none) 16, .golden 2)
+- Unclassified: 20 file(s) not represented in the graph (top: (none) 16, .golden 2, .container 1)
 
 ## Summary
-- 4788 nodes · 20945 edges · 181 communities (155 shown, 26 thin omitted)
-- Extraction: 83% EXTRACTED · 17% INFERRED · 0% AMBIGUOUS · INFERRED: 3463 edges (avg confidence: 0.85)
+- 5030 nodes · 21315 edges · 213 communities (182 shown, 31 thin omitted)
+- Extraction: 84% EXTRACTED · 16% INFERRED · 0% AMBIGUOUS · INFERRED: 3477 edges (avg confidence: 0.85)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `f11bd2bd`
+- Built from commit: `e3506a04`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -26,7 +26,7 @@
 - with
 - 4. Control plane
 - updates
-- BrokerText
+- model.NodeSpec
 - Facts the design rests on
 - solace-proxy -- implementation plan
 - Lab spike (LAB-01)
@@ -36,7 +36,7 @@
 - solace-proxy -- project conventions
 - README.md
 - github.com/hafio/solace-proxy
-- testing.T
+- asNet
 - testkit.Recorder
 - time.Duration
 - defaultEnv
@@ -75,28 +75,28 @@
 - newHarness
 - .T
 - Snapshot
-- scenarios_ha_test.go
+- RefuseOutcome
 - config_test.go
 - newRig
 - dev/config.yaml
 - sync.Mutex
 - 5.1 HA only
 - SNIText
-- model.ListenerSpec
-- site.go
-- newRig
+- RouteTable
+- newTestEnv
+- decode
 - model.RouteOutcome
 - wantErr
-- time.Duration
+- testkit.FakeClock
 - WO-03 Shared model, validation gate, secret type
 - execResult
 - TestEnumTexts
 - Design
 - SocketsConflict
-- time.Time
-- start
+- nodeState
+- stackFor
 - sysinfo.go
-- eventually
+- kubernetes/config.yaml
 - time.Time
 - newPathRig
 - env
@@ -110,36 +110,36 @@
 - proxy.Listener
 - config-dr-single.yaml
 - 5. Scenarios
-- app.Process
+- reloader
 - net.Conn
 - io.Writer
-- probes_test.go
+- requestResult
 - NewFakeClock
 - model.Reading
 - model.BuildInfo
-- startReload
+- newRig
 - fakebroker.Backend
 - 5.2 DR only
 - 4. The rules in plain words
 - newRecorder
 - brokenWriter
 - solace-proxy -- behaviour and scenarios
-- .forget
+- AllVPNValues
 - withheld
 - Deps
-- Addr
+- Listen
 - file_test.go
-- Socket
+- .SetDeadline
 - sync.Mutex
 - NewHeartbeat
 - Keys
 - 5.3 HA with DR
 - github.com/hafio/solace-proxy/internal/model.DialSpec
-- await
+- quadlet/config.yaml
 - 5.8 The conflict hold
 - 7. What these rules cost
 - compose/config.yaml
-- Operations
+- .commitReload
 - fakebroker/reply.go
 - 3. How to read the timelines
 - net.TCPConn
@@ -148,14 +148,14 @@
 - startHarness
 - usageError
 - BindAddr
-- checkRoundInvariants
+- Deployment
 - github.com/hafio/solace-proxy/internal/model.Clock
 - health_test.go
 - How to add a metric id
-- github.com/hafio/solace-proxy/internal/model.RoundResult
+- log/slog.Level
 - solace-proxy
-- VPNResult
-- Config
+- TestR30ConflictHold
+- LimitsSpec
 - newForwarder
 - counting
 - .runChecks
@@ -168,14 +168,14 @@
 - nodeChanged
 - peekFault
 - failFS
-- waitFor
+- net.Addr
 - services
 - fake-a1
 - fileOps
 - closeCounter
 - numbers.go
 - fakeInfo
-- FdCheck
+- networkpolicy.yaml
 - fake-a2
 - fake-b1
 - fake-b2
@@ -188,15 +188,47 @@
 - multiFlag
 - core
 - controller
-- rig
+- newRig
 - failReader
-- stack
+- sniRoute
 - healthcheck
-- crypto/tls.Config
+- Boundaries
 - Compose example
 - labcapture/store_test.go
-- stuckResolver
+- ports
+- spec
 - beatSignal
+- model/clock.go
+- .C
+- model.ListenerSpec
+- .report
+- pdb.yaml
+- .ServeHTTP
+- orderClock
+- containers
+- kustomization.yaml
+- .Status
+- TestSettingsEnumTexts
+- spec
+- fakebroker.Script
+- volumes
+- securityContext
+- rig
+- TestPeekStandardLibraryParsing
+- .Serve
+- livenessProbe
+- readinessProbe
+- securityContext
+- startupProbe
+- strategy
+- Kubernetes example
+- Podman quadlet example
+- AllActivities
+- RoleFromText
+- fakeTB
+- lockedBuffer
+- SetUserTimeout
+- logLimiter
 
 ## God Nodes (most connected - your core abstractions)
 1. `instance` - 103 edges
@@ -211,21 +243,21 @@
 10. `refuse()` - 50 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `Driving the store` --references--> `Settings`  [INFERRED]
-  docs/architecture.md → internal/state/store.go
 - `Logs` --references--> `instance`  [INFERRED]
   docs/operations.md → internal/app/selfcheck.go
 - `4.7 Hold and refusal (H7, A2)` --references--> `Dial()`  [INFERRED]
   docs/plan/design.md → internal/testkit/net.go
-- `WO-12 Metrics, admin endpoint, logging` --references--> `instance`  [INFERRED]
-  docs/plan/work-orders.md → internal/app/selfcheck.go
+- `4. Go standard library (Go 1.27.5 source)` --references--> `ServerName()`  [INFERRED]
+  docs/plan/facts.md → internal/validate/names.go
 - `WO-08a SNI peek and route tables` --references--> `FuzzPeek()`  [INFERRED]
   docs/plan/work-orders.md → internal/proxy/peek_fuzz_test.go
+- `WO-12 Metrics, admin endpoint, logging` --references--> `instance`  [INFERRED]
+  docs/plan/work-orders.md → internal/app/selfcheck.go
 
 ## Import Cycles
 - None detected.
 
-## Communities (181 total, 26 thin omitted)
+## Communities (213 total, 31 thin omitted)
 
 ### Community 0 - "env"
 Cohesion: 0.16
@@ -233,11 +265,11 @@ Nodes (19): steps, BUILD_TARGETS, GH_TOKEN, LATEST, REF, SHIP_IMAGE, SHIP_LIBRAR
 
 ### Community 1 - "Work orders"
 Cohesion: 0.08
-Nodes (24): Definition of done for v1, LAB-01 Lab protocol run (human), LAB-02 Load gates run (human), LAB-03 Transparent-mode lab run and load gate L9 (human), Phase B -- Lab spike (runs in parallel with C, D, E), Phase C -- Configuration, Phase G -- Roles, Phase H -- Artifacts (+16 more)
+Nodes (23): Definition of done for v1, LAB-01 Lab protocol run (human), LAB-02 Load gates run (human), LAB-03 Transparent-mode lab run and load gate L9 (human), Phase B -- Lab spike (runs in parallel with C, D, E), Phase C -- Configuration, Phase G -- Roles, Phase H -- Artifacts (+15 more)
 
 ### Community 2 - "testing.T"
-Cohesion: 0.04
-Nodes (84): CookieShapes(), NewVPN(), contains(), indexOf(), TestCredStoreErrors(), TestR6AuthBackoffSchedule(), TestR6EitherKindBacksOffBoth(), TestR6ReloadSendsTheRotatedCredential() (+76 more)
+Cohesion: 0.03
+Nodes (154): runArgs(), TestDefaultLinkTimeValues(), TestNoCommandAndUnknownCommandExitTwo(), TestVersionFlagPrintsVersionAlone(), TestVersionSubcommandPrintsTwoLines(), readDoc(), TestDocsArePlainASCII(), TestOperationsDocSaysWhatToDoAboutSourceDenied() (+146 more)
 
 ### Community 3 - "3. The rules"
 Cohesion: 0.05
@@ -267,13 +299,13 @@ Nodes (19): 4.10 Data model, 4.11 Consistency checks (R4, R18), 4.12 Rule map, 4
 Cohesion: 0.12
 Nodes (16): update-types, prefix, patterns, actions-minor, docker-images, dependency-name, update-types, interval (+8 more)
 
-### Community 10 - "BrokerText"
-Cohesion: 0.10
-Nodes (16): AllSempSchemes(), BrokerText(), TestBrokerText(), xmlWhere(), checkCookie(), cookieLeaf(), itoa(), trimXML() (+8 more)
+### Community 10 - "model.NodeSpec"
+Cohesion: 0.12
+Nodes (8): AllSempSchemes(), deref(), newVPNAcc(), TLSSpec, VPNEntry, vpnAcc, vpnListXML, vpnXML
 
 ### Community 11 - "Facts the design rests on"
-Cohesion: 0.18
-Nodes (10): 1. HA activity, 2. Replication (DR), 3. Services, TLS and transport, 5. Linux and container runtimes, 5a. Measured on lab brokers, 2026-12-17, 5b. SEMP v1 schema (request and reply XSD, broker 10.26.0), 5c. Documentation research, 2026-12-17, 6. Lab unknowns (confirmed by captures) (+2 more)
+Cohesion: 0.09
+Nodes (20): readiness, Logs, Operations, Reload, Role-targeted routes, Shutdown, Start, self-checks and stop, /status (+12 more)
 
 ### Community 12 - "solace-proxy -- implementation plan"
 Cohesion: 0.17
@@ -295,21 +327,21 @@ Nodes (6): 1. Why not the Business Source License, 2. What it does, 3. The text,
 Cohesion: 0.29
 Nodes (7): plan, latest, ship_binaries, ship_image, ship_library, outputs, runs-on
 
-### Community 20 - "testing.T"
-Cohesion: 0.03
-Nodes (93): runArgs(), TestDefaultLinkTimeValues(), TestNoCommandAndUnknownCommandExitTwo(), TestVersionFlagPrintsVersionAlone(), TestVersionSubcommandPrintsTwoLines(), readDoc(), TestDocsArePlainASCII(), TestOperationsDocSaysWhatToDoAboutSourceDenied() (+85 more)
+### Community 20 - "asNet"
+Cohesion: 0.22
+Nodes (7): asNet(), TestErrorClassification(), TestIsRefusedIsECONNREFUSED(), TestResetBeforeHalfCloseIsENOTCONN(), asNet(), TestErrorClassification(), TestIsRefusedIsWSAECONNREFUSED()
 
 ### Community 21 - "testkit.Recorder"
-Cohesion: 0.15
-Nodes (6): TestMetricDefOutOfRange(), seriesKey(), TestRecorderIdsOutsideTheTables(), TestRecorderViolations(), Call, Op
+Cohesion: 0.16
+Nodes (7): TestMetricDefOutOfRange(), defAt(), seriesKey(), TestRecorderIdsOutsideTheTables(), TestRecorderViolations(), Call, Op
 
 ### Community 22 - "time.Duration"
-Cohesion: 0.13
-Nodes (8): stepClock, armLog, closeTimer, heldTimerClock, notingClock, orderClock, orderTicker, notifyClock
+Cohesion: 0.10
+Nodes (15): notifyClock, ReloadSpec, ShutdownSpec, armedTimer, stepClock, fmtDur(), TestFormatting(), TestKeepaliveUserTimeout() (+7 more)
 
 ### Community 23 - "defaultEnv"
-Cohesion: 0.09
-Nodes (15): syncBuffer, syncBuffer, syncBuf, newOneConnListener(), TestForwardFlagsReachTheHook(), listenerFor(), waitFor(), defaultEnv() (+7 more)
+Cohesion: 0.10
+Nodes (7): syncBuf, recResolver, syncBuffer, syncBuffer, syncBuf, logBuffer, waitFor()
 
 ### Community 24 - "control.go"
 Cohesion: 0.16
@@ -324,8 +356,8 @@ Cohesion: 0.16
 Nodes (24): keyProblem, problemKind, rawAdmin, rawConfig, rawDefault, rawKeepalive, rawLeg, rawLimits (+16 more)
 
 ### Community 27 - "runner"
-Cohesion: 0.12
-Nodes (14): reqKey, TestStaleEndEventsAreIgnored(), kindIndex(), kinds(), newRunner(), TestSchedulerSkipsMissedTicks(), timeoutResult(), flight (+6 more)
+Cohesion: 0.23
+Nodes (5): kindIndex(), kinds(), newRunner(), runner, schedule
 
 ### Community 28 - "solace-proxy"
 Cohesion: 0.04
@@ -333,27 +365,27 @@ Nodes (47): create_host_path, GOMEMLIMIT, TZ, interval, retries, start_period, t
 
 ### Community 29 - "instance"
 Cohesion: 0.08
-Nodes (10): candidate, instance, loaded, prepared, step, round(), proxySettings(), bindConflicts() (+2 more)
+Nodes (12): instance, step, Run(), closer(), start(), up(), round(), osListen() (+4 more)
 
 ### Community 30 - "env"
-Cohesion: 0.06
-Nodes (11): Site, TestR6BackoffEnds(), stalledNode(), defaultProbes(), shorterTimeout(), slowInterval(), ProbeSpec, countBeat (+3 more)
+Cohesion: 0.07
+Nodes (10): Site, TestR6BackoffEnds(), newSinkBuf(), defaultProbes(), shorterTimeout(), slowInterval(), ProbeSpec, env (+2 more)
 
 ### Community 31 - "scrub_test.go"
-Cohesion: 0.13
-Nodes (35): modeFunc, TestForwardFlagErrors(), TestForwardTransparentSetupAndListenErrors(), writeTestFile(), modes(), run(), usage(), newTestEnv() (+27 more)
+Cohesion: 0.24
+Nodes (21): writeTestFile(), fullMap(), runScrubMode(), scrubWith(), storedExchange(), TestScrubCancelled(), TestScrubDirectoryCreateFailure(), TestScrubDirectoryNameLeakIsNotCreated() (+13 more)
 
 ### Community 32 - "StatusHeader"
-Cohesion: 0.14
-Nodes (6): fakeReady, fakeStatus, Startup, AllReloadResults(), Readiness, ReloadResult
+Cohesion: 0.13
+Nodes (6): fakeReady, fakeStatus, rig, Startup, deadWriter, Readiness
 
 ### Community 33 - "posture_test.go"
-Cohesion: 0.15
-Nodes (30): composeSet, asList(), asMap(), asString(), composeProblems(), composeSets(), configFiles(), credentialFiles() (+22 more)
+Cohesion: 0.07
+Nodes (67): Figures, composeSet, artifactFiles(), asList(), asMap(), asString(), bindPort(), composeConfigProblems() (+59 more)
 
 ### Community 34 - "Handler"
-Cohesion: 0.09
-Nodes (16): sourceAllowed(), TestSourceAllowed(), TestSourceAllowedUnreadablePeer(), SourceKey(), TestSourceKeyUnmapsAndDropsTheZone(), rejectLevel(), resetConn(), sniAttr() (+8 more)
+Cohesion: 0.08
+Nodes (15): sourceAllowed(), TestSourceAllowed(), TestSourceAllowedUnreadablePeer(), reserve(), SourceKey(), TestSourceKeyUnmapsAndDropsTheZone(), resetConn(), sniAttr() (+7 more)
 
 ### Community 35 - "proxy/registry_test.go"
 Cohesion: 0.14
@@ -364,208 +396,208 @@ Cohesion: 0.22
 Nodes (8): concurrency, cancel-in-progress, group, name, on, push, permissions, tags
 
 ### Community 37 - "mustParse"
-Cohesion: 0.05
-Nodes (89): WO-14 Hot reload, byBind(), Diff(), TestDiffBindAddedAndRemoved(), TestDiffNoChangeIsEmpty(), TestDiffReorderedListenersIsEmpty(), TestDiffRespellingABindIsARemovalAndAnAddition(), TestDiffRestartKeys() (+81 more)
+Cohesion: 0.04
+Nodes (103): Error format, Loading and checking, TestAdminBindReadsOnlyTheAdminKey(), byBind(), Diff(), TestDiffBindAddedAndRemoved(), TestDiffNoChangeIsEmpty(), TestDiffReorderedListenersIsEmpty() (+95 more)
 
 ### Community 38 - "loader"
 Cohesion: 0.17
-Nodes (6): loader, named, refs, structErr(), vpnErr(), count()
+Nodes (7): AdminSpec, loader, named, refs, structErr(), vpnErr(), count()
 
 ### Community 39 - "image"
 Cohesion: 0.18
 Nodes (11): env, DOCKERFILE, NO_COLOR, PLATFORMS, env, if, needs, outputs (+3 more)
 
 ### Community 40 - "model.RouteOutcome"
-Cohesion: 0.08
-Nodes (9): AllOutcomeKinds(), AllDialErrorReasons(), AllRefusalReasons(), AllRejectReasons(), TestEveryRefusalIsARejectReason(), TestReasonTexts(), TestRefusalReasonValid(), TestRefuseOutcomeResetsForEveryRefusalReason() (+1 more)
+Cohesion: 0.07
+Nodes (11): AllOutcomeKinds(), AllDialErrorReasons(), AllRefusalReasons(), AllRejectReasons(), TestEveryRefusalIsARejectReason(), TestReasonTexts(), TestRefusalReasonValid(), dialErrorReason() (+3 more)
 
 ### Community 41 - "context.Context"
-Cohesion: 0.10
-Nodes (19): fakeResolver, resolver, utcTime(), lookup(), stateOf(), TestSmallTypesAndErrors(), newFailure(), parseFailure() (+11 more)
+Cohesion: 0.09
+Nodes (26): utcTime(), BrokerText(), TestBrokerText(), lookup(), stateOf(), xmlWhere(), checkCookie(), cookieLeaf() (+18 more)
 
 ### Community 43 - "relay_test.go"
-Cohesion: 0.21
-Nodes (42): abort(), attached(), closeWrite(), newNotifyClock(), newRig(), newTestRelayer(), pattern(), result() (+34 more)
+Cohesion: 0.19
+Nodes (46): TestCloseCountsBytesAndLogs(), abort(), attached(), closeWrite(), newNotifyClock(), newRig(), newTestRelayer(), pattern() (+38 more)
 
 ### Community 44 - "probe.Prober"
-Cohesion: 0.08
-Nodes (14): loadCAPool(), newTLSConfig(), parseCAPool(), TestCAFileErrors(), newVPNAcc(), latest(), testCertificate(), TestTLSHandshakeThroughTheProxy() (+6 more)
+Cohesion: 0.09
+Nodes (13): options, loadCAPool(), newTLSConfig(), parseCAPool(), TestDuplicateNodeAndVPNInSettings(), TestCAFileErrors(), newVPNSet(), latest() (+5 more)
 
 ### Community 45 - "binaries"
 Cohesion: 0.10
 Nodes (21): if, needs, permissions, runs-on, strategy, needs, uses, permissions (+13 more)
 
 ### Community 46 - "newScrubber"
-Cohesion: 0.13
-Nodes (22): scrubber, scrubClass, scrubKey, scrubMap, addressReplacement(), asciiLower(), checkDisjoint(), checkOutEmpty() (+14 more)
+Cohesion: 0.10
+Nodes (32): scrubber, scrubClass, scrubKey, scrubMap, countBody(), firstError(), parseRunFlags(), runForward() (+24 more)
 
 ### Community 47 - "SiteResult"
-Cohesion: 0.17
-Nodes (34): HeldResult(), ResolvedResult(), TestSiteResultConstructors(), TestSiteStateLabelsAreInTheFixedList(), UnresolvedResult(), TestR13Rule1FreshAnswers(), activeA(), holdStartOf() (+26 more)
+Cohesion: 0.10
+Nodes (56): HeldResult(), ResolvedResult(), TestSiteResultConstructors(), TestSiteStateLabelsAreInTheFixedList(), UnresolvedResult(), NewDebounce(), TestR13Rule1FreshAnswers(), activeA() (+48 more)
 
 ### Community 48 - "harness"
 Cohesion: 0.08
-Nodes (6): fakeNode, harness, logBuffer, tickBefore, appListen(), booked()
+Nodes (7): fakeNode, harness, logBuffer, reqKey, appListen(), booked(), scAuditAtB()
 
 ### Community 49 - "config-dr.yaml"
 Cohesion: 0.05
 Nodes (41): admin, bind, group, listeners, allow_sources, backend_port, bind, name (+33 more)
 
 ### Community 50 - "Store"
-Cohesion: 0.16
-Nodes (12): 16. Engineering defaults chosen by the agent, RouteIDs(), HoldRuns(), New(), resolvedReadings(), siteNames(), checkInvariants(), InHAConflict() (+4 more)
+Cohesion: 0.09
+Nodes (23): 16. Engineering defaults chosen by the agent, AllVerdicts(), TestVerdictLabel(), verdictLabels(), TestRouteOutcomeState(), TestStateTexts(), TestVPNStatesExcludeRouteOnlyReasons(), RouteIDs() (+15 more)
 
 ### Community 51 - "error.go"
-Cohesion: 0.15
-Nodes (24): cleanField(), echoName(), echoSafe(), isDigit(), isLower(), isUpper(), NewError(), newNameError() (+16 more)
+Cohesion: 0.10
+Nodes (35): AllowSource(), TestAllowSource(), cleanField(), echoName(), echoSafe(), isDigit(), isLower(), isUpper() (+27 more)
 
 ### Community 52 - "validate/registry.go"
-Cohesion: 0.13
-Nodes (26): How to add a validated field, TestEveryFieldIsDocumented(), Key(), TestKey(), buildRules(), durationCheck(), enumCheck(), intCheck() (+18 more)
+Cohesion: 0.10
+Nodes (30): How to add a validated field, diffKeys(), fieldKeys(), TestEveryFieldHasARuleAndEveryRuleAField(), TestEveryFieldIsDocumented(), Key(), TestKey(), buildRules() (+22 more)
 
 ### Community 53 - "fakebroker.Node"
-Cohesion: 0.17
-Nodes (6): Request, abort(), credentialOK(), newRequest(), respond(), TestCredentialAlwaysComparesBoth()
+Cohesion: 0.21
+Nodes (3): Request, stack, tickBefore
 
 ### Community 54 - "state/scenarios_dr_test.go"
-Cohesion: 0.07
-Nodes (68): defaultProbes(), dr11Settings(), dr21Settings(), dr22Settings(), drSettings(), haSettings(), newFixture(), node() (+60 more)
+Cohesion: 0.04
+Nodes (114): defaultProbes(), dr11Settings(), dr21Settings(), dr22Settings(), drSettings(), haSettings(), newFixture(), node() (+106 more)
 
 ### Community 55 - "Stopper"
 Cohesion: 0.08
-Nodes (25): Dial errors, Metrics, Refusal reasons, Reject reasons, closeFailed(), TestCloseFailed(), startStoppable(), AllCloseReasons() (+17 more)
+Nodes (23): Dial errors, Metrics, Refusal reasons, Reject reasons, closeFailed(), TestCloseFailed(), startStoppable(), AllCloseReasons() (+15 more)
 
 ### Community 56 - "newHarness"
-Cohesion: 0.11
-Nodes (34): CheckMoreCookie(), TestCheckMoreCookie(), recordingServer, newRecordingServer(), okReply(), plantCredentials(), TestCaptureBadCookiesStopTheNode(), TestCaptureCountForm() (+26 more)
+Cohesion: 0.06
+Nodes (58): waitFor(), CheckMoreCookie(), TestCheckMoreCookie(), harness, recordingServer, timeoutErr, newRecordingServer(), okReply() (+50 more)
 
 ### Community 57 - ".T"
 Cohesion: 0.23
 Nodes (37): scDR(), scHeldUntil(), scResult(), scStartDR(), scValues(), TestIntegrationDRAsymmetricGroup(), TestIntegrationDROneNodePerSite(), TestIntegrationSC32() (+29 more)
 
 ### Community 58 - "Snapshot"
-Cohesion: 0.07
-Nodes (10): TestNodeViewID(), OutageOf(), TestStoreSnapshotImmutability(), CheckView, NodeClass, RouteView, SempOutage, Snapshot (+2 more)
+Cohesion: 0.05
+Nodes (28): TestReadinessNeedsBoundListenersAWarmUpAndNoDrain(), TestSiteAndVPNViewCloneAreDeep(), NewInitialSnapshot(), NewSnapshot(), a1(), sampleData(), TestSnapshotDecide(), TestSnapshotDuplicateIDsResolveToTheFirst() (+20 more)
 
-### Community 59 - "scenarios_ha_test.go"
-Cohesion: 0.07
-Nodes (49): TestR6RejectedCredentials(), ha(), haSteady(), TestSC10FailedNodeReturnsAsStandby(), TestSC11BothNodesDown(), TestSC12BothNodesReportActive(), TestSC13NeitherNodeReportsActive(), TestSC15SempDownOnActiveNode() (+41 more)
+### Community 59 - "RefuseOutcome"
+Cohesion: 0.11
+Nodes (26): One round, TestNoSecretIsEchoed(), TestReadyzIgnoresRoutes(), addr(), fullListeners(), fullSnapshot(), nodeID(), routeID() (+18 more)
 
 ### Community 60 - "config_test.go"
 Cohesion: 0.06
 Nodes (52): capturer, credentials, exchange, fileEntry, labConfig, manifest, manifestNode, masker (+44 more)
 
 ### Community 61 - "newRig"
-Cohesion: 0.08
-Nodes (42): result, rig, rawClient(), TestBodiesAreMatchedExactly(), TestConnectionsAreCounted(), TestCookiesAreBoundToTheirNode(), TestDefaultScriptRequiresAuth(), TestGzipReply() (+34 more)
+Cohesion: 0.07
+Nodes (44): Redundancy, TestBodiesAreMatchedExactly(), TestConnectionsAreCounted(), TestCookiesAreBoundToTheirNode(), TestGzipReply(), TestOutOfRangeStatusAnswers500(), TestPagingLimitCookies(), TestRequestRecordKeepsNoCredential() (+36 more)
 
 ### Community 62 - "dev/config.yaml"
 Cohesion: 0.06
 Nodes (30): admin, bind, group, limits, max_connections, listeners, backend_port, bind (+22 more)
 
 ### Community 63 - "sync.Mutex"
-Cohesion: 0.09
-Nodes (10): armedTimer, listenerLimit(), reserve(), gatedSnaps, Admission, ConnInfo, Entry, listenerCount (+2 more)
+Cohesion: 0.12
+Nodes (9): listenerLimit(), Admission, closeLine, ConnInfo, Entry, listenerCount, panicRecorder, rejection (+1 more)
 
 ### Community 64 - "5.1 HA only"
 Cohesion: 0.06
 Nodes (31): 5.1 HA only, SC10 -- Failed node returns as standby, SC11 -- Both nodes down, SC12 -- Both nodes report active, SC13 -- Neither node reports active, SC14 -- Monitor node configured by mistake, SC15 -- SEMP down on the active node only, SC16 -- SEMP down on both nodes, no broker event (+23 more)
 
 ### Community 65 - "SNIText"
-Cohesion: 0.10
-Nodes (33): cutText(), SNIText(), TestSNIText(), FuzzPeek(), peekSeedHello(), TestPeekSeedHello(), Peek(), peekCheck() (+25 more)
+Cohesion: 0.12
+Nodes (30): cutText(), SNIText(), TestSNIText(), FuzzPeek(), peekSeedHello(), TestPeekSeedHello(), Peek(), peekCheck() (+22 more)
 
-### Community 66 - "model.ListenerSpec"
-Cohesion: 0.07
-Nodes (34): AllSNIActions(), RouteSpecs(), TestListenerSpecPortFor(), TestRouteIDs(), TestReloadAppliesANewAllowListToNewConnectionsOnly(), listenerSettings(), newRouteTable(), NewRouteTables() (+26 more)
+### Community 66 - "RouteTable"
+Cohesion: 0.13
+Nodes (9): NewRouteTableStore(), routeTablesOrEmpty(), sniIsLabel(), sniPolicyDecision(), TestRouteTableStore(), RouteDecision, RouteRef, RouteTable (+1 more)
 
-### Community 67 - "site.go"
-Cohesion: 0.15
-Nodes (25): TestSiteAndVPNViewCloneAreDeep(), TestR3PendingSample(), IsPending(), episodeConflict(), episodeQuiet(), freshAnswerer(), heldNode(), KeepFor() (+17 more)
+### Community 67 - "newTestEnv"
+Cohesion: 0.11
+Nodes (25): modeFunc, newOneConnListener(), TestForwardFlagErrors(), TestForwardFlagsReachTheHook(), TestForwardTransparentSetupAndListenErrors(), listenerFor(), defaultEnv(), dialWithin() (+17 more)
 
-### Community 68 - "newRig"
-Cohesion: 0.06
-Nodes (63): startServing(), TestHeadAnswersLikeGetWithoutBody(), TestHeadOverTheWireHasNoBody(), TestHealthzDoesNotDependOnBrokers(), TestHealthzFromHeartbeats(), TestMethodsOtherThanGetAndHeadAreRefused(), TestMetricsIsMounted(), TestNoSecretIsEchoed() (+55 more)
+### Community 68 - "decode"
+Cohesion: 0.28
+Nodes (13): TestHealthzFromHeartbeats(), TestMethodsOtherThanGetAndHeadAreRefused(), TestReadyz(), TestSecurityHeadersAndFixedErrors(), at(), decode(), expect(), TestStatusEveryFieldOfDesign9() (+5 more)
 
 ### Community 69 - "model.RouteOutcome"
-Cohesion: 0.12
-Nodes (7): AllSourceModes(), AllTopologies(), AllProtocols(), Protocol, RouteCounters, RouteStatus, SourceMode
+Cohesion: 0.15
+Nodes (5): AllSourceModes(), AllTopologies(), RouteCounters, RouteStatus, SourceMode
 
 ### Community 70 - "wantErr"
-Cohesion: 0.09
-Nodes (35): 4. Go standard library (Go 1.27.5 source), AllowSource(), AllowSources(), TestAllowSource(), TestAllowSources(), errOf(), grammars(), hostileValues() (+27 more)
+Cohesion: 0.13
+Nodes (23): AllowSources(), TestAllowSources(), errOf(), hostileValues(), wantErr(), wantHidden(), TestHostileInputInLists(), TestHostileInputIsRefusedByEveryGrammar() (+15 more)
 
-### Community 71 - "time.Duration"
-Cohesion: 0.06
-Nodes (16): notifyClock, fmtDur(), TestFormatting(), TestKeepaliveUserTimeout(), nextAcceptBackoff(), TestNextAcceptBackoff(), legUserTimeout(), SetUserTimeout() (+8 more)
+### Community 71 - "testkit.FakeClock"
+Cohesion: 0.26
+Nodes (4): drain(), entry, fakeTicker, fakeTimer
 
 ### Community 72 - "WO-03 Shared model, validation gate, secret type"
 Cohesion: 0.14
-Nodes (9): 10. Security, Phase A -- Foundation, WO-01 Repo skeleton, WO-02 Dev scripts and CI through init-devops, WO-03 Shared model, validation gate, secret type, Admin surface (`internal/admin`), Logs (`internal/admin`, logging setup), Metrics (`internal/metrics`) (+1 more)
+Nodes (10): 10. Security, Phase A -- Foundation, WO-01 Repo skeleton, WO-02 Dev scripts and CI through init-devops, WO-03 Shared model, validation gate, secret type, Admin surface (`internal/admin`), Logs (`internal/admin`, logging setup), Metrics (`internal/metrics`) (+2 more)
 
 ### Community 73 - "execResult"
-Cohesion: 0.15
-Nodes (13): reply, countRequest, countShow, countVPN, pageDoc, execResult, p1Doc, p2aDoc (+5 more)
+Cohesion: 0.18
+Nodes (11): reply, countRequest, countShow, countVPN, pageDoc, execResult, p1Doc, p2aDoc (+3 more)
 
 ### Community 74 - "TestEnumTexts"
-Cohesion: 0.07
-Nodes (18): AllByteDirections(), AllCrossChecks(), AllModes(), AllNodeRoles(), AllProbeResults(), AllReadingKinds(), AllSamples(), AllSiteResultKinds() (+10 more)
+Cohesion: 0.06
+Nodes (19): AllByteDirections(), AllConnectionResults(), AllCrossChecks(), AllModes(), AllProbeResults(), AllReadingKinds(), AllReloadResults(), AllSamples() (+11 more)
 
 ### Community 75 - "Design"
-Cohesion: 0.11
-Nodes (18): 12. Portability, 13. Image and deploy examples, 14. Capacity, 15. Testing, 1. Principles, 2. Topology and modes, 5. Role-targeted listeners (H4), 6.1 Connection path (+10 more)
+Cohesion: 0.10
+Nodes (19): 12. Portability, 13. Image and deploy examples, 14. Capacity, 15. Testing, 1. Principles, 2. Topology and modes, 3. Configuration, 5. Role-targeted listeners (H4) (+11 more)
 
 ### Community 76 - "SocketsConflict"
 Cohesion: 0.67
 Nodes (3): SocketsConflict(), TestSocketsConflict(), socketKey()
 
-### Community 77 - "time.Time"
-Cohesion: 0.07
-Nodes (24): nodeResult(), TestNodeViewCloneIsDeep(), TestPeekRecorder(), TestR17MateView(), TestR20ReadingValue(), TestR8Sample(), FailedSample(), IsAnswer() (+16 more)
-
-### Community 78 - "start"
+### Community 77 - "nodeState"
 Cohesion: 0.09
-Nodes (33): testCAPEM(), TestProcessNamesEveryMissingField(), TestStartFailsBeforeBindingAnything(), TestTheCAFileIsReadThroughTheFileSeam(), parseFlags(), main(), run(), runUntil() (+25 more)
+Nodes (17): nodeResult(), TestNodeViewCloneIsDeep(), TestNodeViewID(), TestRoundResultNode(), OutageOf(), OwnActivity(), SampleOf(), Claims() (+9 more)
+
+### Community 78 - "stackFor"
+Cohesion: 0.23
+Nodes (11): Announcement(), ctlDo(), httpDo(), nodeSpecs(), stackFor(), TestControlActivityNeedsAMessagingRole(), TestControlContentType(), TestControlHost() (+3 more)
 
 ### Community 79 - "sysinfo.go"
 Cohesion: 0.09
 Nodes (26): goodSys(), fdLimit(), openPipe(), osFdLimit(), osPipe(), osPortRange(), osSomaxconn(), pipeProbe() (+18 more)
 
-### Community 80 - "eventually"
-Cohesion: 0.14
-Nodes (21): rig, startReloadWith(), TestReloadHandsTheProbeSetToTheProberAndReadsTheCredentialsAgain(), countReads(), heldReload(), TestReloadFollowsTheWatchIntervalOfTheNewConfig(), TestReloadGoesOnWhenARemovedAcceptLoopDoesNotEnd(), TestShutdownAStuckCredentialReadInTheProbeRoundsIsAnError() (+13 more)
+### Community 80 - "kubernetes/config.yaml"
+Cohesion: 0.07
+Nodes (26): admin, bind, group, listeners, backend_port, bind, name, protocol (+18 more)
 
 ### Community 81 - "time.Time"
-Cohesion: 0.07
-Nodes (34): addressesDoc, countersDoc, fakeListeners, holdDoc, listenerDoc, nodeDoc, outageClassDoc, outageDoc (+26 more)
+Cohesion: 0.06
+Nodes (37): addressesDoc, countersDoc, fakeListeners, holdDoc, listenerDoc, nodeDoc, outageClassDoc, outageDoc (+29 more)
 
 ### Community 82 - "newPathRig"
-Cohesion: 0.09
-Nodes (55): DialOutcome(), TestDefaultPeerHookIsTheRemoteAddress(), TestEmptyAllowListAllowsEverySource(), TestDialBlackholedLastGoodAddressLeavesTimeForTheNext(), TestDialClearsTheLastGoodAddressOnlyWhenItFails(), TestDialFailureResetsAndCountsItsReason(), TestDialOfANodeWithoutAddressFails(), TestDialRefusedByTheNode() (+47 more)
+Cohesion: 0.10
+Nodes (52): NewLogLimiter(), DialOutcome(), TestDefaultPeerHookIsTheRemoteAddress(), TestEmptyAllowListAllowsEverySource(), TestDialBlackholedLastGoodAddressLeavesTimeForTheNext(), TestDialClearsTheLastGoodAddressOnlyWhenItFails(), TestDialFailureResetsAndCountsItsReason(), TestDialOfANodeWithoutAddressFails() (+44 more)
 
 ### Community 83 - "env"
 Cohesion: 0.11
 Nodes (15): env, fakeRaw, optCall, optionSetter, output, recordSetter, transparentOptions, platformTransparent() (+7 more)
 
 ### Community 87 - "secret_test.go"
-Cohesion: 0.20
-Nodes (7): newCredStore(), TestSecretZeroValue(), credHash, credStore, embeds, exported, hidden
+Cohesion: 0.17
+Nodes (9): newCredStore(), flakyLoad(), TestBackoffSurvivesAFailedReread(), TestSecretZeroValue(), credHash, credStore, embeds, exported (+1 more)
 
 ### Community 88 - "config-ha.yaml"
 Cohesion: 0.08
 Nodes (25): admin, bind, group, listeners, backend_port, bind, name, protocol (+17 more)
 
 ### Community 89 - "fixture"
-Cohesion: 0.17
-Nodes (8): hasLog(), orDash(), pairText(), parseResult(), siteKey(), fixture, nodeIn, step
+Cohesion: 0.08
+Nodes (21): Checks, logs and metrics, Driving the store, How to change a rule, Reload, The state machine (`internal/state`), AllSlots(), TestSlot(), hasLog() (+13 more)
 
 ### Community 90 - "config-dr-mixed.yaml"
 Cohesion: 0.09
 Nodes (22): admin, bind, group, listeners, backend_port, bind, name, protocol (+14 more)
 
 ### Community 91 - "proxy.Listener"
-Cohesion: 0.18
-Nodes (32): newNotifyClock(), NewSystemClock(), TestSystemClock(), Listen(), NewListener(), StartListener(), awaitLog(), closeWithin() (+24 more)
+Cohesion: 0.12
+Nodes (35): newNotifyClock(), NewSystemClock(), TestSystemClock(), Listen(), NewListener(), StartListener(), awaitLog(), closeWithin() (+27 more)
 
 ### Community 92 - "config-dr-single.yaml"
 Cohesion: 0.09
@@ -575,41 +607,41 @@ Nodes (22): admin, bind, group, listeners, backend_port, bind, name, protocol (+
 Cohesion: 0.11
 Nodes (18): 5.4 HA with DR on one site only, 5.5 Several replicas, 5.6 Routes that target a standby node or the standby site, 5.7 Added scenarios, 5.9 Positive confirmation, 5. Scenarios, SC52 -- Slot availability, SC53 -- VPN active on B (the one-node site); b1 is lost; A is promoted (+10 more)
 
-### Community 94 - "app.Process"
-Cohesion: 0.07
-Nodes (35): digest, fileFault, reloader, seen, Files, NamedFile, Reader, Boundaries (+27 more)
+### Community 94 - "reloader"
+Cohesion: 0.19
+Nodes (8): digest, fileFault, reloader, seen, NamedFile, section(), takeDigest(), ReferencedFiles()
 
 ### Community 95 - "net.Conn"
-Cohesion: 0.06
-Nodes (16): listenerThatFails, heldSocket, announcingConn, addrConn, failingListener, lateListener, oneConnListener, recConn (+8 more)
+Cohesion: 0.08
+Nodes (11): heldSocket, announcingConn, DefaultPeerAddr(), TestDefaultPeerAddrNilConn(), lateListener, oneConnListener, scriptedConn, secondAcceptFails (+3 more)
 
 ### Community 96 - "io.Writer"
-Cohesion: 0.12
-Nodes (29): checkConfig(), complain(), configFlag(), execute(), healthcheck(), main(), osEnv(), printLine() (+21 more)
+Cohesion: 0.07
+Nodes (42): checkConfig(), complain(), configFlag(), execute(), healthcheck(), main(), osEnv(), printLine() (+34 more)
 
-### Community 97 - "probes_test.go"
-Cohesion: 0.10
-Nodes (17): harness, scriptedConn, timeoutErr, TestOneManifestPerRunOfAMode(), goRun(), pemOf(), readJSON(), splitAddr() (+9 more)
+### Community 97 - "requestResult"
+Cohesion: 0.18
+Nodes (8): stalledNode(), timeoutResult(), endEvent, flight, nodeState, openRound, requestResult, slot
 
 ### Community 98 - "NewFakeClock"
-Cohesion: 0.07
-Nodes (43): Redundancy, NewLogging(), TestNewLoggingRefusesBadInput(), TestPackagesThatAddTheirOwnComponentGetOneAttributePerLine(), TestTimeComesFromTheInjectedClockInUTC(), TestBeatsReturnsACopy(), TestDelayOnADeadConnectionEnds(), TestStartAfterClose() (+35 more)
+Cohesion: 0.13
+Nodes (28): NewLogging(), TestNewLoggingRefusesBadInput(), TestPackagesThatAddTheirOwnComponentGetOneAttributePerLine(), TestTimeComesFromTheInjectedClockInUTC(), testCAPEM(), TestBeatsReturnsACopy(), TestTheCAFileIsReadThroughTheFileSeam(), TestR27Reload() (+20 more)
 
 ### Community 99 - "model.Reading"
-Cohesion: 0.20
-Nodes (18): Escalates(), JudgeAbsent(), JudgeActiveVPNNotUp(), JudgeInactiveVPNUp(), JudgeSameRole(), JudgeSiteTwoNodesUp(), StepCheck(), TestR4VPNList() (+10 more)
+Cohesion: 0.18
+Nodes (21): Escalates(), JudgeAbsent(), JudgeActiveVPNNotUp(), JudgeInactiveVPNUp(), JudgeSameRole(), JudgeSiteTwoNodesUp(), StepCheck(), ptr() (+13 more)
 
 ### Community 100 - "model.BuildInfo"
 Cohesion: 0.40
 Nodes (3): TestBuildInfoLong(), TestBuildInfoShort(), TestBuildInfoZeroValue()
 
-### Community 101 - "startReload"
-Cohesion: 0.09
-Nodes (47): get(), withConfig(), routeStates(), TestReadyStaysTrueWhileEveryRouteRefuses(), TestTargetChangeIsLoggedAndCountedOnce(), listenersCfg(), reloadCount(), scrape() (+39 more)
+### Community 101 - "newRig"
+Cohesion: 0.04
+Nodes (111): rig, WO-06 Config schema, strict parse, check-config, get(), newRig(), withConfig(), routeStates(), TestReadinessTurnsToDrainingOnStop(), TestReadyStaysTrueWhileEveryRouteRefuses() (+103 more)
 
 ### Community 102 - "fakebroker.Backend"
-Cohesion: 0.10
-Nodes (13): Phase D -- Data plane, WO-07 Relay, registry, limits, WO-08a SNI peek and route tables, WO-08b Listeners, accept path, dial, backendSpec, countListener, announcing, Announcement() (+5 more)
+Cohesion: 0.16
+Nodes (4): countListener, announcing, BackendModes(), TestBackendModesList()
 
 ### Community 103 - "5.2 DR only"
 Cohesion: 0.14
@@ -620,40 +652,32 @@ Cohesion: 0.15
 Nodes (13): 4.1 Rounds and requests, 4.2 The node, 4.3.1 Choosing the target, 4.3.2 The hold of a silent target, 4.3.3 Positive confirmation, 4.3.4 Two active nodes: the conflict hold, 4.3 The site, 4.4 The VPN value and the DR decision (+5 more)
 
 ### Community 105 - "newRecorder"
-Cohesion: 0.12
-Nodes (21): TestCountingTalliesOnlyRouteTargetChanges(), newCounting(), New(), NewRegistry(), formatBound(), hasSample(), newRecorder(), readGolden() (+13 more)
+Cohesion: 0.15
+Nodes (16): NewRegistry(), formatBound(), hasSample(), newRecorder(), scrape(), TestBrokerTextNeverBecomesALabelValue(), TestConcurrentRecording(), TestForget() (+8 more)
 
 ### Community 107 - "solace-proxy -- behaviour and scenarios"
 Cohesion: 0.17
 Nodes (11): 1. Summary, 2.1 The settings these rules use, 2.2 Figures that follow from the settings, 2. Settings and timings, 6. How long things take, 8. Decisions behind this behaviour, 9.1 Agent defaults the human may overrule, 9.2 Not verified on a broker (+3 more)
 
-### Community 108 - ".forget"
-Cohesion: 0.09
-Nodes (16): AllVerdicts(), AllVPNValues(), lowerHyphen(), TestVPNValueLabel(), valueLabels(), TestStateTexts(), TestVPNStatesExcludeRouteOnlyReasons(), AllRouteStates() (+8 more)
+### Community 108 - "AllVPNValues"
+Cohesion: 0.25
+Nodes (4): AllVPNValues(), lowerHyphen(), TestVPNValueLabel(), valueLabels()
 
 ### Community 109 - "withheld"
-Cohesion: 0.22
+Cohesion: 0.24
 Nodes (11): TestAdminBindRefusesWhatItCannotRead(), AdminBind(), decode(), decoderText(), lint(), lossy(), notYAML(), plain() (+3 more)
 
-### Community 111 - "Addr"
-Cohesion: 0.08
-Nodes (46): closeFails, TestServeWithACancelledContextReturnsAtOnce(), TestReloadWarnsWhenARemovedSocketDoesNotCloseCleanly(), TestEachAcceptLoopBeatsOnItsOwnAccept(), startBackend(), TestBackendCloseDropsConnections(), TestBackendModes(), TestBackendSetModeAndAccepted() (+38 more)
+### Community 111 - "Listen"
+Cohesion: 0.04
+Nodes (73): closeFails, live, recDialer, reloadLive, statusReload, sniHello(), TestConnectionsNeverMixTwoConfigurationsUnderRace(), TestReloadAddedVPNRouteStartsWithStarting() (+65 more)
 
 ### Community 112 - "file_test.go"
-Cohesion: 0.14
-Nodes (20): badContent(), TestLoadFileRefusesAFIFOWithoutBlocking(), LoadFile(), loadOpened(), osReason(), readSecret(), noContent(), TestErrorFormat() (+12 more)
-
-### Community 113 - "Socket"
-Cohesion: 0.09
-Nodes (11): brokenSocket, gatedSocket, closer(), osListen(), joinWithin(), KeepAliveConfig(), TestKeepAliveConfigCarriesTheLeg(), acceptResult (+3 more)
+Cohesion: 0.13
+Nodes (22): failingLoad(), TestCredentialFileErrorsDuringBackoff(), badContent(), TestLoadFileRefusesAFIFOWithoutBlocking(), LoadFile(), loadOpened(), osReason(), readSecret() (+14 more)
 
 ### Community 114 - "sync.Mutex"
 Cohesion: 0.07
-Nodes (18): recResolver, addr(), nodeAddr(), DefaultPeerAddr(), TestDefaultPeerAddrNilConn(), newFakeResolver(), dialOrder(), addrs() (+10 more)
-
-### Community 115 - "NewHeartbeat"
-Cohesion: 0.12
-Nodes (9): NewHeartbeat(), TestHeartbeatConcurrentUse(), dialErrorReason(), dialShare(), TestDialErrorReason(), TestDialShare(), heartbeat, dialRequest (+1 more)
+Nodes (19): fakeResolver, resolver, nodeAddr(), newFakeResolver(), dialOrder(), addrs(), TestDialOrderPutsTheLastGoodAddressFirst(), KeepAliveConfig() (+11 more)
 
 ### Community 116 - "Keys"
 Cohesion: 0.14
@@ -664,12 +688,12 @@ Cohesion: 0.22
 Nodes (9): 5.3 HA with DR, SC44 -- Controlled HA failover on the active site (a1 to a2), DR steady, SC45 -- Uncontrolled HA failover on the active site (a1 crashes), B standby, SC46 -- HA failover on the standby site (b1 to b2), SC47 -- HA failover and DR switch at the same time, SC48 -- SEMP lost on the HA-active node of the active site only, SC49 -- SEMP lost on both nodes of one site, or on all four nodes, SC50 -- No HA-active node at a site (+1 more)
 
 ### Community 118 - "github.com/hafio/solace-proxy/internal/model.DialSpec"
-Cohesion: 0.09
-Nodes (12): noDial, recDialer, recRedirect, redirectDial, reloadLive, statusReload, drRound(), sniHello() (+4 more)
+Cohesion: 0.16
+Nodes (5): noDial, recRedirect, redirectDial, fakeDialer, scriptDialer
 
-### Community 119 - "await"
-Cohesion: 0.12
-Nodes (35): live, TestPrepareRefusesWhatTheCommitCouldNotApply(), TestQuiesceWaitsForACommitThatHasBegun(), TestShutdownLeavesAStuckHandOverToTheProbeRoundsBehind(), TestShutdownWaitsForAReloadInFlightAndLaterTriggersDoNothing(), await(), runResult(), runWait() (+27 more)
+### Community 119 - "quadlet/config.yaml"
+Cohesion: 0.08
+Nodes (24): admin, bind, group, listeners, backend_port, bind, name, protocol (+16 more)
 
 ### Community 120 - "5.8 The conflict hold"
 Cohesion: 0.22
@@ -683,13 +707,13 @@ Nodes (9): 7.1 The 15 s hold, 7.2 SEMP is the only role signal, 7.3 H39: SEMP mu
 Cohesion: 0.08
 Nodes (24): admin, bind, group, listeners, backend_port, bind, name, protocol (+16 more)
 
-### Community 123 - "Operations"
-Cohesion: 0.18
-Nodes (9): readiness, Logs, Operations, Reload, Role-targeted routes, Shutdown, Start, self-checks and stop, /status (+1 more)
+### Community 123 - ".commitReload"
+Cohesion: 0.15
+Nodes (9): candidate, loaded, prepared, probeSettings(), proxySettings(), stateSettings(), bindConflicts(), logConfig() (+1 more)
 
 ### Community 124 - "fakebroker/reply.go"
-Cohesion: 0.23
-Nodes (16): CookieShape, Paging, VPN, boolText(), cookieXML(), elem(), esc(), executeOK() (+8 more)
+Cohesion: 0.30
+Nodes (13): VPN, boolText(), cookieXML(), elem(), esc(), executeOK(), goodCookie(), pageLayout() (+5 more)
 
 ### Community 125 - "3. How to read the timelines"
 Cohesion: 0.29
@@ -697,55 +721,55 @@ Nodes (7): 3.1 What the proxy asks, 3.2 Samples, node states, site results, VPN 
 
 ### Community 126 - "net.TCPConn"
 Cohesion: 0.09
-Nodes (13): fillUntilBlocked(), tcp(), panicAfterTheDial(), panicInTheDial(), TestRejectResetsCountsAndLogs(), streamCopy(), legUserTimeout(), setTCPOption() (+5 more)
+Nodes (13): allowRig(), TestAllowListAdmitsListedPeers(), TestAllowListResetsADeniedSourceBeforeEverythingElse(), fillUntilBlocked(), tcp(), panicAfterTheDial(), panicInTheDial(), streamCopy() (+5 more)
 
 ### Community 127 - "Recorder"
 Cohesion: 0.22
 Nodes (5): pick(), ours(), TestBadCallsAreDroppedNotPanics(), unknownID(), series
 
 ### Community 128 - "How to add a metric id"
-Cohesion: 0.17
-Nodes (16): labelsFor(), AllProbeKinds(), labelValues(), CounterDefs(), GaugeDefs(), HistogramDefs(), allDefs(), TestMetricTablesMatchDesign() (+8 more)
+Cohesion: 0.16
+Nodes (19): How to add a metric id, New(), AllProbeKinds(), labelValues(), CounterDefs(), GaugeDefs(), HistogramDefs(), allDefs() (+11 more)
 
 ### Community 129 - "startHarness"
-Cohesion: 0.15
-Nodes (25): ftReloadStatus, TestIntegrationCaps(), TestIntegrationShutdownSpreadsTheCloses(), ftExpectRefusedDial(), ftLine(), ftOpen(), ftReload(), TestIntegrationReloadThatLowersTheIntervalLosesNoRound() (+17 more)
+Cohesion: 0.16
+Nodes (24): ftReloadStatus, TestIntegrationCaps(), TestIntegrationShutdownSpreadsTheCloses(), ftExpectRefusedDial(), ftLine(), ftOpen(), ftReload(), TestIntegrationReloadThatLowersTheIntervalLosesNoRound() (+16 more)
 
 ### Community 131 - "BindAddr"
-Cohesion: 0.08
-Nodes (34): config, controlRequest, controlVPN, nodeSpec, vpnSpec, AllActivities(), AllLocalStatuses(), TestActivityKnown() (+26 more)
+Cohesion: 0.19
+Nodes (14): backendSpec, config, nodeSpec, vpnSpec, BindAddr(), TestBindAddr(), Bool(), Enum() (+6 more)
 
-### Community 132 - "checkRoundInvariants"
-Cohesion: 0.12
-Nodes (10): Checks, logs and metrics, Driving the store, How to change a rule, Reload, The state machine (`internal/state`), AllSlots(), TestSlot(), checkRoundInvariants() (+2 more)
+### Community 132 - "Deployment"
+Cohesion: 0.11
+Nodes (18): A read-only SEMP account, Certificates of the brokers, Deployment, Deployment shapes, Docker Compose, Host limits, Kubernetes, Network reach (+10 more)
 
 ### Community 133 - "github.com/hafio/solace-proxy/internal/model.Clock"
-Cohesion: 0.09
-Nodes (8): clockHandler, LogSpec, newHandler(), logLevel(), logConfig(), TestLogLevelMapping(), NewRegistry(), RegistryOptions
+Cohesion: 0.11
+Nodes (13): clockHandler, Deps, 11. Module boundaries and style, newHandler(), NewRegistry(), HeartbeatSource, ReadinessSource, StatusSource (+5 more)
 
 ### Community 134 - "health_test.go"
 Cohesion: 0.29
 Nodes (11): Health, healthRig, Healthcheck(), osGet(), readyURL(), newHealthRig(), TestHealthcheckAsksReadyzOnTheAdminAddress(), TestHealthcheckFailures() (+3 more)
 
 ### Community 135 - "How to add a metric id"
-Cohesion: 0.35
-Nodes (12): How to add a metric id, TestOperationsDocNamesEveryMetricAndReason(), recordAll(), TestEveryDefinitionIsRegistered(), TestLabelValueListsGolden(), CounterIDs(), GaugeIDs(), HistogramIDs() (+4 more)
+Cohesion: 0.36
+Nodes (10): TestOperationsDocNamesEveryMetricAndReason(), labelsFor(), readGolden(), recordAll(), TestEveryDefinitionIsRegistered(), TestLabelValueListsGolden(), TestMetricNamesGolden(), CounterIDs() (+2 more)
 
-### Community 136 - "github.com/hafio/solace-proxy/internal/model.RoundResult"
-Cohesion: 0.21
-Nodes (3): newSinkBuf(), sinkBuf, snapSource
+### Community 136 - "log/slog.Level"
+Cohesion: 0.14
+Nodes (8): LogSpec, checkConnections(), TestEachLogConnectionsModeIsAccepted(), logLevel(), TestLogLevelMapping(), AllLogConnections(), rejectLevel(), TestRejectLevel()
 
 ### Community 137 - "solace-proxy"
 Cohesion: 0.13
 Nodes (15): source, target, solace-proxy, cap_drop, depends_on, mem_limit, networks, ports (+7 more)
 
-### Community 138 - "VPNResult"
-Cohesion: 0.12
-Nodes (34): One round, What the store keeps, ApplyStarting(), causeRank(), dial(), Earliest(), holdDeadline(), NodeOutcome() (+26 more)
+### Community 138 - "TestR30ConflictHold"
+Cohesion: 0.19
+Nodes (20): What the store keeps, causeRank(), episodeConflict(), episodeQuiet(), ShortenDeadline(), TestR30ConflictHold(), heldPicture(), NextSettledVPN() (+12 more)
 
-### Community 139 - "Config"
-Cohesion: 0.11
-Nodes (13): AdminSpec, Config, Figures, gates, ReloadSpec, ShutdownSpec, probeSettings(), stateSettings() (+5 more)
+### Community 139 - "LimitsSpec"
+Cohesion: 0.20
+Nodes (6): reachable(), TestReachableConnections(), AllFdChecks(), FdCheck, LimitsSpec, Settings
 
 ### Community 140 - "newForwarder"
 Cohesion: 0.32
@@ -753,23 +777,23 @@ Nodes (11): newForwarder(), tcpAddr(), TestForwardDialFailureShowsErrno(), TestF
 
 ### Community 141 - "counting"
 Cohesion: 0.27
-Nodes (3): counting, statusSource, panicRecorder
+Nodes (4): counting, statusSource, TestCountingTalliesOnlyRouteTargetChanges(), newCounting()
 
 ### Community 142 - ".runChecks"
 Cohesion: 0.33
 Nodes (3): lineLogger, queue, fdNeed()
 
 ### Community 143 - "Server"
-Cohesion: 0.22
-Nodes (9): Deps, 11. Module boundaries and style, New(), pprofHandler(), TestNewRejectsMissingDependencies(), writeJSON(), HeartbeatSource, ReadinessSource (+1 more)
+Cohesion: 0.29
+Nodes (5): New(), pprofHandler(), TestNewRejectsMissingDependencies(), writeJSON(), abort()
 
 ### Community 145 - ".fail"
-Cohesion: 0.13
-Nodes (13): client, ftSNILog, siteStatus, status, vpnStatus, ftExpectOtherSourceAdmitted(), ftDialRaw(), ftExpectOneReject() (+5 more)
+Cohesion: 0.20
+Nodes (9): client, ftSNILog, ftExpectOtherSourceAdmitted(), ftDialRaw(), ftExpectOneReject(), ftExpectTLSNode(), ftTLS(), TestIntegrationSNIRoutingPassesTLSThrough() (+1 more)
 
-### Community 152 - "waitFor"
-Cohesion: 0.47
-Nodes (9): waitFor(), hello(), startSNI(), TestSNIListenDump(), TestSNIListenDumpNeverOverwrites(), TestSNIListenDumpWriteFailure(), TestSNIListenNotTLSAndNoHello(), TestSNIListenPrintsNameAndALPN() (+1 more)
+### Community 152 - "net.Addr"
+Cohesion: 0.15
+Nodes (4): listenerThatFails, addrConn, failingListener, addrConn
 
 ### Community 153 - "services"
 Cohesion: 0.18
@@ -780,12 +804,16 @@ Cohesion: 0.18
 Nodes (11): cap_drop, command, mem_limit, networks, privileged, read_only, restart, security_opt (+3 more)
 
 ### Community 155 - "fileOps"
-Cohesion: 0.20
+Cohesion: 0.18
 Nodes (8): fakeFile, fileOps, osFileOps(), readBounded(), ReadFile(), opsFor(), TestReadBoundedRefusals(), TestReadFileOnTheRealFileSystem()
 
 ### Community 157 - "numbers.go"
-Cohesion: 0.19
-Nodes (12): Bool(), Duration(), fmtDuration(), Int(), intValue(), portValue(), TestDuration(), TestFmtDuration() (+4 more)
+Cohesion: 0.16
+Nodes (15): Duration(), fmtDuration(), Int(), intValue(), Port(), portValue(), TestDuration(), TestFmtDuration() (+7 more)
+
+### Community 159 - "networkpolicy.yaml"
+Cohesion: 0.12
+Nodes (16): apiVersion, namespaceSelector, from, ports, kind, app.kubernetes.io/name, metadata, name (+8 more)
 
 ### Community 160 - "fake-a2"
 Cohesion: 0.18
@@ -808,12 +836,12 @@ Cohesion: 0.39
 Nodes (8): context, target, build, build, build, build, build, build
 
 ### Community 165 - "Phase F -- Integration"
-Cohesion: 0.40
-Nodes (5): Phase F -- Integration, WO-12 Metrics, admin endpoint, logging, WO-13a App wiring, startup, self-checks, WO-13b Shutdown and drain, WO-15 Integration suite
+Cohesion: 0.33
+Nodes (6): Phase F -- Integration, WO-12 Metrics, admin endpoint, logging, WO-13a App wiring, startup, self-checks, WO-13b Shutdown and drain, WO-14 Hot reload, WO-15 Integration suite
 
 ### Community 166 - "t0"
-Cohesion: 0.13
-Nodes (15): TestHeartbeat(), TestHeartbeatKeepsTheMonotonicReading(), NewLogLimiter(), TestLogLimiter(), TestLogLimiterConcurrentUse(), TestLogLimiterPrunesExpiredKeys(), t0(), TestRouteOutcomeAt() (+7 more)
+Cohesion: 0.16
+Nodes (12): TestHeartbeat(), TestHeartbeatConcurrentUse(), TestHeartbeatKeepsTheMonotonicReading(), TestLogLimiter(), TestLogLimiterConcurrentUse(), TestLogLimiterPrunesExpiredKeys(), t0(), TestRouteOutcomeAt() (+4 more)
 
 ### Community 167 - "GOMEMLIMIT"
 Cohesion: 0.43
@@ -828,16 +856,24 @@ Cohesion: 0.29
 Nodes (7): ulimits, ulimits, ulimits, ulimits, ulimits, core, ulimits
 
 ### Community 171 - "controller"
-Cohesion: 0.50
-Nodes (3): controller, newController(), reply()
+Cohesion: 0.28
+Nodes (6): controller, controlRequest, controlVPN, roles(), newController(), reply()
 
-### Community 172 - "rig"
-Cohesion: 0.22
-Nodes (3): rig, syncBuf, deadWriter
+### Community 172 - "newRig"
+Cohesion: 0.12
+Nodes (16): startServing(), TestHeadAnswersLikeGetWithoutBody(), TestHeadOverTheWireHasNoBody(), TestHealthzDoesNotDependOnBrokers(), TestMetricsIsMounted(), TestOptionsStarIsRefused(), TestPprofOnlyWhenEnabled(), TestServeAnswersAndStopsWhenTheContextEnds() (+8 more)
+
+### Community 174 - "sniRoute"
+Cohesion: 0.24
+Nodes (13): ordersRef(), routePlainListener(), routeTableFor(), sniRoute(), sniRouteListener(), TestRouteTablePolicies(), TestRouteTablesBuildErrors(), TestRouteTablesFollowRouteIDs() (+5 more)
 
 ### Community 175 - "healthcheck"
 Cohesion: 0.33
 Nodes (6): interval, retries, start_period, test, timeout, healthcheck
+
+### Community 176 - "Boundaries"
+Cohesion: 0.15
+Nodes (15): gates, Boundaries, HealthcheckOS(), OSProcess(), RunOS(), TestHealthcheckOSAsksARunningEndpoint(), TestOSListenBindsAndReportsAFailureAsAnError(), TestOSProcessHasEverySeam() (+7 more)
 
 ### Community 177 - "Compose example"
 Cohesion: 0.40
@@ -847,25 +883,129 @@ Nodes (4): Before the first start, Compose example, Network reach, Operating
 Cohesion: 0.70
 Nodes (4): repeatStep, driveRepeat(), TestRepeatEndsWhenASlowRunPassesTheEnd(), TestRepeatNumbersARunByItsTickAndDropsTheTicksOfASlowRun()
 
+### Community 179 - "ports"
+Cohesion: 0.12
+Nodes (15): apiVersion, kind, app.kubernetes.io/name, metadata, labels, name, name, port (+7 more)
+
+### Community 180 - "spec"
+Cohesion: 0.15
+Nodes (13): apiVersion, kind, app.kubernetes.io/name, app.kubernetes.io/name, metadata, labels, name, matchLabels (+5 more)
+
+### Community 184 - "model.ListenerSpec"
+Cohesion: 0.20
+Nodes (9): RouteSpecs(), TestListenerSpecPortFor(), TestRouteIDs(), TestReloadAppliesANewAllowListToNewConnectionsOnly(), listenerSettings(), newRouteTable(), NewRouteTables(), sniLower() (+1 more)
+
+### Community 185 - ".report"
+Cohesion: 0.22
+Nodes (6): recConn, sniServer, abort(), firstRecord(), TestFirstRecord(), TestRecConnKeepsAtMostMaxHello()
+
+### Community 186 - "pdb.yaml"
+Cohesion: 0.20
+Nodes (9): apiVersion, kind, app.kubernetes.io/name, metadata, name, matchLabels, spec, maxUnavailable (+1 more)
+
+### Community 187 - ".ServeHTTP"
+Cohesion: 0.36
+Nodes (5): credentialOK(), newRequest(), respond(), TestCredentialAlwaysComparesBoth(), executeResult()
+
+### Community 188 - "orderClock"
+Cohesion: 0.29
+Nodes (4): lastBefore(), TestTickerOriginIsTakenFirst(), orderClock, orderTicker
+
+### Community 189 - "containers"
+Cohesion: 0.22
+Nodes (9): env, image, name, ports, resources, volumeMounts, limits, requests (+1 more)
+
+### Community 190 - "kustomization.yaml"
+Cohesion: 0.22
+Nodes (8): apiVersion, configMapGenerator, files, name, generatorOptions, disableNameSuffixHash, kind, resources
+
+### Community 191 - ".Status"
+Cohesion: 0.28
+Nodes (4): siteStatus, status, vpnStatus, scTargetChanges()
+
+### Community 192 - "TestSettingsEnumTexts"
+Cohesion: 0.22
+Nodes (6): checkEnum(), AllProtocols(), AllSNIActions(), TestSettingsEnumTexts(), Protocol, SNIAction
+
+### Community 193 - "spec"
+Cohesion: 0.25
+Nodes (8): podAntiAffinity, requiredDuringSchedulingIgnoredDuringExecution, affinity, automountServiceAccountToken, enableServiceLinks, hostNetwork, terminationGracePeriodSeconds, spec
+
+### Community 194 - "fakebroker.Script"
+Cohesion: 0.29
+Nodes (4): CookieShape, Paging, CookieShapes(), TestR4CookieShapes()
+
+### Community 195 - "volumes"
+Cohesion: 0.29
+Nodes (7): name, defaultMode, secretName, volumes, configMap, name, secret
+
+### Community 196 - "securityContext"
+Cohesion: 0.29
+Nodes (7): type, fsGroup, runAsGroup, runAsNonRoot, runAsUser, seccompProfile, securityContext
+
+### Community 198 - "TestPeekStandardLibraryParsing"
+Cohesion: 0.60
+Nodes (6): peekHandHello(), peekHelloExt(), peekSNIEntry(), peekSNIExt(), TestPeekLargestHello(), TestPeekStandardLibraryParsing()
+
+### Community 199 - ".Serve"
+Cohesion: 0.40
+Nodes (4): Phase D -- Data plane, WO-07 Relay, registry, limits, WO-08a SNI peek and route tables, WO-08b Listeners, accept path, dial
+
+### Community 200 - "livenessProbe"
+Cohesion: 0.40
+Nodes (5): livenessProbe, failureThreshold, httpGet, periodSeconds, timeoutSeconds
+
+### Community 201 - "readinessProbe"
+Cohesion: 0.40
+Nodes (5): readinessProbe, failureThreshold, httpGet, periodSeconds, timeoutSeconds
+
+### Community 202 - "securityContext"
+Cohesion: 0.40
+Nodes (5): securityContext, allowPrivilegeEscalation, capabilities, privileged, readOnlyRootFilesystem
+
+### Community 203 - "startupProbe"
+Cohesion: 0.40
+Nodes (5): startupProbe, failureThreshold, httpGet, periodSeconds, timeoutSeconds
+
+### Community 204 - "strategy"
+Cohesion: 0.40
+Nodes (5): maxSurge, maxUnavailable, strategy, rollingUpdate, type
+
+### Community 205 - "Kubernetes example"
+Cohesion: 0.40
+Nodes (4): Apply, Before the first apply, Kubernetes example, Operating
+
+### Community 206 - "Podman quadlet example"
+Cohesion: 0.40
+Nodes (4): Operating, Podman quadlet example, Rootful, Rootless
+
+### Community 208 - "RoleFromText"
+Cohesion: 0.40
+Nodes (4): AllNodeRoles(), RoleFromText(), TestRoleFromText(), NodeRole
+
+### Community 211 - "SetUserTimeout"
+Cohesion: 0.50
+Nodes (4): legUserTimeout(), setTCPOption(), SetUserTimeout(), TestSetUserTimeoutReportsASocketItCannotReach()
+
 ## Knowledge Gaps
 - **2 isolated node(s):** `github.com/hafio/solace-proxy`, `NO_COLOR`
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 847 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **26 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 981 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **31 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `instance` connect `instance` to `testing.T`, `github.com/hafio/solace-proxy/internal/model.Clock`, `4. Control plane`, `counting`, `.runChecks`, `Server`, `control.go`, `StatusHeader`, `Handler`, `Phase F -- Integration`, `context.Context`, `probe.Prober`, `Store`, `Stopper`, `sync.Mutex`, `model.ListenerSpec`, `WO-03 Shared model, validation gate, secret type`, `eventually`, `newPathRig`, `app.Process`, `net.Conn`, `startReload`, `newRecorder`, `Deps`, `Socket`, `NewHeartbeat`, `github.com/hafio/solace-proxy/internal/model.DialSpec`, `await`, `Operations`?**
-  _High betweenness centrality (0.025) - this node is a cross-community bridge._
+- **Why does `instance` connect `instance` to `github.com/hafio/solace-proxy/internal/model.Clock`, `log/slog.Level`, `4. Control plane`, `Facts the design rests on`, `counting`, `.runChecks`, `Server`, `defaultEnv`, `control.go`, `StatusHeader`, `Handler`, `Phase F -- Integration`, `newRig`, `probe.Prober`, `Store`, `WO-03 Shared model, validation gate, secret type`, `TestEnumTexts`, `Design`, `proxy.Listener`, `reloader`, `net.Conn`, `newRig`, `newRecorder`, `Deps`, `Listen`, `NewHeartbeat`, `.commitReload`?**
+  _High betweenness centrality (0.033) - this node is a cross-community bridge._
 - **What connects `github.com/hafio/solace-proxy`, `NO_COLOR` to the rest of the system?**
   _2 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `Work orders` be split into smaller, more focused modules?**
-  _Cohesion score 0.08 - nodes in this community are weakly interconnected._
-- **Why does `harness` connect `harness` to `posture_test.go`, `startHarness`, `probe.Prober`, `time.Time`, `Addr`, `.fail`, `testing.T`, `time.Duration`, `await`, `control.go`, `runner`, `config_test.go`, `sync.Mutex`?**
-  _High betweenness centrality (0.016) - this node is a cross-community bridge._
+  _Cohesion score 0.08333333333333333 - nodes in this community are weakly interconnected._
+- **Why does `harness` connect `harness` to `startHarness`, `testing.T`, `newRig`, `Listen`, `.fail`, `time.Time`, `time.Duration`, `defaultEnv`, `control.go`, `.commitReload`, `config_test.go`, `instance`, `.Status`?**
+  _High betweenness centrality (0.021) - this node is a cross-community bridge._
 - **Should `testing.T` be split into smaller, more focused modules?**
-  _Cohesion score 0.0363539160652232 - nodes in this community are weakly interconnected._
-- **Why does `env` connect `env` to `testing.T`, `proxy/registry_test.go`, `github.com/hafio/solace-proxy/internal/model.RoundResult`, `sync.Mutex`, `testing.T`, `time.Duration`, `control.go`, `runner`, `sync.Mutex`?**
-  _High betweenness centrality (0.014) - this node is a cross-community bridge._
+  _Cohesion score 0.025236844200302522 - nodes in this community are weakly interconnected._
+- **Why does `Design` connect `Design` to `WO-03 Shared model, validation gate, secret type`, `4. Control plane`, `Store`, `github.com/hafio/solace-proxy/internal/model.Clock`?**
+  _High betweenness centrality (0.011) - this node is a cross-community bridge._
 - **Should `3. The rules` be split into smaller, more focused modules?**
   _Cohesion score 0.05405405405405406 - nodes in this community are weakly interconnected._
