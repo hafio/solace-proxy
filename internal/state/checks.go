@@ -126,7 +126,8 @@ func JudgeSiteTwoNodesUp(nodes []CheckNode, vpn model.VPNName) Judgement {
 // such site (both sites, or the pinned site of a pinned VPN), the site's
 // resolved node, nil when it has none. The condition is judged only in a
 // round in which every one of them gave a complete VPN list; a malformed
-// entry is not an absence.
+// entry is not an absence, and neither is a VPN that a list was not asked
+// about (R27).
 func JudgeAbsent(resolved []*CheckNode, vpn model.VPNName) Judgement {
 	if len(resolved) == 0 {
 		return NotJudged

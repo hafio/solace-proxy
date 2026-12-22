@@ -243,7 +243,7 @@ A refused connection is accepted and reset at once (H23). The reason is counted 
 
 | Reason | When it occurs |
 | --- | --- |
-| `starting` | warm-up: no result yet, or a VPN added by a reload and no round published since (R26, R27) |
+| `starting` | warm-up: no result yet, or a VPN added by a reload and no round published since (R26, R27); or, once, a connection caught in the middle of a reload commit (E52) |
 | `signal-lost` | the target cannot be read and its hold is over or there was nothing to hold; also when no node is confirmed and some node is unread; in `dr` mode also when a site's resolved node has no VPN reading or its kept reading has ended; also when the published state is older than 12 s (R13 rule 5, R14, R21 rule 3, R28, R29) |
 | `none-active` | the answers say no node of the site is active (every node answers "not active" or is excluded), or no site is active for the VPN (both sites `Standby`) (R13 rule 5, R21 rule 4) |
 | `ha-conflict` | two nodes of one site claim activity and the conflict hold is over, or there was nothing to hold (R13 rule 1, R30) |

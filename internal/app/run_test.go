@@ -288,7 +288,7 @@ func TestHeartbeatsCoverTheRoundsTheWatchdogAndEveryAcceptLoop(t *testing.T) {
 	for _, h := range a.beats.Heartbeats() {
 		names = append(names, h.Name())
 	}
-	want := []string{"rounds", "watchdog", "accept-smf", "accept-smf2"}
+	want := []string{"rounds", "watchdog", "accept-127.0.0.1:55555", "accept-127.0.0.1:55556"}
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Fatalf("heartbeats = %v, want %v", names, want)
 	}
@@ -318,7 +318,7 @@ func TestEachAcceptLoopBeatsOnItsOwnAccept(t *testing.T) {
 	}
 	start := r.clock.Now()
 	for i, bind := range []string{"127.0.0.1:55555", "127.0.0.1:55556"} {
-		self, other := "accept-smf", "accept-smf2"
+		self, other := "accept-127.0.0.1:55555", "accept-127.0.0.1:55556"
 		if i == 1 {
 			self, other = other, self
 		}
@@ -331,7 +331,7 @@ func TestEachAcceptLoopBeatsOnItsOwnAccept(t *testing.T) {
 			t.Errorf("%s moved to %v when only %s was connected to (it was %v)", other, got, self, otherBefore)
 		}
 	}
-	if !last("accept-smf").After(start) || !last("accept-smf2").After(start) {
+	if !last("accept-127.0.0.1:55555").After(start) || !last("accept-127.0.0.1:55556").After(start) {
 		t.Errorf("a loop never beat after the start")
 	}
 }

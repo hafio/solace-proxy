@@ -187,11 +187,21 @@ func (a *instance) waitLoops(context.Context) error {
 	return nil
 }
 
-// bounded runs fn and waits for it for at most stopBound on the process
-// clock. A wait that runs out cancels the context fn was given, so a fn that
-// honours it ends; one that does not is left behind and the error says what
-// was still running.
+// bounded runs fn within stopBound; a wait that runs out is an error that says
+// what was still running.
 func (a *instance) bounded(what string, fn func(context.Context) error) error {
+	ended, err := a.within(fn)
+	if !ended {
+		return fmt.Errorf("app: %s did not end within %s; the process stops anyway, so a connection or a loop may have been cut", what, stopBound)
+	}
+	return err
+}
+
+// within runs fn and waits for it for at most stopBound on the process clock.
+// A wait that runs out cancels the context fn was given, so a fn that honours
+// it ends; one that does not is left behind, and ended is false. err is what
+// fn returned.
+func (a *instance) within(fn func(context.Context) error) (ended bool, err error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	timer := a.p.Clock.NewTimer(stopBound)
@@ -200,8 +210,8 @@ func (a *instance) bounded(what string, fn func(context.Context) error) error {
 	go func() { done <- fn(ctx) }()
 	select {
 	case err := <-done:
-		return err
+		return true, err
 	case <-timer.C():
-		return fmt.Errorf("app: %s did not end within %s; the process stops anyway, so a connection or a loop may have been cut", what, stopBound)
+		return false, nil
 	}
 }

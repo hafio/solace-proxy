@@ -54,19 +54,25 @@ func (a *instance) announce() error {
 	a.queued.replay(a.logging.Logger("selfcheck"))
 
 	a.rec.Set(model.GaugeBuildInfo, 1, a.p.Build.Version, a.p.Build.Commit)
+	a.loadGauges(a.conf())
 	a.loadWarnings(a.conf())
 	return nil
 }
 
-// loadWarnings is what every load of a config reports: the time of the load,
-// the opt-in gauges and one WARN for each opt-in and each config warning
-// (design 9). The start calls it for the config it loaded and an accepted
-// reload for the one it commits.
-func (a *instance) loadWarnings(cfg *config.Config) {
-	log := a.logging.Logger("startup")
+// loadGauges sets what every load of a config shows in the metrics: the time
+// of the load and the opt-in gauges (design 9). The start calls it for the
+// config it loaded, and an accepted reload for the one it committed, once the
+// whole commit is over.
+func (a *instance) loadGauges(cfg *config.Config) {
 	a.rec.Set(model.GaugeConfigLastReloadSuccess, float64(a.p.Clock.Now().Unix()))
 	a.rec.Set(model.GaugeTLSVerifyDisabled, boolGauge(cfg.Probes.Semp.TLS.InsecureSkipVerify))
 	a.rec.Set(model.GaugeSempPlaintext, boolGauge(cfg.Probes.Semp.AllowPlaintext))
+}
+
+// loadWarnings writes one WARN for each opt-in and each config warning of a
+// loaded config (design 9), at the start and at every accepted reload.
+func (a *instance) loadWarnings(cfg *config.Config) {
+	log := a.logging.Logger("startup")
 	for _, name := range cfg.OptIns {
 		log.Warn("named opt-in in use: the SEMP probe path can be spoofed, which can send clients to the wrong node (design 10); turn it off outside a lab", "opt_in", name)
 	}

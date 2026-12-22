@@ -29,29 +29,29 @@ func ReadingValue(e model.VPNEntry) model.VPNValue {
 }
 
 // CurrentReadings builds a node's readings from a P2a answer of the round
-// (R4, R20, R29): one per configured VPN, current, with the end they keep
-// when the list stops answering, tick + keep (fall * interval + hold with
-// the values in force at this tick). A configured VPN without an entry in
-// the complete reply reads as absent; an empty list is a complete reply in
-// which every configured VPN is absent (E34). Names not configured are
-// ignored (R4); the first entry of a name wins (E27).
+// (R4, R20, R29): one per configured VPN that the request asked about,
+// current, with the end they keep when the list stops answering, tick + keep
+// (fall * interval + hold with the values in force at this tick). A VPN that
+// the complete reply does not list, or every VPN when the list is empty, has
+// an entry that says so and reads as absent (E34). A configured VPN without
+// an entry was not asked about, since a reload added it after the request was
+// started: it gets no reading (R27). Names not configured are ignored (R4);
+// the first entry of a name wins (E27).
 func CurrentReadings(vpns []model.VPNSpec, p2a model.P2aOutcome, tick time.Time, keep time.Duration) []model.Reading {
 	out := make([]model.Reading, 0, len(vpns))
 	for _, v := range vpns {
-		entry := model.VPNEntry{VPN: v.Name, Kind: model.ReadingAbsent}
 		for _, e := range p2a.Entries {
 			if e.VPN == v.Name {
-				entry = e
+				out = append(out, model.Reading{
+					VPNEntry:    e,
+					Value:       ReadingValue(e),
+					Current:     true,
+					LastCurrent: tick,
+					KeptUntil:   tick.Add(keep),
+				})
 				break
 			}
 		}
-		out = append(out, model.Reading{
-			VPNEntry:    entry,
-			Value:       ReadingValue(entry),
-			Current:     true,
-			LastCurrent: tick,
-			KeptUntil:   tick.Add(keep),
-		})
 	}
 	return out
 }
@@ -85,7 +85,7 @@ func EndKept(prev []model.Reading, tick time.Time) []model.Reading {
 }
 
 // FindReading returns a node's reading of one VPN; ok is false when the node
-// never answered P2a for it.
+// never answered P2a for it, or was not asked about it yet (R27).
 func FindReading(rs []model.Reading, vpn model.VPNName) (model.Reading, bool) {
 	for _, r := range rs {
 		if r.VPN == vpn {
@@ -111,8 +111,8 @@ func ReadsUp(rs []model.Reading, vpn model.VPNName, tick time.Time) bool {
 
 // SiteValue is the value of a VPN at a site (R19, R20, R29): the reading of
 // the site's resolved node in its own reply, current or kept. It is none
-// when the site has no resolved node, when that node never answered P2a, or
-// when its kept reading has ended.
+// when the site has no resolved node, when that node never answered P2a for
+// the VPN, or when its kept reading has ended.
 func SiteValue(site model.SiteName, result model.SiteResult, readings []model.Reading, vpn model.VPNName, tick time.Time) model.VPNSiteValue {
 	none := model.VPNSiteValue{Site: site, Value: model.ValueNone}
 	node, ok := result.ResolvedNode()

@@ -3,6 +3,7 @@ package probe
 import (
 	"context"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1049,6 +1050,54 @@ func TestR27Reload(t *testing.T) {
 	}
 }
 
+// TestR27VPNAddedDuringARound: a reload adds a VPN while a round is open. The
+// requests of that round were started before it and asked about the old list,
+// also the one that is answered after the reload: their results have no entry
+// for the added VPN, which is not the same as an absent one. The next round
+// asks about it.
+func TestR27VPNAddedDuringARound(t *testing.T) {
+	e := newEnv(t)
+	n1, s1 := e.startNode("a", "a1")
+	n2, s2 := e.startNode("b", "b1")
+	for _, n := range []*fakebroker.Node{n1, n2} {
+		n.Update(func(s *fakebroker.Script) {
+			s.VPNs = []fakebroker.VPN{fakebroker.NewVPN("v", model.LocalStatusUp), fakebroker.NewVPN("w", model.LocalStatusUp)}
+		})
+	}
+	n2.Update(func(s *fakebroker.Script) { s.Failure.Delay = time.Second })
+	e.start(model.ModeDR, []string{"v"}, s1, s2)
+	until(t, "the answers of a1", func() bool {
+		return len(e.durations("a1", model.ProbeRedundancy)) == 1 && len(e.durations("a1", model.ProbeMessageVPN)) == 1
+	})
+	// ticker, DNS timer, watchdog, two request timers and two answer delays of b1, round close
+	e.settle(8)
+	vpns := []model.VPNSpec{{Name: "v"}, {Name: "w"}}
+	if err := e.p.Reload(Settings{Mode: model.ModeDR, Nodes: []model.NodeSpec{s1, s2}, VPNs: vpns, Probes: e.probes()}); err != nil {
+		t.Fatal(err)
+	}
+	n2.Update(func(s *fakebroker.Script) { s.Failure.Delay = 0 })
+	e.clock.Advance(time.Second) // b1 answers
+	check := func(r model.RoundResult, number uint64, want ...model.VPNName) {
+		t.Helper()
+		if r.Number != number || len(r.Nodes) != 2 {
+			t.Fatalf("round %d with %d nodes, want round %d with 2", r.Number, len(r.Nodes), number)
+		}
+		for _, nr := range r.Nodes {
+			var got []model.VPNName
+			for _, entry := range nr.P2a.Entries {
+				got = append(got, entry.VPN)
+			}
+			if nr.P2a.Result != model.ResultOK || !slices.Equal(got, want) {
+				t.Errorf("round %d, node %s: %s with entries for %v, want ok for %v", number, nr.Node, nr.P2a.Result, got, want)
+			}
+		}
+	}
+	check(e.sink.next(t), 1, "v")
+	e.settle(3)
+	check(e.tickRound(2*time.Second), 2, "v", "w")
+	e.noViolations()
+}
+
 // TestR27IdentityChangeCancelsAndDrops: a request in flight for a node whose
 // identity changed is cancelled and its result dropped; an unchanged node's
 // request runs on and counts.
@@ -1086,6 +1135,13 @@ func TestR27IdentityChangeCancelsAndDrops(t *testing.T) {
 	}
 	if len(r2.Nodes) != 2 || got["a2"] != model.ResultOK || got["a1"] != model.ResultPending {
 		t.Errorf("round 2: %v", got)
+	}
+	// Each result says which identity was asked, so that the store can tell.
+	if a1, _ := r2.Node(s1.ID()); a1.Spec != s1 {
+		t.Errorf("a1 was asked as %+v, want the changed identity %+v", a1.Spec, s1)
+	}
+	if a2, _ := r1.Node(s2.ID()); a2.Spec != s2 {
+		t.Errorf("a2 was asked as %+v, want %+v", a2.Spec, s2)
 	}
 	if n := e.probeCount("a1", "redundancy", "ok"); n != 0 {
 		t.Errorf("the dropped request of a1 was counted: %v", n)

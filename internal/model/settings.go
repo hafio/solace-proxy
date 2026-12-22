@@ -133,6 +133,26 @@ type RouteSpec struct {
 	Target Target
 }
 
+// RouteSelection is what a route selects: its VPN and its target. Build it
+// with RouteSpec.Selection, which writes the zero target as the default one,
+// so that two selections are equal exactly when the routes select the same.
+// The route tables and the snapshot both carry it (E52): a route id alone
+// does not say what the route means, since SNI routes are named by position.
+type RouteSelection struct {
+	VPN    VPNName
+	Target Target
+}
+
+// Selection returns what the route selects; the zero target is the default,
+// {active, active} (design 5).
+func (r RouteSpec) Selection() RouteSelection {
+	t := r.Target
+	if t == (Target{}) {
+		t = DefaultTarget()
+	}
+	return RouteSelection{VPN: r.VPN, Target: t}
+}
+
 // SNIPolicy is a listener's `sni` block.
 type SNIPolicy struct {
 	PeekTimeout time.Duration
@@ -248,6 +268,19 @@ func RouteIDs(listeners []ListenerSpec) []RouteID {
 		}
 		if l.SNI != nil && l.SNI.Default != nil {
 			out = append(out, RouteID{Listener: l.Name, Route: l.SNI.Default.Name})
+		}
+	}
+	return out
+}
+
+// RouteSpecs lists the routes of the listeners in route-table order: entry i
+// is the route that RouteIDs names at i.
+func RouteSpecs(listeners []ListenerSpec) []RouteSpec {
+	var out []RouteSpec
+	for _, l := range listeners {
+		out = append(out, l.Routes...)
+		if l.SNI != nil && l.SNI.Default != nil {
+			out = append(out, *l.SNI.Default)
 		}
 	}
 	return out

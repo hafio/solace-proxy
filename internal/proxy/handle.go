@@ -348,9 +348,12 @@ func (h *Handler) Handle(client *net.TCPConn, bind string) {
 	// Decision time: after the peek and just before the dial (4.9, E39). The
 	// snapshot is loaded once, here; Decide compares valid_until and the
 	// outcome's deadline with the clock (4.7; R24, R28), and finds the route
-	// by index and id (E52). Before the first publish the snapshot is the
-	// initial one: every route is Refuse(starting) and valid_until is not
-	// set, so it is not applied.
+	// by index and id, for the VPN and target that the table selects (E52): a
+	// reload during the peek can have published a snapshot in which the id is
+	// another route. A Dial of a node that the snapshot describes otherwise
+	// than the tables is refused the same way. Before the first publish the
+	// snapshot is the initial one: every route is Refuse(starting) and
+	// valid_until is not set, so it is not applied.
 	now := h.clock.Now()
 	if !now.Before(deadline) {
 		// The handshake deadline has passed before the dial: nothing is
@@ -359,11 +362,7 @@ func (h *Handler) Handle(client *net.TCPConn, bind string) {
 		h.rejects.reject(client, x)
 		return
 	}
-	snap := h.snapshots.Snapshot()
-	out := model.RefuseOutcome(model.ReasonStarting)
-	if snap != nil {
-		out = snap.Decide(d.Route.Index, d.Route.ID, h.decisions.Now())
-	}
+	out, addrs := tables.decide(h.snapshots.Snapshot(), d.Route, h.decisions.Now())
 	counts := h.routeCount(d.Route.ID)
 	if !out.IsDial() {
 		reason := out.Reason
@@ -381,7 +380,6 @@ func (h *Handler) Handle(client *net.TCPConn, bind string) {
 	// The dial: a slot of the node, the addresses of the snapshot, the port
 	// of the listener or the node's override (6.4). up is the variable of the
 	// deferred close above.
-	addrs, _ := snap.NodeAddresses(out.Node)
 	var slot bool
 	var err error
 	up, slot, err = h.dialWithSlot(set.Limits.MaxDialsPerNode, dialRequest{

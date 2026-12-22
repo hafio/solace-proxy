@@ -6,7 +6,12 @@ import "time"
 // outcome and, in dr mode, the P2a outcome, with the node's cached addresses
 // and auth backoff deadline, which the prober owns.
 type NodeResult struct {
-	Node      NodeID
+	Node NodeID
+	// Spec is the node as it was asked. The state store ignores a result
+	// whose Spec is not the node's present one: a round that closes between
+	// the store's and the prober's part of a reload commit carries what the
+	// old address answered (R27, design 7).
+	Spec      NodeSpec
 	Addresses Addresses
 	P1        P1Outcome
 	HasP2a    bool // true in dr mode

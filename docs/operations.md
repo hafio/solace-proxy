@@ -28,7 +28,7 @@ wildcard `admin.bind` is refused by the config check while a listener has
 
 | Path | Answer |
 | --- | --- |
-| `/healthz` | Liveness. 200 `{"status":"ok"}`, or 503 `{"status":"stale","stale":["rounds"]}` naming each heartbeat older than 10 probe intervals (the round runner, the watchdog, each accept loop). It never depends on a broker. |
+| `/healthz` | Liveness. 200 `{"status":"ok"}`, or 503 `{"status":"stale","stale":["rounds"]}` naming each heartbeat older than 10 probe intervals: `rounds` (the round runner), `watchdog`, and `accept-<bind>` for each accept loop (by the bind, so a rename or a swap of listeners keeps it). It never depends on a broker. |
 | `/readyz` | Readiness. 200 `{"status":"ready"}`, or 503 `{"status":"not-ready","reasons":[...]}` with `listeners-not-bound`, `warming-up` and `draining`. It does not depend on any route being resolved, so a broker failover does not empty a Kubernetes Service. |
 | `/status` | The state as JSON, `schema: 1` (below). |
 | `/metrics` | Prometheus text format (below). |
@@ -55,16 +55,19 @@ the deadlines counted from them, are scheduled on the monotonic clock: after
 a step of the system clock their printed times, and the two hold timestamp
 gauges, are off by the step until the process restarts, while `seconds_left`
 and `age_seconds` stay right. The `listeners` part is decided at the moment of the request;
-the rest is the last published round, so a request that crosses a publication
-shows the new listener section next to the old round at most once (the answer
-is read again once when the round changed in between).
+the rest is the last published round. When the round or the `config_hash`
+changes while the answer is being put together, it is read again, at most three
+times in all.
 
 - Header: `schema`, `version`, `commit`, `instance` (the host name read once
   at start), `mode`, `group`, `ready`, `readiness` (`listeners_bound`,
-  `warming_up`, `draining`), `config_hash`, and `reload` (`result` and `at`
-  of the last reload; empty before the first). A rejected reload shows here
-  only as its result; its error list goes to the log, because it can name
-  credential file paths.
+  `warming_up`, `draining`), `config_hash`, and `reload` (`result`, `at` and
+  `config_hash` of the last reload; empty before the first). The
+  `reload.config_hash` is the SHA-256 of the config file that the reload read,
+  also of a rejected one; it is left out when the file could not be read or did
+  not parse, because such a file may hold a pasted secret. No error text is
+  shown: the error list goes to the log, because it can name credential file
+  paths.
 - `round`: `number`, `tick`, `synthetic`, `published`, `valid_until`.
   `semp_outage`: `in_force` and the failure class per node.
 - `nodes[]`: identity (`site`, `name`, `host`, `probe_host`, `semp_scheme`,
@@ -109,11 +112,11 @@ also carries the Go and process collectors (`go_goroutines`,
 `process_max_fds`). `process_open_fds` against `6 * connections_open` shows
 whether splice is in use.
 
-Series are not removed when a reload removes what they name: the series of
-the counters and of the histogram for a listener, node, site or route that a
-reload removed stay exported until the process restarts, and
-`connections_open` of a removed listener stays at 0 until then. Gauges of the
-state store (sites, VPNs, routes, nodes) are forgotten at the reload.
+The series of the counters and of the histogram for a listener, node, site or
+route that a reload removed stay exported until the process restarts.
+`connections_open` of a removed listener is removed when its count reaches 0.
+Gauges of the state store (sites, VPNs, routes, nodes) are forgotten at the
+reload.
 
 | Metric | Labels | Meaning |
 | --- | --- | --- |
@@ -177,7 +180,7 @@ never touched. The route `state` carries the same word.
 
 | Reason | Meaning | What the operator does |
 | --- | --- | --- |
-| `starting` | Warm-up: for the first `max(rise, fall)` published rounds after a start (3 to 5 s at the defaults) a route that does not resolve to a dial resets with `starting`, whatever its own reason would be; a route that resolves is served at once. Also the routes of a VPN that a reload added, until the first round after that reload. | Nothing; `/readyz` answers `warming-up` until warm-up ends, and from then on the route shows its own reason (`signal-lost`, `none-active`, ...). Failed and watchdog rounds count, so unreachable brokers do not prolong it: a `starting` that lasts means that no round is published at all; check `/healthz` and the log of the round runner. |
+| `starting` | Warm-up: for the first `max(rise, fall)` published rounds after a start (3 to 5 s at the defaults) a route that does not resolve to a dial resets with `starting`, whatever its own reason would be; a route that resolves is served at once. Also the routes of a VPN that a reload added, until the first round after that reload. Also, once, a connection that was being accepted while a reload committed (usually one still sending its ClientHello), when its route is gone, is new, or now selects another VPN or target, or when the node it would be dialled to changed identity; the next attempt is routed by the new config (see Reload). | Nothing; `/readyz` answers `warming-up` until warm-up ends, and from then on the route shows its own reason (`signal-lost`, `none-active`, ...). Failed and watchdog rounds count, so unreachable brokers do not prolong it: a `starting` that lasts means that no round is published at all; check `/healthz` and the log of the round runner. |
 | `signal-lost` | The target was silent longer than the hold, or the snapshot is older than `valid_until`. | Check SEMP on the node: credentials, TLS, the management path, the SEMP port. `probe_total` by result names the class (`auth`, `tls`, `timeout`, `connect`). |
 | `none-active` | Every node of the site answers but none is active, or no VPN site is active. | A failover is running or the pair is down; check the brokers. Clears when a node is confirmed active. |
 | `ha-conflict` | Two nodes of one site answer as active (or the held target ran out of time). | Fix the broker HA pair; this is a broker fault. See the conflict log lines below. |
@@ -310,9 +313,11 @@ naming the step, and changes nothing: only SIGKILL ends a long drain early.
 
 A reload that is in flight when the sequence starts is waited for first, at most
 10 s; the settings above are the ones in force after it. A reload that does not
-end in time is abandoned and changes nothing (one WARN `reload abandoned`); one
-that has already begun to apply finishes, without waiting for the probe rounds
-if they do not answer. Either is an ERROR and exit code 1.
+end in time and has not begun to apply is abandoned and changes nothing; its one
+WARN `reload abandoned` appears when the attempt returns, so not at all if the
+process ends first. One that has already begun to apply finishes, without
+waiting for the probe rounds if they do not answer. It is an ERROR and exit code
+1 when the reload was abandoned or had to leave the probe rounds behind.
 
 The log shows one INFO line per step (component `app`, attribute `step`):
 `shutdown: not ready` (the three settings), `shutdown: waited while still
@@ -359,9 +364,10 @@ totals.
 
 ## Reload
 
-`kill -HUP <pid>` reloads the config file without closing a listening socket
-or an established connection (design 7). When `reload.watch_interval` is set
-(the Kubernetes example sets `10s`) the proxy also polls: it hashes the config
+`kill -HUP <pid>` reloads the config file without closing an established
+connection, or a listening socket whose bind stays configured (design 7). When
+`reload.watch_interval` is set (the Kubernetes example will set `10s`; it comes
+with a later work order, WO-17) the proxy also polls: it hashes the config
 file and every file it names (the two credential files and the CA file) and
 reloads when the hash has changed and two polls in a row saw the same new
 value, so a file that is still being written is not read half way. The hash
@@ -371,9 +377,17 @@ config file alone.
 
 Reloads run one at a time. Triggers that arrive while one runs are one more
 attempt, however many there are. A SIGHUP always makes a full attempt. The
-watcher does not try a rejected file again until it changes. A file that
-the watcher cannot read during a poll is not a change: one WARN `reload watcher:
-a file cannot be read` (at most once per window) and no attempt.
+watcher does not try a rejected file again until it changes; once a poll has
+seen other content, the same content that comes back is tried again.
+
+A file that the watcher cannot read during a poll is one WARN `reload watcher: a
+file cannot be read` (at most once per window). While the config file on disk is
+the one in force, or when the config file itself cannot be read or is over
+1 MiB, that poll is not a change and no reload is tried. When the config file
+differs from the one in force and a file it names cannot be read, two polls that
+agree start a reload, which is rejected like one sent by SIGHUP. So a config
+that arrives before its separately mounted secret gives one counted rejection,
+and is accepted when the file appears.
 
 A reload has three steps. It first reads and validates the file, reads the
 credential files and the CA, and runs the file descriptor and port-range
@@ -385,7 +399,29 @@ the sockets of removed binds close, the probe set goes to the round runner and
 the state store re-evaluates every route and publishes at once, without waiting
 for a round. New limits, keepalive, log level, `log.connections`, allow lists
 and timers apply to new connections and to the next round; a connection that is
-open is never touched.
+open is never touched. A new connection that was accepted before the commit
+(one still sending its ClientHello) is reset with `starting` when the id of its
+route no longer exists or now selects another VPN or target. SNI routes are
+named by their position in the list (`sni-0`, `sni-1`, ...), so inserting,
+removing or reordering routes does this to the waiting clients of routes that
+did not change themselves. A connection that meets the commit is reset the same
+way when the node it would be dialled to changed identity (`host`,
+`probe_host`, SEMP scheme or port). The next attempt is routed by the new
+configuration.
+
+The commit waits at most 10 s for the accept loops of removed binds (one WARN
+`did not end in time` names the binds, and the reload goes on). The hand-over of
+the probe set waits for the round runner, which can be stuck reading a
+credential file on a stalled mount. After 10 s that is one ERROR `the probe
+rounds have not taken the new probe set`: the new listeners, routes and log
+settings are in force, the probes are not. Restart the process. The reload is
+counted and logged as accepted when the runner comes back, or when a shutdown
+stops waiting for it after 10 s (then with a WARN, an ERROR and exit code 1).
+
+One known limit: the snapshot keeps the validity of its round across a reload,
+so a reload that raises both `probes.interval` and `probes.semp.timeout` while
+one node does not answer can make every route refuse with `signal-lost` for some
+seconds, until the first round under the new settings closes.
 
 What a reload can change, and what it cannot:
 
@@ -394,9 +430,17 @@ What a reload can change, and what it cannot:
 | A listener's name, protocol, SNI table, routes, VPN, target, backend ports, caps, `allow_sources` | The same socket keeps its connections; the route table is replaced |
 | A listener added | A new socket |
 | A listener removed | Its socket closes; its connections end on their own; its `connections_open` series goes when the last one has ended |
-| `limits`, `keepalive`, `probes`, `resolution`, `log`, `transparent.topology`, `reload.watch_interval`, nodes, VPNs | Applied; a node whose identity changed starts `UNKNOWN` and its routes reset with `signal-lost` at once |
+| Two listeners swap binds | Both sockets stay; each takes the other's route table |
+| `limits`, `keepalive`, `probes`, `resolution`, `log`, `shutdown`, `transparent.topology`, `reload.watch_interval`, nodes, VPNs | Applied; see below for a changed node |
 | `mode`, `group`, `admin.bind`, `admin.pprof` | Rejected: restart the process |
 | A bind moved to an address that overlaps one the same reload removes (`0.0.0.0:P` to `[::]:P`, or a specific address under a wildcard) | Rejected: the new socket cannot be bound while the old is open; restart |
+
+A node whose identity (site, name, host, probe host, SEMP scheme or port)
+changed starts `UNKNOWN`, and the routes that pointed at it reset with
+`signal-lost` at once (`ha-conflict` while its site is in a conflict and both
+nodes claim). A change of `probes.semp.scheme` or `probes.semp.port` does this
+to every node; a changed scheme with no explicit port changes the default port,
+with the same effect.
 
 A reload ends every SEMP backoff, whether or not a credential file changed,
 and re-reads the credential files and the CA. A changed `probes.interval`,
@@ -410,7 +454,8 @@ one ERROR line, `reload rejected`, with the hash of the rejected file (`err`
 holds every problem; a credential error names the path, never the content).
 `solace_proxy_reload_total{result="rejected"}` goes up and `/status` shows
 `reload.result: rejected`, the time and `reload.config_hash`, the hash of the
-rejected file.
+rejected file. A file that could not be read or did not parse has no hash, in
+the line or in `/status`.
 
 An accepted reload logs one INFO line, `reload accepted`: the trigger
 (`sighup` or `watch`), `listeners_added`, `listeners_removed`,
@@ -421,6 +466,6 @@ sets `solace_proxy_config_last_reload_success_timestamp_seconds` and counts
 `solace_proxy_reload_total{result="ok"}`. The startup summary is not written
 again.
 
-Once shutdown has started every trigger is a logged no-op (`reload trigger
-ignored: shutdown has started`), and the shutdown waits for a reload in flight
-before `pre_stop_delay`.
+Once shutdown has started the watcher stops polling, a SIGHUP is a logged no-op
+(`reload trigger ignored: shutdown has started`), and the shutdown waits for a
+reload in flight before `pre_stop_delay`.

@@ -975,6 +975,7 @@ func TestR4VPNList(t *testing.T) {
 		{VPN: "orders", Kind: model.ReadingText, LocalStatus: "Up"},
 		{VPN: "orders", Kind: model.ReadingText, LocalStatus: "Standby"}, // E27: the first entry wins
 		{VPN: "audit", Kind: model.ReadingMalformed},
+		{VPN: "billing", Kind: model.ReadingAbsent},
 	}}
 	got := CurrentReadings(vpns, p2a, ts(3), 21*sec)
 	if len(got) != 3 {
@@ -990,11 +991,35 @@ func TestR4VPNList(t *testing.T) {
 			t.Errorf("reading %d: %+v", i, r)
 		}
 	}
+	// allAbsent is a complete reply without an entry of the broker, as the
+	// prober hands it over: every VPN that it asked about is absent (E34).
+	allAbsent := model.P2aOutcome{Result: model.ResultOK, Entries: []model.VPNEntry{
+		{VPN: "orders", Kind: model.ReadingAbsent}, {VPN: "audit", Kind: model.ReadingAbsent}, {VPN: "billing", Kind: model.ReadingAbsent},
+	}}
 	t.Run("an empty list is a complete reply, E34", func(t *testing.T) {
-		for _, r := range CurrentReadings(vpns, model.P2aOutcome{Result: model.ResultOK}, ts(0), 21*sec) {
+		rs := CurrentReadings(vpns, allAbsent, ts(0), 21*sec)
+		if len(rs) != 3 {
+			t.Fatalf("%d readings, want one per configured VPN", len(rs))
+		}
+		for _, r := range rs {
 			if r.Kind != model.ReadingAbsent || r.Value != model.ValueNotUp {
 				t.Errorf("reading %+v, want absent", r)
 			}
+		}
+	})
+	t.Run("a VPN that was not asked about has no reading, R27", func(t *testing.T) {
+		// The reply answers a request from before the reload that added
+		// billing: it says nothing about it.
+		rs := CurrentReadings(vpns, model.P2aOutcome{Result: model.ResultOK, Entries: p2a.Entries[:4]}, ts(3), 21*sec)
+		if len(rs) != 2 || rs[0].VPN != "orders" || rs[1].VPN != "audit" {
+			t.Fatalf("readings %+v, want those of orders and audit", rs)
+		}
+		if v := SiteValue("a", model.ResolvedResult("a1"), rs, "billing", ts(3)); v.Value != model.ValueNone {
+			t.Errorf("site value %+v, want none", v)
+		}
+		n := CheckNode{P2aCurrent: true, Readings: rs}
+		if got := JudgeAbsent([]*CheckNode{&n, &n}, "billing"); got != Clear {
+			t.Errorf("JudgeAbsent = %v, want Clear: the brokers were not asked", got)
 		}
 	})
 	t.Run("kept readings and lookups", func(t *testing.T) {
@@ -1013,7 +1038,7 @@ func TestR4VPNList(t *testing.T) {
 		}
 	})
 	t.Run("the absent condition", func(t *testing.T) {
-		absent := CheckNode{P2aCurrent: true, Readings: CurrentReadings(vpns, model.P2aOutcome{}, ts(0), 0)}
+		absent := CheckNode{P2aCurrent: true, Readings: CurrentReadings(vpns, allAbsent, ts(0), 0)}
 		present := CheckNode{P2aCurrent: true, Readings: got}
 		stale := absent
 		stale.P2aCurrent = false

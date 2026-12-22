@@ -50,11 +50,7 @@ type Selection struct {
 // reads that site's HA result alone. Every other route picks a slot of its
 // VPN.
 func SelectionOf(mode model.Mode, only model.SiteName, spec model.RouteSpec) Selection {
-	t := spec.Target
-	if t == (model.Target{}) {
-		// The zero selector is the default, {active, active} (design 5).
-		t = model.DefaultTarget()
-	}
+	t := spec.Selection().Target
 	if t.NamesSite() {
 		return Selection{Kind: SelectSite, Site: model.SiteName(t.Site), Node: t.Node}
 	}

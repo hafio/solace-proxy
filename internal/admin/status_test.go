@@ -182,6 +182,30 @@ func TestStatusReadsAgainWhenTheSnapshotChangedMeanwhile(t *testing.T) {
 	}
 }
 
+// A reload between the header and the listener statuses must not leave the old
+// config_hash above the new listeners.
+func TestStatusReadsAgainWhenTheConfigHashChangedMeanwhile(t *testing.T) {
+	r := newRig(t)
+	r.snaps.Set(model.NewSnapshot(model.SnapshotData{}))
+	r.ls.hook = func(call int) {
+		if call == 1 {
+			r.status.h.ConfigHash = "new-hash"
+		}
+	}
+	expect(t, decode(t, r.get("/status").Body.String()), [][2]string{{"config_hash", "new-hash"}})
+	if r.ls.calls != 2 {
+		t.Errorf("listener statuses read %d times, want 2 (once again after the change)", r.ls.calls)
+	}
+
+	// A hash that never settles: the tries are bounded.
+	r.ls.calls = 0
+	r.ls.hook = func(call int) { r.status.h.ConfigHash = strings.Repeat("x", call) }
+	expect(t, decode(t, r.get("/status").Body.String()), [][2]string{{"config_hash", "xx"}})
+	if r.ls.calls != statusTries {
+		t.Errorf("listener statuses read %d times, want %d", r.ls.calls, statusTries)
+	}
+}
+
 func TestStatusHostileBrokerText(t *testing.T) {
 	hostile := "Primary\"\n</script><b>\u2028 and \"quoted\" text"
 	long := strings.Repeat("y", 300)

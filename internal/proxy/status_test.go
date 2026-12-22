@@ -64,7 +64,7 @@ func TestListenerStatusesShowTheOutcomeInForceNow(t *testing.T) {
 
 func TestListenerStatusesFollowAReload(t *testing.T) {
 	g := newPathRig(t, nil)
-	next, err := NewRouteTables([]model.ListenerSpec{plainListener("web", bindOther, 55555)})
+	next, err := NewRouteTables([]model.ListenerSpec{plainListener("web", bindOther, 55555)}, g.nodeSpecs())
 	if err != nil {
 		t.Fatalf("NewRouteTables: %v", err)
 	}

@@ -1,8 +1,10 @@
 package app
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +16,8 @@ import (
 
 	"github.com/hafio/solace-proxy/internal/config"
 	"github.com/hafio/solace-proxy/internal/probe"
+	"github.com/hafio/solace-proxy/internal/proxy"
+	"github.com/hafio/solace-proxy/internal/secret"
 	"github.com/hafio/solace-proxy/internal/testkit"
 )
 
@@ -74,15 +78,20 @@ func TestWatcherDoesNotReloadAFileThatIsStillChanging(t *testing.T) {
 // The watcher does not try a rejected file again until it changes, and a
 // SIGHUP makes a full attempt whatever the watcher remembers.
 func TestWatcherDoesNotRetryARejectedFileButASighupDoes(t *testing.T) {
-	l := startReload(t, watchConfig(""))
-	bad := strings.Replace(watchConfig(""), "mode: ha", "mode: ha\ncolour: red", 1)
+	var polls *atomic.Int64
+	l := startReloadWith(t, watchConfig(""), func(r *rig) { polls = countReads(r, passFile) })
+	// A file that parses, so that every poll reads the files it names.
+	bad := strings.Replace(watchConfig(""), "group: test-group", "group: other-group", 1)
 	l.r.setConfig(bad)
 	l.advance(watchPeriod)
 	eventually(t, "the change line", func() bool { return l.debugLines() == 1 })
 	l.advance(watchPeriod)
 	eventually(t, "the rejection", func() bool { return l.outcomes() == 1 })
-	l.advance(watchPeriod)
-	l.advance(watchPeriod)
+	for range 2 {
+		n := polls.Load()
+		l.advance(watchPeriod)
+		eventually(t, "a poll of the rejected file", func() bool { return polls.Load() > n })
+	}
 	l.hupWait() // a full attempt, serial after the two polls that did nothing
 	if got := l.r.log.lines(`msg="reload rejected`, "trigger=watch"); len(got) != 1 {
 		t.Errorf("the watcher tried the rejected file again:\n%s", l.r.log.String())
@@ -102,27 +111,200 @@ func TestWatcherDoesNotRetryARejectedFileButASighupDoes(t *testing.T) {
 	}
 }
 
+// countReads wraps the file seam of r, which the watcher's digest reads
+// through, and counts the reads of path that have returned: one per poll.
+func countReads(r *rig, path string) *atomic.Int64 {
+	n := new(atomic.Int64)
+	file := r.proc.Files.File
+	r.proc.Files.File = func(p string) ([]byte, error) {
+		b, err := file(p)
+		if p == path {
+			n.Add(1)
+		}
+		return b, err
+	}
+	return n
+}
+
 // A file that cannot be read during a poll is not a change and not an attempt:
 // one WARN under a constant key, however many polls fail, and the poll counts
 // as unequal to the last one, so the next two readable polls are needed.
 func TestWatcherUnreadableFileIsNotAChangeAndWarnsOnce(t *testing.T) {
-	l := startReload(t, watchConfig(""))
+	var polls *atomic.Int64
+	l := startReloadWith(t, watchConfig(""), func(r *rig) { polls = countReads(r, passFile) })
+	poll := func() {
+		n := polls.Load()
+		l.advance(watchPeriod)
+		eventually(t, "a poll", func() bool { return polls.Load() > n })
+	}
+	l.r.putFile(passFile, "pass-2")
+	poll()
+	eventually(t, "the change line", func() bool { return l.debugLines() == 1 })
 	l.r.removeFile(passFile)
-	l.advance(watchPeriod)
+	poll()
 	eventually(t, "the WARN", func() bool {
 		return len(l.r.log.lines("level=WARN", "reload watcher: a file cannot be read", "probes.semp.password_file", passFile)) == 1
 	})
-	l.advance(watchPeriod) // the same window: no second line
+	poll() // the same window: no second line
+	// The same content as before the failed polls: a change again all the
+	// same, so it takes two polls.
 	l.r.putFile(passFile, "pass-2")
-	l.advance(watchPeriod)
-	eventually(t, "the change line after the file is back", func() bool { return l.debugLines() == 1 })
-	l.advance(watchPeriod)
+	poll()
+	eventually(t, "the change line after the file is back", func() bool { return l.debugLines() == 2 })
+	if n := l.outcomes(); n != 0 {
+		t.Fatalf("%d reloads after one readable poll, want none", n)
+	}
+	poll()
 	eventually(t, "the reload", func() bool { return l.outcomes() == 1 })
 	if n := len(l.r.log.lines("level=WARN", "reload watcher: a file cannot be read")); n != 1 {
 		t.Errorf("%d WARN lines for the failed polls, want 1", n)
 	}
 	if n := len(l.r.log.lines(`msg="reload rejected`)); n != 0 {
 		t.Errorf("a poll that could not read a file made a reload attempt:\n%s", l.r.log.String())
+	}
+}
+
+// A rejected file is forgotten once the watcher has seen another one: the same
+// bytes that come back are tried again.
+func TestWatcherTriesARejectedFileAgainAfterItWasPutBack(t *testing.T) {
+	const bind = "127.0.0.1:55557"
+	var busy atomic.Bool
+	busy.Store(true)
+	var polls *atomic.Int64
+	l := startReloadWith(t, watchConfig(""), func(r *rig) {
+		polls = countReads(r, passFile)
+		r.listen = func(b string) (proxy.Socket, error) {
+			if b == bind && busy.Load() {
+				return nil, errors.New("address already in use")
+			}
+			s := testkit.Listen(r.t)
+			r.socks[b] = s
+			return s, nil
+		}
+	})
+	extra := `  - { name: extra, bind: "127.0.0.1:55557", protocol: tcp, backend_port: 55555 }` + "\n"
+	next := listenersCfg(watchConfig(""), smfLine, smf2Line, extra)
+	l.r.setConfig(next)
+	l.advance(watchPeriod)
+	eventually(t, "the change line", func() bool { return l.debugLines() == 1 })
+	l.advance(watchPeriod)
+	eventually(t, "the rejection", func() bool { return l.outcomes() == 1 })
+
+	l.r.setConfig(watchConfig("")) // put back
+	n := polls.Load()
+	l.advance(watchPeriod)
+	eventually(t, "the poll of the running file", func() bool { return polls.Load() > n })
+
+	busy.Store(false)
+	l.r.setConfig(next)
+	l.advance(watchPeriod)
+	eventually(t, "the change line of the file that came back", func() bool { return l.debugLines() == 2 })
+	l.advance(watchPeriod)
+	eventually(t, "the accepted reload", func() bool {
+		return len(l.r.log.lines(`msg="reload accepted"`, "trigger=watch", "listeners_added="+bind)) == 1
+	})
+}
+
+// A changed config that names a file which cannot be read is rejected through
+// the watcher as through SIGHUP: the error, the counter and /status show it.
+func TestWatcherRejectsAChangedConfigThatNamesAnUnreadableFile(t *testing.T) {
+	const missing = "/run/secrets/missing"
+	var polls *atomic.Int64
+	l := startReloadWith(t, watchConfig(""), func(r *rig) {
+		secrets := r.proc.Files.Secret
+		r.proc.Files.Secret = func(path string) (secret.Secret, error) {
+			if _, ok := r.file(path); path == missing && !ok {
+				return secret.Secret{}, errGone
+			}
+			return secrets(path)
+		}
+		polls = countReads(r, missing)
+	})
+	poll := func() {
+		n := polls.Load()
+		l.advance(watchPeriod)
+		eventually(t, "a poll", func() bool { return polls.Load() > n })
+	}
+	next := strings.Replace(watchConfig(""), "password_file: "+passFile, "password_file: "+missing, 1)
+	l.r.setConfig(next)
+	poll()
+	eventually(t, "the change line", func() bool { return l.debugLines() == 1 })
+	poll()
+	eventually(t, "the rejection", func() bool { return l.outcomes() == 1 })
+	if got := l.r.log.lines(`msg="reload rejected`, "trigger=watch", "probes.semp.password_file"); len(got) != 1 {
+		t.Errorf("rejection:\n%s", l.r.log.String())
+	}
+	if s := l.status(); s.Reload.Result != "rejected" || s.Reload.ConfigHash != config.Hash([]byte(next)) {
+		t.Errorf("/status = %+v, want rejected with the hash of the new file", s)
+	}
+	if n := reloadCount(t, l.a, "rejected"); n != 1 {
+		t.Errorf("reload_total rejected = %v, want 1", n)
+	}
+	poll()
+	poll()
+	l.hupWait() // serial after those polls
+	if got := l.r.log.lines(`msg="reload rejected`, "trigger=watch"); len(got) != 1 {
+		t.Errorf("the watcher tried the rejected file again:\n%s", l.r.log.String())
+	}
+	if got := l.r.log.lines("level=WARN", "reload watcher: a file cannot be read", "differs from the one in force", missing); len(got) != 1 {
+		t.Errorf("WARN:\n%s", l.r.log.String())
+	}
+	// The file appears: a change, so two polls reload it.
+	l.r.putFile(missing, "pass-9")
+	poll()
+	eventually(t, "the change line of the file that appeared", func() bool { return l.debugLines() == 2 })
+	poll()
+	eventually(t, "the accepted reload", func() bool { return len(l.r.log.lines(`msg="reload accepted"`, "trigger=watch")) == 1 })
+}
+
+// The digest of the start is taken before the files are read, so a change
+// during the start is seen by the watcher.
+func TestWatcherSeesAChangeMadeDuringTheStart(t *testing.T) {
+	var once sync.Once
+	l := startReloadWith(t, watchConfig(""), func(r *rig) {
+		r.listen = func(bind string) (proxy.Socket, error) {
+			// The first bind comes after the config was read.
+			once.Do(func() { r.setConfig(watchConfig("limits:\n  max_connections: 901\n")) })
+			s := testkit.Listen(r.t)
+			r.socks[bind] = s
+			return s, nil
+		}
+	})
+	l.advance(watchPeriod)
+	eventually(t, "the change line", func() bool { return l.debugLines() == 1 })
+	l.advance(watchPeriod)
+	eventually(t, "the reload", func() bool { return len(l.r.log.lines(`msg="reload accepted"`, "trigger=watch")) == 1 })
+	if got := l.a.tableStore.Load().Settings().Limits.MaxConnections; got != 901 {
+		t.Errorf("max_connections = %d, want 901", got)
+	}
+}
+
+// Design 8 step 1 disables the triggers: once shutdown has started the watcher
+// reads nothing and logs nothing.
+func TestWatcherStopsPollingOnceTheShutdownHasStarted(t *testing.T) {
+	var polls *atomic.Int64
+	cfg := watchConfig("shutdown:\n  pre_stop_delay: 61s\n  drain_timeout: 0s\n  close_spread: 0s\n")
+	l := startReloadWith(t, cfg, func(r *rig) { polls = countReads(r, passFile) })
+	l.r.putFile(passFile, "pass-2")
+	done := stopAsync(l.a)
+	l.r.clock.awaitTimer(t, 61*time.Second) // step 2: draining is set
+	n := polls.Load()
+	for i := 1; i <= 3; i++ {
+		l.advance(watchPeriod)
+		l.hup()
+		eventually(t, "the logged no-op", func() bool {
+			return len(l.r.log.lines("reload trigger ignored: shutdown has started", "trigger=sighup")) == i
+		})
+	}
+	if got := polls.Load() - n; got != 0 || l.debugLines() != 0 {
+		t.Errorf("%d polls and %d change lines after the start of the shutdown, want none", got, l.debugLines())
+	}
+	if got := l.r.log.lines("reload trigger ignored", "trigger=watch"); len(got) != 0 {
+		t.Errorf("the watcher triggered during the shutdown:\n%s", l.r.log.String())
+	}
+	l.advance(61 * time.Second)
+	if err := await(t, done); err != nil {
+		t.Fatalf("stop = %v", err)
 	}
 }
 
@@ -161,11 +343,11 @@ func TestWatcherDigestAndCredentialsNeverLeak(t *testing.T) {
 	l.r.putFile(passFile, secret)
 	l.hupWait()
 
-	d, ok := l.a.rl.digest(false)
-	if !ok {
+	taken, _ := takeDigest(l.a.p, l.a.confHash())
+	if !taken.ok {
 		t.Fatal("the digest cannot be taken")
 	}
-	hexDigest := hex.EncodeToString(d[:])
+	hexDigest := hex.EncodeToString(taken.d[:])
 	if hexDigest == config.Hash([]byte(bad)) || hexDigest == l.a.confHash() {
 		t.Fatal("the watcher digest equals a config hash")
 	}
@@ -186,7 +368,10 @@ func TestWatcherDigestAndCredentialsNeverLeak(t *testing.T) {
 // goroutine takes after any poll that was due.
 func TestReloadFollowsTheWatchIntervalOfTheNewConfig(t *testing.T) {
 	l := startReload(t, watchConfig(""))
+	// The ticker is set after the outcome line: the SIGHUP that follows each
+	// reload is taken only after that.
 	l.reload(withConfig("", "", "log:\n  level: debug\n")) // off
+	l.hupWait()
 	l.r.putFile(passFile, "pass-2")
 	l.advance(watchPeriod)
 	l.advance(watchPeriod)
@@ -195,16 +380,21 @@ func TestReloadFollowsTheWatchIntervalOfTheNewConfig(t *testing.T) {
 		t.Errorf("the watcher polled after it was turned off (%d change lines)", n)
 	}
 	l.reload(withConfig("", "", "log:\n  level: debug\nreload:\n  watch_interval: 5s\n")) // on
+	l.hupWait()
 	l.r.putFile(passFile, "pass-3")
 	l.advance(5 * time.Second)
 	eventually(t, "a poll at the new period", func() bool { return l.debugLines() == 1 })
 	l.reload(withConfig("", "", "log:\n  level: debug\nreload:\n  watch_interval: 8s\n")) // 5 s to 8 s
+	l.hupWait()
 	l.r.putFile(passFile, "pass-4")
 	l.advance(5 * time.Second)
 	l.hupWait()
 	if n := l.debugLines(); n != 1 {
 		t.Errorf("a poll ran at 5 s with watch_interval 8s (%d change lines, want the 1 of before)", n)
 	}
+	l.r.putFile(passFile, "pass-5")
+	l.advance(3 * time.Second) // 8 s after the reload
+	eventually(t, "a poll at 8 s", func() bool { return l.debugLines() == 2 })
 }
 
 // holdFirstRead makes the next read of the config file wait: entered is
@@ -343,7 +533,8 @@ func TestShutdownLeavesAStuckHandOverToTheProbeRoundsBehind(t *testing.T) {
 	l.hup()
 	waitFor(t, held, "the commit")
 	done := stopAsync(l.a)
-	l.r.clock.awaitTimer(t, stopBound)
+	l.r.clock.awaitTimer(t, stopBound) // the hand-over's own
+	l.r.clock.awaitTimer(t, stopBound) // quiesce
 	l.r.clock.Advance(stopBound)
 	l.r.clock.awaitTimer(t, testPreStop)
 	if got := l.r.log.lines("level=WARN", "the probe rounds have not taken the new probe set"); len(got) != 1 {
@@ -355,6 +546,117 @@ func TestShutdownLeavesAStuckHandOverToTheProbeRoundsBehind(t *testing.T) {
 	l.r.clock.Advance(testPreStop)
 	if err := await(t, done); err == nil || !strings.Contains(err.Error(), "the reload in flight did not end within 10s") {
 		t.Fatalf("stop = %v", err)
+	}
+}
+
+// A hand-over that lasts longer than stopBound is one ERROR and the wait goes
+// on. Everything of the commit that cannot block is done by then; the outcome
+// is counted when the round runner comes back.
+func TestReloadWithAStuckHandOverSaysSoAndFinishesLater(t *testing.T) {
+	l := startReload(t, baseConfig)
+	held, unblock := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	free := func() { once.Do(func() { close(unblock) }) }
+	t.Cleanup(free)
+	apply := l.a.applyProbes
+	l.a.applyProbes = func(p *probe.Prepared) error {
+		close(held)
+		<-unblock
+		return apply(p)
+	}
+	const loadGauge = "solace_proxy_config_last_reload_success_timestamp_seconds"
+	l.advance(100 * time.Second) // the reload is not at the time of the start
+	before, ok := scrape(t, l.a, loadGauge)
+	if !ok {
+		t.Fatalf("%s is not exported", loadGauge)
+	}
+	l.r.setConfig(listenersCfg(withConfig("", "", "log:\n  level: debug\n"), smfLine))
+	l.hup()
+	waitFor(t, held, "the commit")
+	l.r.clock.awaitTimer(t, stopBound) // the removed accept loop
+	l.r.clock.awaitTimer(t, stopBound) // the hand-over
+	l.r.clock.Advance(stopBound)
+	eventually(t, "the ERROR", func() bool {
+		return len(l.r.log.lines("level=ERROR", "the probe rounds have not taken the new probe set", "restart the process")) == 1
+	})
+	if !l.a.logging.Logger("x").Enabled(context.Background(), slog.LevelDebug) {
+		t.Error("log.level waits for the round runner")
+	}
+	if n := len(l.a.beats.Heartbeats()); n != 3 {
+		t.Errorf("%d heartbeats, want the runner, the watchdog and the one loop that is left", n)
+	}
+	if n := l.outcomes(); n != 0 {
+		t.Errorf("%d outcomes while the probe set is not taken", n)
+	}
+	if v, _ := scrape(t, l.a, loadGauge); v != before {
+		t.Errorf("last reload success moved from %v to %v while the probe set is not taken", before, v)
+	}
+	free()
+	eventually(t, "the outcome", func() bool { return len(l.r.log.lines(`msg="reload accepted"`)) == 1 })
+	if v, _ := scrape(t, l.a, loadGauge); v != float64(l.r.clock.Now().Unix()) || v == before {
+		t.Errorf("last reload success = %v after the reload, want %v", v, l.r.clock.Now().Unix())
+	}
+	if n := reloadCount(t, l.a, "ok"); n != 1 {
+		t.Errorf("reload_total ok = %v, want 1", n)
+	}
+}
+
+// heldReload is an instance on cfg whose smf listener has a heldSocket, so
+// that its accept loop does not end when a reload removes it, and the function
+// that releases it.
+func heldReload(t *testing.T, cfg string) (*reloadLive, func()) {
+	t.Helper()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var first, once sync.Once
+	free := func() { once.Do(func() { close(release) }) }
+	l := startReloadWith(t, cfg, func(r *rig) {
+		r.listen = func(bind string) (proxy.Socket, error) {
+			s := testkit.Listen(r.t)
+			r.socks[bind] = s
+			if bind == "127.0.0.1:55555" {
+				return heldSocket{TCPListener: s, entered: entered, once: &first, release: release}, nil
+			}
+			return s, nil
+		}
+	})
+	t.Cleanup(free) // before the stop of the rig, which joins the loop
+	waitFor(t, entered, "the accept loop")
+	return l, free
+}
+
+// The wait for a removed accept loop is bounded: the reload says which binds
+// were removed and is accepted.
+func TestReloadGoesOnWhenARemovedAcceptLoopDoesNotEnd(t *testing.T) {
+	l, _ := heldReload(t, baseConfig)
+	l.r.setConfig(listenersCfg(baseConfig, smf2Line))
+	l.hup()
+	l.r.clock.awaitTimer(t, stopBound)
+	l.r.clock.Advance(stopBound)
+	eventually(t, "the accepted reload", func() bool { return len(l.r.log.lines(`msg="reload accepted"`)) == 1 })
+	if got := l.r.log.lines("level=WARN", "did not end in time; the reload goes on", "removed_binds=127.0.0.1:55555"); len(got) != 1 {
+		t.Errorf("WARN:\n%s", l.r.log.String())
+	}
+}
+
+// A shutdown while a commit waits for such a loop does not wait for ever.
+func TestShutdownGoesOnWhenAReloadWaitsForAnAcceptLoopThatDoesNotEnd(t *testing.T) {
+	l, _ := heldReload(t, defaultShutdown)
+	l.r.stopFails = true
+	l.r.setConfig(listenersCfg(defaultShutdown, smf2Line))
+	l.hup()
+	l.r.clock.awaitTimer(t, stopBound) // the removed accept loop
+	done := stopAsync(l.a)
+	l.r.clock.awaitTimer(t, stopBound) // quiesce
+	l.r.clock.Advance(stopBound)
+	l.r.clock.awaitTimer(t, testPreStop)
+	l.r.clock.Advance(testPreStop)
+	l.r.clock.awaitTimer(t, stopBound) // step 3
+	l.r.clock.Advance(stopBound)
+	l.r.clock.awaitTimer(t, stopBound) // the reload triggers, which end
+	l.r.clock.awaitTimer(t, stopBound) // the teardown of the accept loops
+	l.r.clock.Advance(stopBound)
+	if err := await(t, done); err == nil || !strings.Contains(err.Error(), "the end of the accept loops did not end within 10s") {
+		t.Fatalf("stop = %v, want the error that names the accept loops", err)
 	}
 }
 

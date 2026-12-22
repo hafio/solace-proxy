@@ -42,9 +42,18 @@ type Prober struct {
 	// sized by the interval that was in force.
 	wdKick chan struct{}
 
-	mu      sync.Mutex
-	cfg     *config      // the probe set in force, read by the DNS task and the watchdog
-	nodes   []*nodeState // its node states, read by the DNS task
+	mu    sync.Mutex
+	cfg   *config      // the probe set in force, read by the DNS task and the watchdog
+	nodes []*nodeState // its node states, read by the DNS task
+	// sched is the runner's schedule as the ticker was started last, restarts
+	// counts the restarts by a reload, and marked is the highest number of a
+	// synthetic round. Runner and watchdog number their rounds apart, so both
+	// decide under mu: a restart numbers its rounds above every mark, and a
+	// mark that was decided before a restart is not made after it (E38).
+	sched    schedule
+	restarts uint64
+	marked   uint64
+
 	started bool
 	closed  bool
 	root    context.Context
@@ -152,21 +161,21 @@ func (p *Prober) Start(s Settings) error {
 		return err
 	}
 	r := newRunner(p, cfg)
-	startedAt := p.d.Clock.Now()
 	p.mu.Lock()
-	p.cfg, p.nodes = cfg, r.order
+	p.cfg, p.nodes, p.sched = cfg, r.order, r.sched
 	p.mu.Unlock()
 	p.wg.Add(3)
 	go func() { defer p.wg.Done(); r.loop(p.root) }()
 	go func() { defer p.wg.Done(); p.dnsLoop(p.root) }()
-	go func() { defer p.wg.Done(); p.watchdogLoop(p.root, startedAt) }()
+	go func() { defer p.wg.Done(); p.watchdogLoop(p.root) }()
 	return nil
 }
 
 // Reload replaces the probe set (design 4.2, 7; R27). Everything is loaded
 // first: a bad file returns an error and the running set stays. The new set
 // takes over at the next tick; when interval, rise, fall or semp.timeout
-// changed the ticker restarts at once, its first tick at the commit (E38).
+// changed the ticker restarts at once, its first tick at the commit, with
+// round numbers above every one used before, the watchdog's included (E38).
 // Requests of nodes whose identity changed are cancelled and their results
 // dropped; every auth backoff ends (R6). It returns when the runner has
 // applied the set.

@@ -62,7 +62,8 @@ type Deps struct {
 	Logger   *slog.Logger
 	Limiter  model.LogLimiter
 	Resolver model.Resolver
-	// Snapshots is read by the watchdog for the last published round (R28).
+	// Snapshots is read for the last published round: by the watchdog (R28),
+	// and by the runner at a reload that restarts the ticker (E38).
 	Snapshots model.SnapshotSource
 	// RunnerBeat and WatchdogBeat are beaten from the loops of the round
 	// runner and the watchdog (design 8).

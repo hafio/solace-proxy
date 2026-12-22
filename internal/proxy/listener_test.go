@@ -32,6 +32,9 @@ type fakeSocket struct {
 	once    sync.Once
 	// deadlineErr is what SetDeadline returns.
 	deadlineErr error
+	// onDeadline, when set, runs in SetDeadline: the point between the loop's
+	// read of its interval and the next step.
+	onDeadline func(time.Time)
 	// closeErr makes Close fail and leave the socket open: Accept then
 	// returns one listener deadline.
 	closeErr error
@@ -50,7 +53,12 @@ func (f *fakeSocket) Accept() (net.Conn, error) {
 	}
 }
 
-func (f *fakeSocket) SetDeadline(time.Time) error { return f.deadlineErr }
+func (f *fakeSocket) SetDeadline(t time.Time) error {
+	if f.onDeadline != nil {
+		f.onDeadline(t)
+	}
+	return f.deadlineErr
+}
 
 func (f *fakeSocket) Close() error {
 	if f.closeErr != nil {
@@ -707,6 +715,37 @@ func TestWakeMakesTheLoopReadTheIntervalInForce(t *testing.T) {
 		case <-hb.beats:
 		case <-time.After(testkit.Wait):
 			t.Fatalf("beat %d did not come within %v after the wake", i+1, testkit.Wait)
+		}
+	}
+}
+
+// TestAWakeUnderTheLoopsOwnDeadlineIsNotLost: a reload lowers the interval
+// and wakes the loop after the loop has read the old interval and before it
+// sets its deadline, so the old deadline goes over the wake. The loop reads
+// the interval again and sets the new one before it accepts (design 7, 8).
+func TestAWakeUnderTheLoopsOwnDeadlineIsNotLost(t *testing.T) {
+	clock := testkit.NewFakeClock(time.Time{})
+	sock := newFakeSocket()
+	log, _ := newTestLog(slog.LevelDebug)
+	var interval atomic.Int64
+	interval.Store(int64(time.Minute))
+	deadlines := make(chan time.Time, 16)
+	sock.onDeadline = func(d time.Time) {
+		interval.Store(int64(2 * time.Second))
+		deadlines <- d
+	}
+	o := listenerOptions(sock, clock, log, newServed().handle)
+	o.Interval = 0
+	o.IntervalFunc = func() time.Duration { return time.Duration(interval.Load()) }
+	startTestListener(t, o)
+	for i, want := range []time.Duration{time.Minute, 2 * time.Second} {
+		select {
+		case d := <-deadlines:
+			if !d.Equal(clock.Now().Add(want)) {
+				t.Fatalf("deadline %d is %v from now, want %v", i+1, d.Sub(clock.Now()), want)
+			}
+		case <-time.After(testkit.Wait):
+			t.Fatalf("deadline %d was not set within %v: the old one stands over the wake", i+1, testkit.Wait)
 		}
 	}
 }

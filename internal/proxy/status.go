@@ -31,7 +31,9 @@ func (h *Handler) routeCount(id model.RouteID) *routeCount {
 // applies now: the snapshot's outcome decided at the clock's time, so a
 // hold or a kept reading that has ended and a snapshot past valid_until
 // show as the refusal a new connection gets (4.7), and a Dial shows its
-// node, its deadline and the deadline's cause.
+// node, its deadline and the deadline's cause. A route for which the snapshot
+// has no result yet, or whose node it describes otherwise than the tables,
+// around a reload commit, shows starting (E52).
 //
 // RouteCounters.TargetChanges stays 0 here: the state store counts the
 // changes of a route's node (route_target_changes_total), the connection
@@ -55,10 +57,7 @@ func (h *Handler) ListenerStatuses() []model.ListenerStatus {
 			Routes:     make([]model.RouteStatus, 0, len(t.routes)),
 		}
 		for _, ref := range t.routes {
-			outcome := model.RefuseOutcome(model.ReasonStarting)
-			if snap != nil {
-				outcome = snap.Decide(ref.Index, ref.ID, now)
-			}
+			outcome, _ := tables.decide(snap, ref, now)
 			c := h.routeCount(ref.ID)
 			st.Routes = append(st.Routes, model.RouteStatus{
 				ID:      ref.ID,

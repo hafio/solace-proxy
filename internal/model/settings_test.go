@@ -121,4 +121,35 @@ func TestRouteIDs(t *testing.T) {
 	if got := RouteIDs(nil); len(got) != 0 {
 		t.Errorf("RouteIDs(nil) = %v, want none", got)
 	}
+	// RouteSpecs gives the routes themselves, in the same order.
+	specs := RouteSpecs(listeners)
+	if len(specs) != len(want) {
+		t.Fatalf("RouteSpecs() has %d routes, RouteIDs %d", len(specs), len(want))
+	}
+	for i, r := range specs {
+		if r.Name != want[i].Route {
+			t.Errorf("RouteSpecs()[%d] is %q, RouteIDs says %v", i, r.Name, want[i])
+		}
+	}
+}
+
+// E52: two routes select the same exactly when their selections are equal;
+// the zero target is the default target written out.
+func TestRouteSpecSelection(t *testing.T) {
+	standby := Target{Site: "active", Node: SelectorStandby}
+	for _, tt := range []struct {
+		name string
+		spec RouteSpec
+		want RouteSelection
+	}{
+		{"zero target", RouteSpec{Name: "sni-0", Host: "a.example", VPN: "orders"}, RouteSelection{VPN: "orders", Target: DefaultTarget()}},
+		{"default target", RouteSpec{Name: "sni-1", VPN: "orders", Target: DefaultTarget()}, RouteSelection{VPN: "orders", Target: DefaultTarget()}},
+		{"another target, ha mode", RouteSpec{Name: "main", Target: standby}, RouteSelection{Target: standby}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.spec.Selection(); got != tt.want {
+				t.Errorf("Selection() = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
 }

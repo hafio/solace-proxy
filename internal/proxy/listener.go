@@ -254,12 +254,22 @@ func (l *Listener) run() {
 	}
 }
 
-// accept sets the listener deadline and accepts one connection.
+// accept sets the listener deadline and accepts one connection. The interval
+// is read again after the deadline is set: a reload publishes its interval
+// and then calls Wake, which sets the deadline to now, and a loop that had
+// read the old interval just before would put the old deadline over the wake.
+// If the second read still gives the old interval, the publication and the
+// Wake come after this deadline, and the wake stands.
 func (l *Listener) accept() (net.Conn, error) {
-	if err := l.sock.SetDeadline(l.clock.Now().Add(l.interval())); err != nil {
-		return nil, fmt.Errorf("set the accept deadline: %w", err)
+	for {
+		interval := l.interval()
+		if err := l.sock.SetDeadline(l.clock.Now().Add(interval)); err != nil {
+			return nil, fmt.Errorf("set the accept deadline: %w", err)
+		}
+		if l.interval() == interval {
+			return l.sock.Accept()
+		}
 	}
-	return l.sock.Accept()
 }
 
 // serve starts the connection path of one accepted connection on its own

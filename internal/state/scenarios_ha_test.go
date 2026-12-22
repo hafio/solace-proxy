@@ -145,6 +145,22 @@ func TestSC3ConfigReload(t *testing.T) {
 			// signal-lost if it still has no reading.
 			step{at: 3, in: "a1=A/timeout b1=A/timeout", want: "@billing=refuse(signal-lost) billing=refuse(signal-lost)"},
 		)
+		// The round applied first after the reload was asked before it: its
+		// replies say nothing about the added VPN. That is no reading and
+		// not an absence, so nothing blames the SEMP user (SC60).
+		h := newFixture(t, dr11Settings())
+		h.steady("a1=A/Up,Standby b1=A/Standby,Up")
+		h.run(
+			step{at: 1, reload: add, want: "billing=refuse(starting)"},
+			step{at: 3, in: "a1=A/Up,Standby,~ b1=A/Standby,Up,~",
+				want:   "@billing.val=none/none @billing=refuse(signal-lost) @billing.absent=false billing=refuse(signal-lost) orders=dial(a1) audit=dial(b1)",
+				nologs: []string{"ERROR"}},
+		)
+		if got := h.gauge(model.GaugeVPNAbsent, "billing"); got != 0 {
+			t.Errorf("vpn_absent of a VPN that no reply was asked about = %v, want 0", got)
+		}
+		// The next round asks about it.
+		h.run(step{at: 6, in: "a1=A/Up,Standby,Up b1=A/Standby,Up,Standby", want: "@billing=A/B @billing.absent=false billing=dial(a1)"})
 	})
 	t.Run("a route added over an existing VPN", func(t *testing.T) {
 		f := newFixture(t, dr11Settings())

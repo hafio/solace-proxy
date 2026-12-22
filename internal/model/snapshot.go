@@ -87,7 +87,8 @@ func NewSnapshot(d SnapshotData) *Snapshot {
 
 // NewInitialSnapshot builds the snapshot published before the first round:
 // every route is Refuse(starting), the group is warming up and ValidUntil is
-// not set, so it is not checked (design 4.9, R26).
+// not set, so it is not checked (design 4.9, R26). The routes carry no
+// selection: Decide refuses one that does not match with the same reason.
 func NewInitialSnapshot(routes []RouteID) *Snapshot {
 	views := make([]RouteView, len(routes))
 	for i, id := range routes {
@@ -190,24 +191,28 @@ func (s *Snapshot) RouteIndexOf(id RouteID) (RouteIndex, bool) {
 	return i, ok
 }
 
-// NodeAddresses returns a copy of the cached addresses of one node. The dial
-// path uses it instead of Node, which would copy the whole node view.
-func (s *Snapshot) NodeAddresses(id NodeID) (Addresses, bool) {
+// NodeAddresses returns a copy of the cached addresses of one node and the
+// configured node they belong to, both from one entry, so that the caller can
+// tell whether the snapshot's node is the one it knows (E52). The dial path
+// uses it instead of Node, which would copy the whole node view.
+func (s *Snapshot) NodeAddresses(id NodeID) (Addresses, NodeSpec, bool) {
 	i, ok := s.nodeIdx[id]
 	if !ok {
-		return Addresses{}, false
+		return Addresses{}, NodeSpec{}, false
 	}
-	return s.data.Nodes[i].Addresses.clone(), true
+	return s.data.Nodes[i].Addresses.clone(), s.data.Nodes[i].Spec, true
 }
 
 // Decide returns the outcome in force for a new connection on the route with
 // the given id, decided at now (design 4.7, 4.9; R24, R28). i is the index
-// the caller's route table gives the route. Between the swap of the route
-// table and the state store's re-evaluation at a reload commit (design 7), a
-// connection can hold an index of the new table against the old snapshot, so
-// the index is trusted only when the route at i carries id; otherwise the
-// route is found by id (RouteIndexOf), and a snapshot that does not know id at
-// all gives Refuse(starting): the route has no result yet.
+// the caller's route table gives the route and selects what that table says
+// the route selects. The table and the snapshot can be of two configurations
+// around a reload commit (design 7): a connection keeps the table it loaded
+// at the accept through its SNI peek, and the tables are swapped before the
+// state store publishes. So the index is trusted only when the route at i
+// carries id; otherwise the route is found by id (RouteIndexOf). A snapshot
+// that does not know id at all, or knows it as a route that selects something
+// else, gives Refuse(starting): the caller's route has no result here (E52).
 //
 // Past ValidUntil (when it is set) every route is Refuse(signal-lost); this
 // rule comes first, whatever the route. Otherwise the route's own outcome
@@ -216,7 +221,7 @@ func (s *Snapshot) NodeAddresses(id NodeID) (Addresses, bool) {
 //
 // Boundary rules, side by side: the snapshot is past valid_until only strictly
 // after it (R28); a Dial is refused from its deadline itself (R14, R30 point 3).
-func (s *Snapshot) Decide(i RouteIndex, id RouteID, now time.Time) RouteOutcome {
+func (s *Snapshot) Decide(i RouteIndex, id RouteID, selects RouteSelection, now time.Time) RouteOutcome {
 	if v := s.data.Round.ValidUntil; !v.IsZero() && now.After(v) {
 		return RefuseOutcome(ReasonSignalLost)
 	}
@@ -227,6 +232,9 @@ func (s *Snapshot) Decide(i RouteIndex, id RouteID, now time.Time) RouteOutcome 
 			return RefuseOutcome(ReasonStarting)
 		}
 		r = s.data.Routes[idx]
+	}
+	if r.Selects != selects {
+		return RefuseOutcome(ReasonStarting)
 	}
 	return r.Outcome.At(now)
 }

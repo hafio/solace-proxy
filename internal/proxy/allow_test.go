@@ -158,7 +158,7 @@ func TestReloadAppliesANewAllowListToNewConnectionsOnly(t *testing.T) {
 	// The reload: the same bind, a list that leaves loopback out.
 	listeners := append([]model.ListenerSpec(nil), g.cfg.listeners...)
 	listeners[0].AllowSources = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
-	next, err := NewRouteTables(listeners)
+	next, err := NewRouteTables(listeners, g.nodeSpecs())
 	if err != nil {
 		t.Fatalf("NewRouteTables: %v", err)
 	}

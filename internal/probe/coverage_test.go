@@ -388,6 +388,11 @@ func TestPrepareLoadsEverythingAndApplyLoadsNothing(t *testing.T) {
 	if got := e.p.current().s.Probes.Semp.Timeout; got != 2*time.Second {
 		t.Errorf("the probe set in force has timeout %v, want the applied 2s", got)
 	}
+	// The ticker restarted: its first request carries the credential that
+	// Prepare read, which the broker takes; the rotated one it would refuse.
+	if r := e.sink.next(t); r.Nodes[0].P1.Result != model.ResultOK {
+		t.Errorf("the first round after Apply: %+v, want an accepted request", r.Nodes[0].P1)
+	}
 }
 
 // TestReloadWakesTheWatchdog: the watchdog slept for the interval that was in

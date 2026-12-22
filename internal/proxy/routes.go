@@ -10,12 +10,14 @@ import (
 )
 
 // RouteRef names one route of the route table: its index in the order of
-// model.RouteIDs and its id. They are the two arguments of Snapshot.Decide,
-// so the connection path finds its outcome without a map access (design 4.9,
-// 5: a selector is only an index into existing state).
+// model.RouteIDs, its id and what it selects. They are the arguments of
+// Snapshot.Decide, so the connection path finds its outcome without a map
+// access (design 4.9, 5: a selector is only an index into existing state) and
+// takes it only from a snapshot in which the id means the same (E52).
 type RouteRef struct {
-	Index model.RouteIndex
-	ID    model.RouteID
+	Index   model.RouteIndex
+	ID      model.RouteID
+	Selects model.RouteSelection
 }
 
 // RouteDecision is where a route table sends one connection.
@@ -282,27 +284,38 @@ type RouteTables struct {
 	// published as one atomic pointer (design 7 step 3).
 	settings Settings
 
+	// nodes are the configured nodes of the set's configuration. A Dial is
+	// taken only when the snapshot describes its node the same way (E52).
+	nodes map[model.NodeID]model.NodeSpec
+
 	byBind map[string]*RouteTable
 }
 
 // NewRouteTables builds the route tables of a configuration. The route
 // indexes follow model.RouteIDs(listeners), the one definition of the
 // route-table order that the state store uses too (design 11, E52), so an
-// index of these tables finds its route in a snapshot. Nothing of listeners
-// is kept: a later change to it does not reach the tables.
-func NewRouteTables(listeners []model.ListenerSpec) (*RouteTables, error) {
+// index of these tables finds its route in a snapshot. nodes are the
+// configured nodes of the same configuration: a route is dialled only at a
+// node that the snapshot describes the same way (E52). Nothing of listeners
+// or nodes is kept: a later change to them does not reach the tables.
+func NewRouteTables(listeners []model.ListenerSpec, nodes []model.NodeSpec) (*RouteTables, error) {
 	set := &RouteTables{
 		order:  make([]*RouteTable, 0, len(listeners)),
 		byBind: make(map[string]*RouteTable, len(listeners)),
+		nodes:  make(map[model.NodeID]model.NodeSpec, len(nodes)),
+	}
+	for _, n := range nodes {
+		set.nodes[n.ID()] = n
 	}
 	next := 0
 	for i := range listeners {
 		l := listeners[i]
 		// RouteIDs over this one listener is its slice of the whole table.
 		ids := model.RouteIDs(listeners[i : i+1])
+		specs := model.RouteSpecs(listeners[i : i+1])
 		refs := make([]RouteRef, len(ids))
 		for j, id := range ids {
-			refs[j] = RouteRef{Index: model.RouteIndex(next + j), ID: id}
+			refs[j] = RouteRef{Index: model.RouteIndex(next + j), ID: id, Selects: specs[j].Selection()}
 		}
 		next += len(ids)
 		t, err := newRouteTable(l, refs)
@@ -318,6 +331,28 @@ func NewRouteTables(listeners []model.ListenerSpec) (*RouteTables, error) {
 		set.order = append(set.order, t)
 	}
 	return set, nil
+}
+
+// decide returns what a connection on the route gets from snap at now, and for
+// a Dial the addresses of its node. On top of Snapshot.Decide, a Dial of a
+// node that the set does not know, or that snap describes otherwise, is
+// Refuse(starting): the addresses would be of one configuration and the
+// backend port of the other (E52). A nil snap is Refuse(starting) too.
+func (s *RouteTables) decide(snap *model.Snapshot, ref RouteRef,
+	now time.Time) (model.RouteOutcome, model.Addresses) {
+	starting := model.RefuseOutcome(model.ReasonStarting)
+	out := starting
+	if snap != nil {
+		out = snap.Decide(ref.Index, ref.ID, ref.Selects, now)
+	}
+	if !out.IsDial() {
+		return out, model.Addresses{}
+	}
+	addrs, have, _ := snap.NodeAddresses(out.Node)
+	if want, known := s.nodes[out.Node]; !known || want != have {
+		return starting, model.Addresses{}
+	}
+	return out, addrs
 }
 
 // ForBind returns the table of the listener on a bind address, written as

@@ -140,8 +140,11 @@ What exists so far, and what each package must not do:
   order of `model.RouteIDs`; `RouteTable.Decide` turns a peek result into
   a route or a reject reason with the `sni_peek_total` result label.
   `RouteTableStore` publishes the whole set through one atomic pointer,
-  so a reload swaps every table in one step. The package parses no TLS
-  itself.
+  so a reload swaps every table in one step. The tables carry the
+  configured nodes as well: a `Dial` of a node that the snapshot
+  describes otherwise is refused with `starting` (E52), so a backend port
+  and an address are never of two configurations. The package parses no
+  TLS itself.
 - `internal/probe`: asks every node what it is. One `http.Transport` per
   node (no environment proxy, no keep-alive, no compression, no redirects,
   HTTP/1.1, TLS 1.2 or later; name resolution and the handshake run inside
@@ -164,8 +167,8 @@ What exists so far, and what each package must not do:
   a per-node backoff shared by both request kinds; a reload ends it. A
   DNS task refreshes addresses (the last good answer is kept) and a
   watchdog emits synthetic results when nothing was published for
-  `(fall + 1) * interval`. `app` drives it with `New`, `Start`, `Reload`
-  and `Close`; `Close` joins every goroutine. Credentials never reach a
+  `(fall + 1) * interval`. `app` drives it with `New`, `Start`, `Prepare`,
+  `Apply` and `Close`; `Close` joins every goroutine. Credentials never reach a
   log line, an error or a request URL.
 - `internal/state`: pure rule functions plus the store; no I/O, no
   goroutine, no clock but the injected one; the only writer of node, site
@@ -233,11 +236,18 @@ What exists so far, and what each package must not do:
   which calls only what prepare has checked: `state.Store.Reload`,
   `probe.Prober.Apply` (from `Prepare`) and `admin.Logging.Apply`. The config
   and its hash are one atomic pointer (`instance.cur`); the route tables carry
-  their settings and are another, which is all the connection path reads. The
-  accept loops read the interval in force and are woken by `Listener.Wake`;
-  the registry forgets the `connections_open` series of a removed listener
-  (`Registry.SetListeners`). Shutdown step 1 takes the reload lock once, so a
-  reload in flight ends first (E71).
+  their settings and are another. The connection path reads those tables and
+  the state store's snapshot, which follows at `Store.Reload`; a connection
+  whose route selects another VPN or target than the snapshot's route is
+  refused with `starting`. In the commit everything that cannot block runs
+  before the hand-over to the round runner; the wait for removed accept loops
+  is bounded, and a hand-over that lasts longer than that bound is one ERROR.
+  The accept loops read the interval in force and are woken by
+  `Listener.Wake`; their heartbeats are named by the bind. The registry forgets
+  the `connections_open` series of a removed listener
+  (`Registry.SetListeners`). The watcher's first digest is taken before the
+  start reads the files, and the watcher stops once shutdown has started.
+  Shutdown step 1 waits for a reload in flight, at most 10 s (E71).
   `healthcheck` (`health.go`) reads only `admin.bind` from the config
   (`config.AdminBind`) and asks `/readyz`. Two clocks: the control clock also
   decides a connection's route (valid_until and the holds are stamped on it,
@@ -287,7 +297,8 @@ what is in the tree and does not restate the rules.
 `Reload` are serialised by one mutex, and a published snapshot is never
 changed. The store starts no goroutine and owns no timer: the prober owns
 the ticker and the watchdog and hands in every result, the synthetic ones
-included. The watchdog's wait counts from `Snapshot().Round().Published`.
+included. The watchdog's wait counts from `Snapshot().Round().Published`, or
+from a later restart of the ticker.
 
 ### One round
 

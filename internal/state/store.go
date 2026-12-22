@@ -68,19 +68,6 @@ type Deps struct {
 	Settings Settings
 }
 
-// routeSpecs lists the routes of the settings in route-table order, the
-// order of model.RouteIDs (E52).
-func routeSpecs(listeners []model.ListenerSpec) []model.RouteSpec {
-	var out []model.RouteSpec
-	for _, l := range listeners {
-		out = append(out, l.Routes...)
-		if l.SNI != nil && l.SNI.Default != nil {
-			out = append(out, *l.SNI.Default)
-		}
-	}
-	return out
-}
-
 // siteNames lists the sites of the nodes, in the order of their first node.
 func siteNames(nodes []model.NodeSpec) []model.SiteName {
 	var out []model.SiteName
@@ -145,16 +132,13 @@ func (set Settings) Validate() error {
 	}
 	ids := model.RouteIDs(set.Listeners)
 	routes := map[model.RouteID]bool{}
-	for i, r := range routeSpecs(set.Listeners) {
+	for i, r := range model.RouteSpecs(set.Listeners) {
 		id := ids[i]
 		if routes[id] {
 			bad("route %q is configured twice; route names are unique within a listener", id.String())
 		}
 		routes[id] = true
-		t := r.Target
-		if t == (model.Target{}) {
-			t = model.DefaultTarget()
-		}
+		t := r.Selection().Target
 		if t.Node != model.SelectorActive && t.Node != model.SelectorStandby {
 			bad("route %q: target node %q is not active or standby", id.String(), string(t.Node))
 		}
@@ -241,6 +225,7 @@ type vpnState struct {
 // routeState is one entry of the route table.
 type routeState struct {
 	id      model.RouteID
+	selects model.RouteSelection // what the route's settings select, for Snapshot.Decide (E52)
 	sel     Selection
 	outcome model.RouteOutcome
 	target  model.NodeID // the node dialled by the outcome published last
@@ -369,10 +354,13 @@ func (s *Store) applyNode(site *siteState, n *nodeState, r model.RoundResult, ti
 	prev := n.deb.Verdict
 	// A watchdog round, and a real round without an entry for the node,
 	// give a failed U (R28, O5 item 28); the VPN readings are not touched:
-	// they stay kept (design 4.2).
+	// they stay kept (design 4.2). An entry that was asked of another identity
+	// of the node is no entry: the round was closed with the probe set of
+	// before a reload that this store has taken already, and the old address
+	// says nothing about the node that is configured now (R27, E29).
 	sample := FailedSample()
 	n.p1Current, n.p2aCurrent = false, false
-	if nr, ok := r.Node(n.spec.ID()); ok && !r.Synthetic {
+	if nr, ok := r.Node(n.spec.ID()); ok && nr.Spec == n.spec && !r.Synthetic {
 		n.p1, n.p1Current = nr.P1, true
 		n.addresses = nr.Addresses
 		n.backoffUntil = nr.BackoffUntil
@@ -999,7 +987,7 @@ func (s *Store) publish() {
 		})
 	}
 	for _, rt := range s.routes {
-		d.Routes = append(d.Routes, model.RouteView{ID: rt.id, Outcome: rt.outcome})
+		d.Routes = append(d.Routes, model.RouteView{ID: rt.id, Selects: rt.selects, Outcome: rt.outcome})
 	}
 	s.snap.Store(model.NewSnapshot(d))
 	s.gauges()
@@ -1244,9 +1232,10 @@ func (s *Store) install(set Settings, commit time.Time) (changed map[model.NodeI
 	oldRoutes := s.routes
 	s.routes = nil
 	ids := model.RouteIDs(set.Listeners)
-	for i, spec := range routeSpecs(set.Listeners) {
+	for i, spec := range model.RouteSpecs(set.Listeners) {
 		rt := routeState{
 			id:      ids[i],
+			selects: spec.Selection(),
 			sel:     SelectionOf(set.Mode, only, spec),
 			outcome: model.RefuseOutcome(model.ReasonStarting),
 		}

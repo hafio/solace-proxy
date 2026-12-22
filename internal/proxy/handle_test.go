@@ -52,7 +52,7 @@ func TestRouteTablesCarryTheSettings(t *testing.T) {
 	spec.AllowSources = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
 	spec.PortOverride = map[model.NodeID]int{node("a"): 55443}
 	listeners := []model.ListenerSpec{spec}
-	tables, err := NewRouteTables(listeners)
+	tables, err := NewRouteTables(listeners, nil)
 	if err != nil {
 		t.Fatalf("NewRouteTables: %v", err)
 	}
@@ -200,6 +200,160 @@ func TestR24SnapshotIsReadAfterThePeek(t *testing.T) {
 		if got := g.relayedCount("tls"); got != 1 {
 			t.Fatalf("connections_total{relayed} = %v, want 1", got)
 		}
+	})
+}
+
+// TestE52RouteAndOutcomeAreOfOneSelection: around a reload commit a
+// connection can hold the route table of one configuration and the snapshot
+// of the other. Route ids are positions for the SNI routes and fixed for a
+// plain listener, so the same id can select another VPN: such a connection is
+// reset with starting, never dialled to the other route's node (design 7).
+func TestE52RouteAndOutcomeAreOfOneSelection(t *testing.T) {
+	dial := func(name string) model.RouteOutcome { return model.DialOutcome(node(name), time.Time{}, "") }
+	nodes := []model.NodeView{nodeView("a", "127.0.0.1"), nodeView("b", "127.0.0.1")}
+	sni := func(port int, routes ...model.RouteSpec) model.ListenerSpec {
+		l := sniListener("tls", bindSNI, port, 30*time.Second)
+		l.Routes = routes
+		return l
+	}
+	t.Run("a reload during the peek puts a route above", func(t *testing.T) {
+		g := newPathRig(t, func(c *pathConfig, port int) {
+			c.nodes = nodes
+			c.listeners = []model.ListenerSpec{sni(port, model.RouteSpec{Name: "sni-0", Host: hostSNI, VPN: "orders"})}
+		})
+		c := g.connect(bindSNI)
+		g.awaitPeeks("tls", 1)
+		// The old table gives the client tls/sni-0, which is billing now.
+		g.swap(sni(backendPort(g.backend),
+			model.RouteSpec{Name: "sni-0", Host: "billing.example.com", VPN: "billing"},
+			model.RouteSpec{Name: "sni-1", Host: hostSNI, VPN: "orders"}))
+		g.publish(time.Time{}, dial("b"), dial("a"))
+		write(t, c, string(hello(t, hostSNI)))
+		g.reset(c)
+		g.rejected("tls", 1, map[model.RejectReason]float64{model.RejectStarting: 1})
+		if n := len(g.dialer.dials()); n != 0 {
+			t.Fatalf("%d dials for a connection whose route moved during its peek, want none", n)
+		}
+		// The client comes again and is routed by the new configuration.
+		h := hello(t, hostSNI)
+		again := g.connect(bindSNI)
+		write(t, again, string(h))
+		up := g.upstream()
+		if got := read(t, up, len(h)); got != string(h) {
+			t.Fatal("the upstream did not get the peeked hello unchanged")
+		}
+		g.relays(again, up)
+	})
+	t.Run("new tables beside the old snapshot", func(t *testing.T) {
+		plain := func(port int, vpn model.VPNName) model.ListenerSpec {
+			l := plainListener("smf", bindPlain, port)
+			l.Routes[0].VPN = vpn
+			return l
+		}
+		g := newPathRig(t, func(c *pathConfig, port int) {
+			c.nodes = nodes
+			c.listeners = []model.ListenerSpec{plain(port, "orders")}
+		})
+		status := func() model.RouteOutcome { return g.h.ListenerStatuses()[0].Routes[0].Outcome }
+		if o := status(); !o.IsDial() {
+			t.Fatalf("outcome before the reload = %+v, want the Dial", o)
+		}
+		g.swap(plain(backendPort(g.backend), "billing"))
+		g.reset(g.connect(bindPlain))
+		g.rejected("smf", 1, map[model.RejectReason]float64{model.RejectStarting: 1})
+		if n := len(g.dialer.dials()); n != 0 {
+			t.Fatalf("%d dials on the snapshot of the old configuration, want none", n)
+		}
+		// /status shows what the connection got.
+		if o := status(); o != model.RefuseOutcome(model.ReasonStarting) {
+			t.Fatalf("outcome beside the old snapshot = %+v, want Refuse(starting)", o)
+		}
+		g.publish(time.Time{}, dial("b"))
+		if o := status(); !o.IsDial() || o.Node != node("b") {
+			t.Fatalf("outcome of the new snapshot = %+v, want Dial(dc1/b)", o)
+		}
+		g.relays(g.connect(bindPlain), g.upstream())
+	})
+}
+
+// TestE52ADialOfAChangedNodeIsRefused: a reload can change a node's identity
+// while its routes select the same. The tables give the backend port and the
+// snapshot the addresses, so around the commit a Dial of such a node would mix
+// the two configurations: the connection is reset with starting.
+func TestE52ADialOfAChangedNodeIsRefused(t *testing.T) {
+	dialA := model.DialOutcome(node("a"), time.Time{}, "")
+	nodeA := func(host, probeHost string) []model.NodeView {
+		v := nodeView("a", "127.0.0.1")
+		v.Spec.Host, v.Spec.ProbeHost = host, probeHost
+		return []model.NodeView{v}
+	}
+	refused := func(g *pathRig, c *net.TCPConn, listener string) {
+		t.Helper()
+		g.reset(c)
+		g.rejected(listener, 1, map[model.RejectReason]float64{model.RejectStarting: 1})
+		if n := len(g.dialer.dials()); n != 0 {
+			t.Fatalf("%d dials across two configurations of the node, want none", n)
+		}
+	}
+	t.Run("a reload during the peek moves the node and its port override", func(t *testing.T) {
+		g := newPathRig(t, func(c *pathConfig, port int) {
+			c.nodes = nodeA("old.example.test", "")
+			l := sniListener("tls", bindSNI, port, 30*time.Second)
+			l.PortOverride = map[model.NodeID]int{node("a"): 1}
+			c.listeners = []model.ListenerSpec{l}
+		})
+		c := g.connect(bindSNI)
+		g.awaitPeeks("tls", 1)
+		g.cfg.nodes = nodeA("new.example.test", "")
+		g.swap(sniListener("tls", bindSNI, backendPort(g.backend), 30*time.Second))
+		g.publish(time.Time{}, dialA)
+		write(t, c, string(hello(t, hostSNI)))
+		refused(g, c, "tls")
+		// The client comes again and is routed by the new configuration.
+		h := hello(t, hostSNI)
+		again := g.connect(bindSNI)
+		write(t, again, string(h))
+		up := g.upstream()
+		if got := read(t, up, len(h)); got != string(h) {
+			t.Fatal("the upstream did not get the peeked hello unchanged")
+		}
+		g.relays(again, up)
+	})
+	for _, tc := range []struct {
+		name        string
+		host, probe string
+	}{
+		{"new tables beside the old snapshot", "new.example.test", "probe-a.example.test"},
+		{"only the probe host differs on a shared data host", "data.example.test", "probe-b.example.test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oldHost := "old.example.test"
+			if tc.host == "data.example.test" {
+				oldHost = tc.host
+			}
+			g := newPathRig(t, func(c *pathConfig, port int) {
+				c.nodes = nodeA(oldHost, "probe-a.example.test")
+				c.listeners = []model.ListenerSpec{plainListener("smf", bindPlain, port)}
+			})
+			status := func() model.RouteOutcome { return g.h.ListenerStatuses()[0].Routes[0].Outcome }
+			g.cfg.nodes = nodeA(tc.host, tc.probe)
+			g.swap(plainListener("smf", bindPlain, backendPort(g.backend)))
+			refused(g, g.connect(bindPlain), "smf")
+			// /status shows what the connection got.
+			if o := status(); o != model.RefuseOutcome(model.ReasonStarting) {
+				t.Fatalf("outcome beside the old snapshot = %+v, want Refuse(starting)", o)
+			}
+			g.publish(time.Time{}, dialA)
+			if o := status(); !o.IsDial() || o.Node != node("a") {
+				t.Fatalf("outcome of the new snapshot = %+v, want Dial(dc1/a)", o)
+			}
+			g.relays(g.connect(bindPlain), g.upstream())
+		})
+	}
+	t.Run("a node the tables do not know", func(t *testing.T) {
+		g := newPathRig(t, nil)
+		g.publish(time.Time{}, model.DialOutcome(node("ghost"), time.Time{}, ""))
+		refused(g, g.connect(bindPlain), "smf")
 	})
 }
 
@@ -809,8 +963,10 @@ func TestCloseFailed(t *testing.T) {
 }
 
 func TestConcurrentConnectionsEachRelayAndRelease(t *testing.T) {
-	g := newPathRig(t, nil)
 	const n = 16
+	// Every dial can be under way at once: with fewer slots than connections
+	// a slow machine would see one refused with dial-slots.
+	g := newPathRig(t, func(c *pathConfig, _ int) { c.settings.Limits.MaxDialsPerNode = n })
 	clients := make([]*net.TCPConn, n)
 	for i := range clients {
 		clients[i] = g.connect(bindPlain)

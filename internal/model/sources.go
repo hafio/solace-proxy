@@ -55,7 +55,8 @@ type ReloadStatus struct {
 	// ConfigHash is config.Hash of the config file that the reload read
 	// (the rejected file, for a rejected reload): the bytes of the config
 	// file only, never the watcher's digest and never a content (E67). Empty
-	// when no reload has run.
+	// when no reload has run, and when the file could not be read or did not
+	// parse (it may hold a pasted secret).
 	ConfigHash string
 }
 

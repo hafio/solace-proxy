@@ -221,9 +221,11 @@ func TestInitialSnapshot(t *testing.T) {
 		}
 	}
 	// Long after the start, with no valid_until, every route still says starting.
-	got := s.Decide(0, ids[0], t0().Add(240*time.Hour))
-	if got != RefuseOutcome(ReasonStarting) {
-		t.Errorf("Decide() = %+v; want Refuse(starting)", got)
+	// The initial routes carry no selection, and no table needs one to match.
+	for _, sel := range []RouteSelection{{}, {VPN: "orders", Target: DefaultTarget()}} {
+		if got := s.Decide(0, ids[0], sel, t0().Add(240*time.Hour)); got != RefuseOutcome(ReasonStarting) {
+			t.Errorf("Decide(%+v) = %+v; want Refuse(starting)", sel, got)
+		}
 	}
 	if empty := NewInitialSnapshot(nil); empty.RouteCount() != 0 {
 		t.Error("an initial snapshot of no routes must be empty")
@@ -238,12 +240,13 @@ func TestSnapshotDecide(t *testing.T) {
 	dialID := RouteID{Listener: "l", Route: "dial"}
 	plainID := RouteID{Listener: "l", Route: "plain"}
 	refuseID := RouteID{Listener: "l", Route: "refuse"}
+	orders := RouteSelection{VPN: "orders", Target: DefaultTarget()}
 	d := SnapshotData{
 		Round: Round{ValidUntil: valid},
 		Routes: []RouteView{
-			{ID: dialID, Outcome: DialOutcome(a1(), deadline, ReasonHAConflict)},
-			{ID: plainID, Outcome: DialOutcome(a1(), time.Time{}, "")},
-			{ID: refuseID, Outcome: RefuseOutcome(ReasonNoneActive)},
+			{ID: dialID, Selects: orders, Outcome: DialOutcome(a1(), deadline, ReasonHAConflict)},
+			{ID: plainID, Selects: orders, Outcome: DialOutcome(a1(), time.Time{}, "")},
+			{ID: refuseID, Selects: orders, Outcome: RefuseOutcome(ReasonNoneActive)},
 		},
 	}
 	s := NewSnapshot(d)
@@ -273,8 +276,34 @@ func TestSnapshotDecide(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := s.Decide(tt.idx, tt.id, tt.now); got != tt.want {
+			if got := s.Decide(tt.idx, tt.id, orders, tt.now); got != tt.want {
 				t.Errorf("Decide(%d, %v) = %+v, want %+v", tt.idx, tt.id, got, tt.want)
+			}
+		})
+	}
+	// E52: the id is the same and what it selects is not, as when a reload
+	// moves the SNI routes, which are named by position. The caller's route
+	// has no result in this snapshot, whatever the outcome of the other one.
+	standby := RouteSelection{VPN: "orders", Target: Target{Site: "active", Node: SelectorStandby}}
+	other := []struct {
+		name    string
+		idx     RouteIndex
+		id      RouteID
+		selects RouteSelection
+		now     time.Time
+		want    RouteOutcome
+	}{
+		{"another VPN at the index", 1, plainID, RouteSelection{VPN: "billing", Target: DefaultTarget()}, valid, RefuseOutcome(ReasonStarting)},
+		{"another target at the index", 1, plainID, standby, valid, RefuseOutcome(ReasonStarting)},
+		{"no VPN at the index", 1, plainID, RouteSelection{Target: DefaultTarget()}, valid, RefuseOutcome(ReasonStarting)},
+		{"another target, found by id", 0, plainID, standby, valid, RefuseOutcome(ReasonStarting)},
+		{"a refusal of another selection", 2, refuseID, standby, valid, RefuseOutcome(ReasonStarting)},
+		{"past valid_until: the backstop first", 1, plainID, standby, valid.Add(time.Nanosecond), RefuseOutcome(ReasonSignalLost)},
+	}
+	for _, tt := range other {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := s.Decide(tt.idx, tt.id, tt.selects, tt.now); got != tt.want {
+				t.Errorf("Decide(%d, %v, %+v) = %+v, want %+v", tt.idx, tt.id, tt.selects, got, tt.want)
 			}
 		})
 	}
@@ -283,15 +312,18 @@ func TestSnapshotDecide(t *testing.T) {
 func TestSnapshotNodeAddresses(t *testing.T) {
 	s := NewSnapshot(sampleData())
 	want := netip.MustParseAddr("192.0.2.10")
-	got, ok := s.NodeAddresses(a1())
+	got, spec, ok := s.NodeAddresses(a1())
 	if !ok || len(got.Host) != 1 || got.Host[0] != want {
 		t.Fatalf("NodeAddresses(a1) = %+v, %v", got, ok)
 	}
+	if spec != sampleData().Nodes[0].Spec {
+		t.Errorf("NodeAddresses(a1) gives the node %+v, want the one the addresses belong to", spec)
+	}
 	got.Host[0] = netip.MustParseAddr("198.51.100.9")
-	if again, _ := s.NodeAddresses(a1()); again.Host[0] != want {
+	if again, _, _ := s.NodeAddresses(a1()); again.Host[0] != want {
 		t.Error("NodeAddresses must return a copy")
 	}
-	if _, ok := s.NodeAddresses(NodeID{Site: "site-z", Name: "z1"}); ok {
+	if _, _, ok := s.NodeAddresses(NodeID{Site: "site-z", Name: "z1"}); ok {
 		t.Error("NodeAddresses must report false for an unknown node")
 	}
 }

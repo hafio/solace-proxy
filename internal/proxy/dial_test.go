@@ -140,8 +140,9 @@ func TestDialRefusedByTheNode(t *testing.T) {
 }
 
 func TestDialOfANodeWithoutAddressFails(t *testing.T) {
-	g := newPathRig(t, nil)
-	g.publish(time.Time{}, model.DialOutcome(node("ghost"), time.Time{}, ""))
+	g := newPathRig(t, func(c *pathConfig, _ int) {
+		c.nodes = []model.NodeView{nodeView("a")}
+	})
 	g.reset(g.connect(bindPlain))
 	g.rejected("smf", 1, map[model.RejectReason]float64{model.RejectDialFailed: 1})
 	if got := g.dialErrors("smf", model.DialOther); got != 1 {

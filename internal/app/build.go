@@ -119,6 +119,10 @@ func start(ctx context.Context, p Process) (*instance, error) {
 	if err := p.validate(); err != nil {
 		return nil, err
 	}
+	// The watcher's first digest is taken before the files are read: a change
+	// during the start is then a change at a poll (design 7). A file that
+	// cannot be read here leaves no digest, and the start says why below.
+	first, _ := takeDigest(p, "")
 	raw, err := p.ReadFile(p.ConfigPath)
 	if err != nil {
 		return nil, fmt.Errorf("app: cannot read the config file %q: %w; check the path given with --config and that the file is mounted", p.ConfigPath, err)
@@ -130,15 +134,17 @@ func start(ctx context.Context, p Process) (*instance, error) {
 	if _, err := config.ResolveFiles(cfg, p.Files); err != nil {
 		return nil, fmt.Errorf("%w\napp: a file that the config file %q names cannot be read; fix every line above and start again", err, p.ConfigPath)
 	}
-	return up(ctx, p, cfg, config.Hash(raw))
+	return up(ctx, p, cfg, config.Hash(raw), first)
 }
 
 // up brings the pieces up in order. When a stage fails the pieces already up
-// are taken down again and the error says which stage failed.
-func up(ctx context.Context, p Process, cfg *config.Config, hash string) (*instance, error) {
+// are taken down again and the error says which stage failed. first is the
+// digest of the files that cfg was read from.
+func up(ctx context.Context, p Process, cfg *config.Config, hash string, first seen) (*instance, error) {
 	a := &instance{p: p, ctx: ctx, adminErr: make(chan error, 1), adminDone: make(chan struct{})}
 	a.cur.Store(&loaded{cfg: cfg, hash: hash})
 	a.rl = newReloader(a)
+	a.rl.applied, a.rl.haveApplied = first.d, first.ok
 	for _, s := range a.steps(ctx) {
 		if err := s.run(); err != nil {
 			// The pieces that are up come down again; the start's own error is
@@ -216,7 +222,7 @@ func (a *instance) openState() (err error) {
 }
 
 func (a *instance) openTables() error {
-	tables, err := proxy.NewRouteTables(a.conf().Listeners)
+	tables, err := proxy.NewRouteTables(a.conf().Listeners, a.conf().Nodes())
 	if err != nil {
 		return err
 	}
@@ -407,7 +413,9 @@ func (a *instance) startLoops() error {
 
 // listenerOptions are the options of the accept loop of one bound socket.
 // The loop reads the interval in force before every accept, so a reload that
-// lowers probes.interval reaches it (design 7, 8).
+// lowers probes.interval reaches it (design 7, 8). Its heartbeat is named by
+// the bind, which is the identity of the socket: a reload that renames or
+// swaps listeners keeps the loop.
 func (a *instance) listenerOptions(spec model.ListenerSpec, sock proxy.Socket) proxy.ListenerOptions {
 	return proxy.ListenerOptions{
 		Socket:       sock,
@@ -415,7 +423,7 @@ func (a *instance) listenerOptions(spec model.ListenerSpec, sock proxy.Socket) p
 		Clock:        a.p.WallClock,
 		Logger:       a.base,
 		Limiter:      a.logging.Limiter(),
-		Heartbeat:    model.NewHeartbeat("accept-"+string(spec.Name), a.p.Clock),
+		Heartbeat:    model.NewHeartbeat("accept-"+spec.Bind, a.p.Clock),
 		IntervalFunc: a.probeInterval,
 		Handle:       a.handler.Handle,
 	}

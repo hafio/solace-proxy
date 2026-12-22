@@ -224,7 +224,7 @@ func newPathRig(t *testing.T, change func(c *pathConfig, port int)) *pathRig {
 	}
 	var log *slog.Logger
 	log, g.log = newTestLog(g.cfg.level)
-	tables, err := NewRouteTables(g.cfg.listeners)
+	tables, err := NewRouteTables(g.cfg.listeners, g.nodeSpecs())
 	if err != nil {
 		t.Fatalf("NewRouteTables: %v", err)
 	}
@@ -285,15 +285,40 @@ func (g *pathRig) wait() {
 // of model.RouteIDs, the last one standing for the routes after it.
 func (g *pathRig) snapshot(validUntil time.Time, outcomes ...model.RouteOutcome) *model.Snapshot {
 	ids := model.RouteIDs(g.cfg.listeners)
+	specs := model.RouteSpecs(g.cfg.listeners)
 	views := make([]model.RouteView, len(ids))
 	for i, id := range ids {
-		views[i] = model.RouteView{ID: id, Outcome: outcomes[min(i, len(outcomes)-1)]}
+		views[i] = model.RouteView{ID: id, Selects: specs[i].Selection(), Outcome: outcomes[min(i, len(outcomes)-1)]}
 	}
 	return model.NewSnapshot(model.SnapshotData{
 		Round:  model.Round{Number: 1, ValidUntil: validUntil},
 		Nodes:  g.cfg.nodes,
 		Routes: views,
 	})
+}
+
+// swap makes listeners the configuration in force for the connection path, as
+// the first step of a reload commit does: the new tables stand beside the old
+// snapshot until the test publishes one (design 7).
+func (g *pathRig) swap(listeners ...model.ListenerSpec) {
+	g.t.Helper()
+	tables, err := NewRouteTables(listeners, g.nodeSpecs())
+	if err != nil {
+		g.t.Fatalf("NewRouteTables: %v", err)
+	}
+	g.cfg.listeners = listeners
+	g.store.Swap(tables.WithSettings(g.cfg.settings))
+}
+
+// nodeSpecs returns the configured nodes behind the rig's node views, which
+// the route tables carry: the tables and the snapshots built from one cfg.nodes
+// describe every node the same way.
+func (g *pathRig) nodeSpecs() []model.NodeSpec {
+	specs := make([]model.NodeSpec, len(g.cfg.nodes))
+	for i, n := range g.cfg.nodes {
+		specs[i] = n.Spec
+	}
+	return specs
 }
 
 // publish makes a new snapshot the current one.

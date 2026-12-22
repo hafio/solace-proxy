@@ -29,6 +29,10 @@ const staleFactor = 10
 // logComponent is the `component` attribute of the endpoint's log lines.
 const logComponent = "admin"
 
+// statusTries is how often /status reads its sources at most while they change
+// under it.
+const statusTries = 3
+
 // Server timeouts and limits (design 9). The write timeout does not bound a
 // pprof profile or trace: net/http/pprof extends the deadline by the seconds
 // the client asks for.
@@ -250,13 +254,21 @@ func (s *Server) readyz(w http.ResponseWriter) {
 func (s *Server) status(w http.ResponseWriter) {
 	now := s.d.Clock.Now()
 	header := s.d.Status.StatusHeader()
-	snap := s.d.Snapshots.Snapshot()
-	ls := s.d.Listeners.ListenerStatuses()
-	if again := s.d.Snapshots.Snapshot(); again != snap {
-		// A round or a reload was published while the listener statuses (which
-		// read the snapshot themselves) were taken: read both once more, so
-		// that the answer does not mix two rounds.
-		snap, ls = again, s.d.Listeners.ListenerStatuses()
+	var snap *model.Snapshot
+	var ls []model.ListenerStatus
+	for try := 1; ; try++ {
+		snap = s.d.Snapshots.Snapshot()
+		ls = s.d.Listeners.ListenerStatuses()
+		// A round or a reload can be published while the listener statuses
+		// (which read the snapshot themselves) are taken: read all three
+		// again, so that the answer does not mix two rounds or two
+		// configurations. The tries are bounded, so that a run of reloads
+		// cannot hold a request.
+		again := s.d.Status.StatusHeader()
+		if try == statusTries || (again.ConfigHash == header.ConfigHash && s.d.Snapshots.Snapshot() == snap) {
+			break
+		}
+		header = again
 	}
 	doc := buildStatus(header, snap, ls, now)
 	writeJSON(w, http.StatusOK, doc, true)

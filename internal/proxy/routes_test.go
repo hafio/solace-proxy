@@ -16,6 +16,15 @@ func sniRoute(name, host string) model.RouteSpec {
 	return model.RouteSpec{Name: model.RouteName(name), Host: host, VPN: "orders", Target: model.DefaultTarget()}
 }
 
+// ordersRef is the route table's entry of a route that sniRoute built.
+func ordersRef(index int, listener, route string) RouteRef {
+	return RouteRef{
+		Index:   model.RouteIndex(index),
+		ID:      model.RouteID{Listener: model.ListenerName(listener), Route: model.RouteName(route)},
+		Selects: model.RouteSelection{VPN: "orders", Target: model.DefaultTarget()},
+	}
+}
+
 // sniRouteListener returns a tcps listener with an sni block: the two
 // policies, the default route (nil for none) and the SNI routes.
 func sniRouteListener(name, bind string, noSNI, unknownSNI model.SNIAction, def *model.RouteSpec,
@@ -37,7 +46,7 @@ func routePlainListener(name, bind string) model.ListenerSpec {
 // routeTableFor builds the tables of listeners and returns the one on bind.
 func routeTableFor(t testing.TB, bind string, listeners ...model.ListenerSpec) *RouteTable {
 	t.Helper()
-	tables, err := NewRouteTables(listeners)
+	tables, err := NewRouteTables(listeners, nil)
 	if err != nil {
 		t.Fatalf("NewRouteTables: %v", err)
 	}
@@ -57,7 +66,7 @@ func TestRouteTableSingleRoute(t *testing.T) {
 		t.Errorf("SNI %v, peek timeout %v, listener %q, bind %q; want a plain table of orders-smf on %s",
 			table.SNI(), table.PeekTimeout(), table.Listener(), table.Bind(), bind)
 	}
-	want := RouteDecision{Route: RouteRef{Index: 0, ID: model.RouteID{Listener: "orders-smf", Route: "main"}}}
+	want := RouteDecision{Route: ordersRef(0, "orders-smf", "main")}
 	for _, p := range []PeekResult{{}, {Kind: HelloSNI, ServerName: "x.a.b"}, {Kind: HelloNoSNI}, {Kind: HelloTimeout}} {
 		if got := table.Decide(p); got != want || !got.Routed() {
 			t.Errorf("Decide(kind %d) = %+v, want the single route %+v", p.Kind, got, want)
@@ -160,8 +169,8 @@ func TestSNILower(t *testing.T) {
 func TestRouteTablePolicies(t *testing.T) {
 	const bind = "0.0.0.0:55443"
 	def := sniRoute("fallback", "")
-	fallback := RouteRef{Index: 1, ID: model.RouteID{Listener: "tls-shared", Route: "fallback"}}
-	orders := RouteRef{Index: 0, ID: model.RouteID{Listener: "tls-shared", Route: "orders"}}
+	fallback := ordersRef(1, "tls-shared", "fallback")
+	orders := ordersRef(0, "tls-shared", "orders")
 
 	for _, noSNI := range model.AllSNIActions() {
 		for _, unknownSNI := range model.AllSNIActions() {
@@ -224,9 +233,12 @@ func TestRouteTablePolicies(t *testing.T) {
 
 // TestRouteTablesFollowRouteIDs checks that the indexes of the tables are
 // the positions of model.RouteIDs, the one definition of the route-table
-// order, so that an index finds its route in a snapshot (design 5, 11).
+// order, so that an index finds its route in a snapshot (design 5, 11), and
+// that each entry carries what its route selects, the SNI default included
+// (E52).
 func TestRouteTablesFollowRouteIDs(t *testing.T) {
 	def := sniRoute("fallback", "")
+	def.VPN, def.Target = "fallback-vpn", model.Target{Site: "standby", Node: model.SelectorActive}
 	listeners := []model.ListenerSpec{
 		routePlainListener("orders-smf", "0.0.0.0:55555"),
 		sniRouteListener("tls-shared", "0.0.0.0:55443", model.SNIDefault, model.SNIReject, &def,
@@ -235,7 +247,9 @@ func TestRouteTablesFollowRouteIDs(t *testing.T) {
 			sniRoute("audit", "audit.msg.example.com")),
 		routePlainListener("audit-smf", "0.0.0.0:55556"),
 	}
-	tables, err := NewRouteTables(listeners)
+	// Without a VPN and with the zero target, which is the default one.
+	listeners[3].Routes[0].VPN, listeners[3].Routes[0].Target = "", model.Target{}
+	tables, err := NewRouteTables(listeners, nil)
 	if err != nil {
 		t.Fatalf("NewRouteTables: %v", err)
 	}
@@ -258,10 +272,20 @@ func TestRouteTablesFollowRouteIDs(t *testing.T) {
 	if len(got) != len(ids) {
 		t.Fatalf("%d routes in the tables, model.RouteIDs has %d", len(got), len(ids))
 	}
+	orders := model.RouteSelection{VPN: "orders", Target: model.DefaultTarget()}
+	selects := []model.RouteSelection{
+		orders, orders, orders,
+		{VPN: "fallback-vpn", Target: model.Target{Site: "standby", Node: model.SelectorActive}},
+		orders,
+		{Target: model.DefaultTarget()},
+	}
 	snap := model.NewInitialSnapshot(ids)
 	for i, ref := range got {
 		if int(ref.Index) != i || ref.ID != ids[i] {
 			t.Errorf("route %d is %v at index %d, want %v", i, ref.ID, ref.Index, ids[i])
+		}
+		if ref.Selects != selects[i] {
+			t.Errorf("route %d selects %+v, want %+v", i, ref.Selects, selects[i])
 		}
 		if view, ok := snap.Route(ref.Index); !ok || view.ID != ref.ID {
 			t.Errorf("index %d of the snapshot is %v, the table says %v", ref.Index, view.ID, ref.ID)
@@ -273,9 +297,8 @@ func TestRouteTablesFollowRouteIDs(t *testing.T) {
 		t.Errorf("SNI %v with peek timeout %v, want an SNI table with 5s", shared.SNI(), shared.PeekTimeout())
 	}
 	// The SNI default comes after the listener's routes: index 3 here.
-	wantDefault := RouteRef{Index: 3, ID: model.RouteID{Listener: "tls-shared", Route: "fallback"}}
-	if d := shared.Decide(PeekResult{Kind: HelloNoSNI}); d.Route != wantDefault {
-		t.Errorf("the default policy gives %+v, want %+v", d.Route, wantDefault)
+	if d := shared.Decide(PeekResult{Kind: HelloNoSNI}); d.Route != got[3] || d.Route.ID.Route != "fallback" {
+		t.Errorf("the default policy gives %+v, want %+v", d.Route, got[3])
 	}
 	if d := shared.Decide(PeekResult{Kind: HelloSNI, ServerName: "eu.pay.example.com"}); d.Route != got[2] {
 		t.Errorf("the wildcard route is %+v, want %+v", d.Route, got[2])
@@ -378,7 +401,7 @@ func TestRouteTablesBuildErrors(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			tables, err := NewRouteTables(tc.listeners)
+			tables, err := NewRouteTables(tc.listeners, nil)
 			if err == nil {
 				t.Fatal("the build succeeded")
 			}
@@ -405,11 +428,11 @@ func TestRouteTableStore(t *testing.T) {
 		t.Error("the empty set has a table")
 	}
 
-	first, err := NewRouteTables([]model.ListenerSpec{routePlainListener("orders-smf", "0.0.0.0:55555")})
+	first, err := NewRouteTables([]model.ListenerSpec{routePlainListener("orders-smf", "0.0.0.0:55555")}, nil)
 	if err != nil {
 		t.Fatalf("NewRouteTables: %v", err)
 	}
-	second, err := NewRouteTables(nil)
+	second, err := NewRouteTables(nil, nil)
 	if err != nil {
 		t.Fatalf("NewRouteTables: %v", err)
 	}
@@ -432,7 +455,7 @@ func TestRouteTableStoreConcurrentSwap(t *testing.T) {
 	const bind = "0.0.0.0:55443"
 	generation := func(route string) *RouteTables {
 		tables, err := NewRouteTables([]model.ListenerSpec{sniRouteListener("tls-shared", bind,
-			model.SNIReject, model.SNIReject, nil, sniRoute(route, "orders.msg.example.com"))})
+			model.SNIReject, model.SNIReject, nil, sniRoute(route, "orders.msg.example.com"))}, nil)
 		if err != nil {
 			t.Fatalf("NewRouteTables: %v", err)
 		}

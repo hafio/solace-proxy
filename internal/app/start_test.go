@@ -164,7 +164,7 @@ func TestBindFailuresTakeDownWhatWasBound(t *testing.T) {
 			t.Fatal(err)
 		}
 		cfg.Listeners[0].Bind = "" // Parse never lets this through; the accept loop refuses it
-		_, err = up(context.Background(), r.proc, cfg, "hash")
+		_, err = up(context.Background(), r.proc, cfg, "hash", seen{})
 		if err == nil || !strings.Contains(err.Error(), "start failed at accept loops") || !strings.Contains(err.Error(), `listener "smf"`) {
 			t.Fatalf("error = %v", err)
 		}
@@ -179,7 +179,7 @@ func TestBindFailuresTakeDownWhatWasBound(t *testing.T) {
 			t.Fatal(err)
 		}
 		cfg.Listeners[1].Bind = "" // Parse never lets this through; the accept loop refuses it
-		_, err = up(context.Background(), r.proc, cfg, "hash")
+		_, err = up(context.Background(), r.proc, cfg, "hash", seen{})
 		if err == nil || !strings.Contains(err.Error(), "start failed at accept loops") || !strings.Contains(err.Error(), `listener "smf2"`) {
 			t.Fatalf("error = %v", err)
 		}
@@ -227,7 +227,7 @@ func TestStagesThatParseNeverFailsStillStopTheStart(t *testing.T) {
 				t.Fatal(err)
 			}
 			c.mutate(cfg)
-			a, err := up(context.Background(), r.proc, cfg, "hash")
+			a, err := up(context.Background(), r.proc, cfg, "hash", seen{})
 			if err == nil || a != nil || !strings.Contains(err.Error(), "start failed at "+c.stage) {
 				t.Fatalf("up = %v, %v, want a failure at %s", a, err, c.stage)
 			}
@@ -519,8 +519,9 @@ func TestTheCAFileIsReadThroughTheFileSeam(t *testing.T) {
 		r := newRig(t, cfg)
 		pem := testCAPEM(t)
 		var reads atomic.Int64
-		r.proc.Files.File = func(string) ([]byte, error) {
-			if reads.Add(1) > 1 {
+		r.proc.Files.File = func(path string) ([]byte, error) {
+			// The watcher's digest and the config load read the CA first.
+			if path == ca && reads.Add(1) > 2 {
 				return nil, errors.New("seam went away")
 			}
 			return pem, nil

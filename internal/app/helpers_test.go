@@ -388,11 +388,18 @@ func get(t *testing.T, a *instance, path string) (int, string) {
 // round feeds one round result into the instance as the prober would: the
 // state of each node is A (active), N (not active) or U (the request failed).
 func round(a *instance, n uint64, a1, a2 string) {
-	tick := testkit.DefaultStart().Add(time.Duration(n) * a.conf().Probes.Interval)
-	a.sink(model.RoundResult{Number: n, Tick: tick, Nodes: []model.NodeResult{
-		nodeResult("a1", a1, tick),
-		nodeResult("a2", a2, tick),
-	}})
+	cfg := a.conf()
+	tick := testkit.DefaultStart().Add(time.Duration(n) * cfg.Probes.Interval)
+	nodes := []model.NodeResult{nodeResult("a1", a1, tick), nodeResult("a2", a2, tick)}
+	for i := range nodes {
+		// The store takes an answer only of the node as it is configured.
+		for _, spec := range cfg.Nodes() {
+			if spec.ID() == nodes[i].Node {
+				nodes[i].Spec = spec
+			}
+		}
+	}
+	a.sink(model.RoundResult{Number: n, Tick: tick, Nodes: nodes})
 }
 
 // nodeAddr is the address that round() reports for a node: 192.0.2.1 for a1

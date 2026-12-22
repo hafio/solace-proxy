@@ -102,7 +102,7 @@ func FuzzPeek(f *testing.F) {
 	def := sniRoute("fallback", "")
 	listener := sniRouteListener("tls-shared", "0.0.0.0:55443", model.SNIReject, model.SNIDefault, &def,
 		sniRoute("orders", host), sniRoute("payments", "*.pay.example.test"))
-	tables, err := NewRouteTables([]model.ListenerSpec{listener})
+	tables, err := NewRouteTables([]model.ListenerSpec{listener}, nil)
 	if err != nil {
 		f.Fatalf("build the route table: %v", err)
 	}

@@ -390,7 +390,7 @@ func (r *runner) closeRound() {
 		if ns.removed {
 			continue
 		}
-		nr := model.NodeResult{Node: ns.spec.ID(), Addresses: ns.addrs.snapshot(), HasP2a: rd.mode == model.ModeDR}
+		nr := model.NodeResult{Node: ns.spec.ID(), Spec: ns.spec, Addresses: ns.addrs.snapshot(), HasP2a: rd.mode == model.ModeDR}
 		if ns.bo.active {
 			nr.BackoffUntil = ns.bo.until
 		}
@@ -594,7 +594,11 @@ func (r *runner) dropNode(ns *nodeState) {
 	}
 }
 
-// reload applies a loaded config (design 4.2, 7, E38).
+// reload applies a loaded config (design 4.2, 7, E38). When it restarts the
+// ticker, the config, the new schedule and the count of restarts are
+// published in one critical section and the watchdog is woken after it, so
+// the watchdog sees all of them or none, and a mark that it decided on the
+// old ones is refused (Prober.mark).
 func (r *runner) reload(rq reloadReq) {
 	old := r.cfg
 	r.cfg = rq.cfg
@@ -605,9 +609,28 @@ func (r *runner) reload(rq reloadReq) {
 			r.endBackoff(ns, "the configuration was reloaded")
 		}
 	}
+	op, np := old.s.Probes, rq.cfg.s.Probes
+	restart := op.Interval != np.Interval || op.Rise != np.Rise || op.Fall != np.Fall || op.Semp.Timeout != np.Semp.Timeout
+	// The last round of the store. Rounds come from this goroutine and from
+	// the watchdog only, and what the watchdog has marked by the time the lock
+	// is held is in p.marked, shown by the store or not.
+	seen := r.p.d.Snapshots.Snapshot().Round().Number
 	r.p.mu.Lock()
 	r.p.cfg, r.p.nodes = rq.cfg, r.order
+	if restart {
+		// The ticker restarts at the commit, its first tick at the commit as
+		// at start; numbers keep growing (design 4.2, E38): the store drops a
+		// round whose number is not above the last one it applied.
+		// The origin first, then the ticker (see newRunner).
+		r.sched = schedule{origin: r.p.d.Clock.Now(), base: max(r.lastNumber, seen, r.p.marked) + 1}
+		r.p.sched = r.sched
+		r.p.restarts++
+	}
 	r.p.mu.Unlock()
+	if restart {
+		r.ticker.Reset(np.Interval)
+		r.lastIdx = -1
+	}
 	select {
 	case r.p.dnsKick <- struct{}{}:
 	default: // uncovered: a kick is already pending, which depends on the DNS task being busy
@@ -616,15 +639,7 @@ func (r *runner) reload(rq reloadReq) {
 	case r.p.wdKick <- struct{}{}:
 	default: // a wake is already pending
 	}
-	op, np := old.s.Probes, rq.cfg.s.Probes
-	if op.Interval != np.Interval || op.Rise != np.Rise || op.Fall != np.Fall || op.Semp.Timeout != np.Semp.Timeout {
-		// The ticker restarts at the commit, its first tick at the commit as
-		// at start; numbers keep growing (design 4.2, E38).
-		// The origin first, then the ticker (see newRunner).
-		origin := r.p.d.Clock.Now()
-		r.ticker.Reset(np.Interval)
-		r.sched = schedule{origin: origin, base: r.lastNumber + 1}
-		r.lastIdx = -1
+	if restart {
 		close(rq.done)
 		r.tick()
 		return

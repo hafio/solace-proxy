@@ -224,16 +224,17 @@ func (f *fixture) p1Of(spec model.NodeSpec, word string) model.P1Outcome {
 	return p
 }
 
-// p2aOf builds the P2a outcome of a scripted part: a result word, "empty"
-// (a complete reply without entries), or one status per configured VPN,
-// separated by commas ("-" is absent, "?" malformed).
+// p2aOf builds the P2a outcome of a scripted part, as the prober does: a
+// result word, "empty" (a complete reply that lists nothing: every VPN is
+// absent), or one status per configured VPN, separated by commas ("-" is
+// absent, "?" malformed, "~" has no entry: the request did not ask about it).
 func (f *fixture) p2aOf(part string) model.P2aOutcome {
 	if r, ok := parseResult(part); ok {
 		return model.P2aOutcome{Result: r}
 	}
 	out := model.P2aOutcome{Result: model.ResultOK}
 	if part == "empty" {
-		return out
+		part = strings.TrimSuffix(strings.Repeat("-,", len(f.set.VPNs)), ",")
 	}
 	words := strings.Split(part, ",")
 	if len(words) < len(f.set.VPNs) {
@@ -248,8 +249,10 @@ func (f *fixture) p2aOf(part string) model.P2aOutcome {
 		}
 		e := model.VPNEntry{VPN: f.set.VPNs[i].Name, Kind: model.ReadingText, LocalStatus: w}
 		switch w {
-		case "-":
+		case "~":
 			continue
+		case "-":
+			e.Kind, e.LocalStatus = model.ReadingAbsent, ""
 		case "?":
 			e.Kind, e.LocalStatus = model.ReadingMalformed, ""
 			out.Malformed++
@@ -288,7 +291,7 @@ func (f *fixture) round(t float64, tokens string) model.RoundResult {
 		if in == nil {
 			continue // no input yet: the round carries no result for the node
 		}
-		nr := model.NodeResult{Node: spec.ID(), P1: f.p1Of(spec, in.p1)}
+		nr := model.NodeResult{Node: spec.ID(), Spec: spec, P1: f.p1Of(spec, in.p1)}
 		if f.set.Mode == model.ModeDR {
 			nr.HasP2a = true
 			switch {
@@ -551,7 +554,7 @@ func (f *fixture) facts(decide bool) map[string]string {
 	for i, r := range snap.Routes() {
 		o := r.Outcome
 		if decide {
-			o = snap.Decide(model.RouteIndex(i), r.ID, now)
+			o = snap.Decide(model.RouteIndex(i), r.ID, r.Selects, now)
 		}
 		m[string(r.ID.Listener)] = f.outcomeText(o)
 	}

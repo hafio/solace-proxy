@@ -124,6 +124,43 @@ func TestStoreDefaultRouteOfListener(t *testing.T) {
 	}
 }
 
+// TestE52SnapshotRoutesCarryWhatTheySelect: every route of a published
+// snapshot carries the VPN and target of its settings, the zero target as
+// the default one, and a reload that changes them under the same id gives
+// the old selection no outcome: a connection that holds the old route table
+// is refused and not given the new route's node.
+func TestE52SnapshotRoutesCarryWhatTheySelect(t *testing.T) {
+	set := dr11Settings()
+	set.Listeners[0].Routes[0].Target = model.Target{} // orders: the default target, left out
+	f := newFixture(t, set)
+	f.steady(steadyDR11)
+	decide := func(sel model.RouteSelection) string {
+		return f.outcomeText(f.store.Snapshot().Decide(0, model.RouteID{Listener: "orders", Route: "r"}, sel, f.clock.Now()))
+	}
+	orders := model.RouteSelection{VPN: "orders", Target: model.DefaultTarget()}
+	audit := model.RouteSelection{VPN: "audit", Target: model.DefaultTarget()}
+	for i, spec := range model.RouteSpecs(set.Listeners) {
+		if r, _ := f.store.Snapshot().Route(model.RouteIndex(i)); r.Selects != spec.Selection() {
+			t.Errorf("route %s selects %+v, want %+v", r.ID, r.Selects, spec.Selection())
+		}
+	}
+	if got := decide(orders); got != "dial(a1)" {
+		t.Errorf("orders before the reload: %s, want dial(a1)", got)
+	}
+	if got := decide(audit); got != "refuse(starting)" {
+		t.Errorf("a table that is ahead of the snapshot: %s, want refuse(starting)", got)
+	}
+	f.run(step{at: 1, reload: func(s *Settings) {
+		s.Listeners = append([]model.ListenerSpec{route("orders", "audit", "active", model.SelectorActive)}, s.Listeners[1:]...)
+	}, want: "orders=dial(b1)"})
+	if got := decide(audit); got != "dial(b1)" {
+		t.Errorf("audit after the reload: %s, want dial(b1)", got)
+	}
+	if got := decide(orders); got != "refuse(starting)" {
+		t.Errorf("a table that is behind the snapshot: %s, want refuse(starting)", got)
+	}
+}
+
 func TestR26WarmUp(t *testing.T) {
 	t.Run("max(rise, fall) rounds", func(t *testing.T) {
 		for _, tc := range []struct{ rise, fall, rounds int }{{2, 2, 2}, {2, 3, 3}, {5, 3, 5}, {1, 1, 1}, {2, 4, 4}} {
@@ -155,6 +192,90 @@ func TestR26WarmUp(t *testing.T) {
 		f.run(step{at: 9, watchdog: true, want: "warm=true main=refuse(starting)"},
 			step{at: 18, watchdog: true, want: "warm=false main=refuse(signal-lost)"})
 	})
+}
+
+// TestR27ResultAskedOfAnotherIdentity: the store takes a reload before the
+// prober does (design 7), so a round that is closed in between carries what a
+// changed node answered at its old address. The store counts that entry as a
+// missing one, a failed U: it is no step of `rise` and no standby seen beside
+// the dialled node (R30 point 2, E29, E64).
+func TestR27ResultAskedOfAnotherIdentity(t *testing.T) {
+	a2 := model.NodeID{Site: "a", Name: "a2"}
+	// reloaded is the steady pair after a reload that changed a2's
+	// probe_host, and the round of the old probe set at 3 with the answer
+	// that a2 gave there.
+	reloaded := func(t *testing.T, tokens string) *fixture {
+		f := haSteady(t)
+		old := f.set.Nodes[1]
+		f.run(step{at: 1, reload: func(s *Settings) { s.Nodes[1].ProbeHost = "probe.example" },
+			want: "a2=UNKNOWN A=Resolved(a1) A.seen=false"})
+		f.moveTo(3)
+		r := f.round(3, tokens)
+		r.Nodes[1].Spec = old
+		if !f.store.Apply(r) {
+			t.Fatal("the round of the old probe set was dropped")
+		}
+		f.check("the round of the old probe set", "a1=ACTIVE a2=UNKNOWN A=Resolved(a1) A.sb=- A.seen=false main=dial(a1)", false)
+		n, _ := f.store.Snapshot().Node(a2)
+		if n.Sample != FailedSample() || n.RiseCount != 0 || n.P1.Result != "" {
+			t.Errorf("a2 took the answer of its old address: %+v", n)
+		}
+		return f
+	}
+	t.Run("a stale N does not set the mark", func(t *testing.T) {
+		f := reloaded(t, "a1=A a2=N")
+		// The new address leads to an active broker: a conflict of a pair
+		// that was not seen settled, so nothing is held.
+		f.run(
+			step{at: 6, in: "a2=A", want: "a2=UNKNOWN A=Resolved(a1) A.seen=false"},
+			step{at: 9, want: "a2=ACTIVE A=Unresolved(ha-conflict) A.seen=false main=refuse(ha-conflict)"},
+		)
+	})
+	t.Run("a stale A is no step of rise", func(t *testing.T) {
+		f := reloaded(t, "a1=A a2=A")
+		f.run(
+			step{at: 6, in: "a1=N a2=A", want: "a2=UNKNOWN"},
+			step{at: 9, want: "a2=ACTIVE A=Resolved(a2) main=dial(a2)"},
+		)
+	})
+}
+
+// TestR27ReloadFallAndIntervalLowerClaimAndKeptEnds: the end of a claim and
+// of a kept reading is the last answer's tick + fall * interval + hold. A
+// reload that lowers fall or interval lowers both by the new values; one that
+// raises them leaves both where they are (R30 point 6, R29, E38, E45).
+func TestR27ReloadFallAndIntervalLowerClaimAndKeptEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		lower, raise func(*model.ProbeSpec)
+	}{
+		{"fall", func(p *model.ProbeSpec) { p.Fall = 2 }, func(p *model.ProbeSpec) { p.Fall = 6 }},
+		{"interval", func(p *model.ProbeSpec) { p.Interval = 2 * sec }, func(p *model.ProbeSpec) { p.Interval = 10 * sec }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			set := dr11Settings()
+			set.Probes.Fall = 3
+			f := newFixture(t, set)
+			f.steady(steadyDR11)
+			ends := func(when string, want float64) {
+				t.Helper()
+				n, _ := f.store.Snapshot().Node(model.NodeID{Site: "a", Name: "a1"})
+				rd, ok := FindReading(n.Readings, "orders")
+				if !ok || rd.Current || !n.ClaimEnd.Equal(f.at(want)) || !rd.KeptUntil.Equal(f.at(want)) {
+					t.Errorf("%s: claim end %s, kept reading %v current %v end %s, want both ends at %v",
+						when, f.secs(n.ClaimEnd), ok, rd.Current, f.secs(rd.KeptUntil), want)
+				}
+			}
+			// a1's last answers are of 0: 3 * 3 s + 15 s.
+			f.run(step{at: 3, in: "a1=timeout"})
+			ends("before the reload", 24)
+			// 2 * 3 s + 15 s, or 3 * 2 s + 15 s.
+			f.run(step{at: 4, reload: func(s *Settings) { tc.lower(&s.Probes) }})
+			ends("lowered", 21)
+			f.run(step{at: 5, reload: func(s *Settings) { tc.raise(&s.Probes) }})
+			ends("raised", 21)
+		})
+	}
 }
 
 func TestR27Reload(t *testing.T) {
@@ -655,7 +776,7 @@ func TestStoreSnapshotImmutability(t *testing.T) {
 				}
 				s := f.store.Snapshot()
 				for i, r := range s.Routes() {
-					s.Decide(model.RouteIndex(i), r.ID, s.Round().Tick)
+					s.Decide(model.RouteIndex(i), r.ID, r.Selects, s.Round().Tick)
 				}
 				_ = dump(s)
 			}
@@ -742,7 +863,8 @@ func TestStoreReplyShapes(t *testing.T) {
 	apply := func(n uint64, a, b model.NodeResult) {
 		t.Helper()
 		f.moveTo(float64(3 * n))
-		a.Node, b.Node = model.NodeID{Site: "a", Name: "a1"}, model.NodeID{Site: "b", Name: "b1"}
+		a.Spec, b.Spec = f.set.Nodes[0], f.set.Nodes[1]
+		a.Node, b.Node = a.Spec.ID(), b.Spec.ID()
 		a.HasP2a, b.HasP2a = true, true
 		if !f.store.Apply(model.RoundResult{Number: n, Tick: f.at(float64(3 * n)), Nodes: []model.NodeResult{a, b}}) {
 			t.Fatalf("round %d was dropped", n)
@@ -764,8 +886,12 @@ func TestStoreReplyShapes(t *testing.T) {
 		n.P2a.Result != model.ResultOK || n.LatestAnswer != model.SampleA || !n.LatestAnswerTick.Equal(f.at(6)) || !n.ClaimEnd.Equal(f.at(27)) {
 		t.Errorf("node view: %+v", n)
 	}
-	// An empty list is a complete reply in which every VPN is absent.
-	a.P2a, b.P2a = model.P2aOutcome{Result: model.ResultOK}, model.P2aOutcome{Result: model.ResultOK}
+	// An empty list is a complete reply in which every VPN is absent (E34):
+	// the prober says so with an entry per VPN that it asked about.
+	a.P2a, b.P2a = f.p2aOf("empty"), f.p2aOf("empty")
+	if len(a.P2a.Entries) != 2 {
+		t.Fatalf("an empty list has %d entries, want one per VPN", len(a.P2a.Entries))
+	}
 	apply(3, a, b)
 	f.check("round 3", "@orders.val=not-up/not-up @orders=refuse(vpn-not-up) @orders.absent=true @audit.absent=true", false)
 	// A role or activity in another case is not the word.
@@ -1108,7 +1234,7 @@ func checkInvariants(t *testing.T, f *fixture, label string) {
 				if o.Deadline.After(round.ValidUntil) {
 					cause = model.ReasonSignalLost
 				}
-				if at := snap.Decide(model.RouteIndex(i), r.ID, o.Deadline); at.IsDial() || at.Reason != cause {
+				if at := snap.Decide(model.RouteIndex(i), r.ID, r.Selects, o.Deadline); at.IsDial() || at.Reason != cause {
 					bad("route %s at its deadline: %+v, want %s", r.ID, at, cause)
 				}
 			}
@@ -1116,7 +1242,7 @@ func checkInvariants(t *testing.T, f *fixture, label string) {
 			bad("route %s refuses without a valid reason: %+v", r.ID, o)
 		}
 		// Past valid_until every route refuses.
-		if late := snap.Decide(model.RouteIndex(i), r.ID, round.ValidUntil.Add(time.Nanosecond)); late.IsDial() || late.Reason != model.ReasonSignalLost {
+		if late := snap.Decide(model.RouteIndex(i), r.ID, r.Selects, round.ValidUntil.Add(time.Nanosecond)); late.IsDial() || late.Reason != model.ReasonSignalLost {
 			bad("route %s past valid_until: %+v", r.ID, late)
 		}
 	}

@@ -76,6 +76,19 @@ func TestDiffSwappedBindsAreTableChangesOnTheExistingSockets(t *testing.T) {
 	}
 }
 
+// Socket identity is the bind, so the order of the list is no change.
+func TestDiffReorderedListenersIsEmpty(t *testing.T) {
+	old := mustParse(t, baseDR)
+	next := mustParse(t, baseDR)
+	if len(next.Listeners) < 2 {
+		t.Fatalf("the config holds %d listeners, want at least 2", len(next.Listeners))
+	}
+	next.Listeners[0], next.Listeners[1] = next.Listeners[1], next.Listeners[0]
+	if d := Diff(old, next); !reflect.DeepEqual(d, Delta{}) {
+		t.Fatalf("delta = %+v, want an empty one", d)
+	}
+}
+
 func TestDiffTopologyIsValidationOnly(t *testing.T) {
 	d := Diff(mustParse(t, baseHA), mustParse(t, baseHA+"transparent:\n  topology: multi-active\n"))
 	if !reflect.DeepEqual(d, Delta{TopologyChanged: true}) || d.RestartRequired() {

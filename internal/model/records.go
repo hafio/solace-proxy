@@ -74,11 +74,15 @@ type VPNEntry struct {
 // P2aOutcome is the outcome of the `show message-vpn *` request, whole
 // request, pages included (design 4.1, 4.10).
 type P2aOutcome struct {
-	Result    ProbeResult
-	Duration  time.Duration
-	End       time.Time
-	Entries   []VPNEntry // with ok: one per configured VPN
-	Malformed int        // count of malformed items (probe_malformed_items_total)
+	Result   ProbeResult
+	Duration time.Duration
+	End      time.Time
+	// Entries holds, with ok, one entry per VPN that the request asked about:
+	// the VPNs configured when it was started. A VPN that the reply does not
+	// list has an entry of Kind ReadingAbsent; a VPN without an entry was not
+	// asked about, because a reload added it since (R27).
+	Entries   []VPNEntry
+	Malformed int // count of malformed items (probe_malformed_items_total)
 }
 
 // NodeSample is a node's sample for a round with the detail of a U: the
@@ -341,7 +345,12 @@ func (v VPNView) clone() VPNView {
 
 // RouteView is the outcome of one route in a snapshot.
 type RouteView struct {
-	ID      RouteID
+	ID RouteID
+	// Selects is what the route selected in the settings that Outcome was
+	// computed with; Snapshot.Decide compares it with what the caller's route
+	// table selects (E52). It is zero in the initial snapshot, where every
+	// route refuses.
+	Selects RouteSelection
 	Outcome RouteOutcome
 }
 

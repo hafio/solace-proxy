@@ -34,6 +34,18 @@ const watchUnreadableKey = "reload-watch-unreadable"
 // operator sees is config.Hash over the config file alone (E67).
 type digest [sha256.Size]byte
 
+// seen is a digest as it was taken: ok is false when there is none.
+type seen struct {
+	d  digest
+	ok bool
+}
+
+// fileFault is a file that a digest could not read.
+type fileFault struct {
+	what, path string
+	err        error
+}
+
 // reloader runs the reload triggers and serializes the reloads. One goroutine
 // takes every trigger, so reloads are serialized; a trigger that arrives while
 // one runs waits in its channel and is one further attempt, however many came
@@ -76,11 +88,11 @@ func newReloader(a *instance) *reloader {
 	return &reloader{a: a, stopc: make(chan struct{}), donec: make(chan struct{}), giveUp: make(chan struct{})}
 }
 
-// start takes the digest of what is running, arms the watcher when
-// reload.watch_interval is set and starts the goroutine that takes the
-// triggers. The teardown ends it and waits for it.
+// start arms the watcher when reload.watch_interval is set and starts the
+// goroutine that takes the triggers. The teardown ends it and waits for it.
+// The digest of what is running is not taken here: start() of build.go takes
+// it before it reads the files.
 func (r *reloader) start() error {
-	r.applied, r.haveApplied = r.digest(false)
 	r.retime()
 	r.a.onStop(r.close)
 	go r.run()
@@ -100,10 +112,12 @@ func (r *reloader) close() error {
 // clock. Shutdown calls it after draining is set, so no attempt starts after
 // it returns (design 7, 8 step 1). When the bound runs out, an attempt that
 // has not claimed its outcome is abandoned: it will change nothing. One that
-// has begun its commit is waited for; the only step of the commit that can
-// last is the hand-over to the round runner, which may be stuck reading a
-// credential file, so the commit is told to go on without it. Either case is
-// an error of the stop.
+// has begun its commit is waited for. Two steps of a commit can last: the wait
+// for the accept loops of removed binds, which has its own bound of stopBound,
+// and the hand-over to the round runner, which may be stuck reading a
+// credential file, so the commit is told to go on without it. It is an error
+// of the stop when the attempt was abandoned or the commit left the probe
+// rounds behind.
 func (r *reloader) quiesce() error {
 	if r.mu.TryLock() {
 		r.mu.Unlock()
@@ -165,7 +179,11 @@ func (r *reloader) run() {
 			r.coalesce()
 			r.attempt("sighup")
 		case <-tick:
-			r.poll()
+			// Design 8 step 1 disables the triggers: a tick that is already
+			// waiting reads nothing, and retime stops the ticker.
+			if !r.a.ready.draining.Load() {
+				r.poll()
+			}
 		}
 		r.retime()
 	}
@@ -184,9 +202,13 @@ func (r *reloader) coalesce() {
 }
 
 // retime makes the watcher follow reload.watch_interval of the config in
-// force: a reload can turn it on, off or change it.
+// force: a reload can turn it on, off or change it. Once shutdown has started
+// there is no watcher.
 func (r *reloader) retime() {
 	want := r.a.conf().Reload.WatchInterval
+	if r.a.ready.draining.Load() {
+		want = 0
+	}
 	switch {
 	case want == r.every:
 		return
@@ -201,32 +223,42 @@ func (r *reloader) retime() {
 	r.every = want
 }
 
-// digest hashes the config file and every file it names. It is not ok when a
-// file cannot be read; warn says whether that is a line of its own (a poll)
-// or not (an attempt, which reads the same files and says what it finds).
-func (r *reloader) digest(warn bool) (d digest, ok bool) {
-	a := r.a
-	raw, err := a.p.ReadFile(a.p.ConfigPath)
+// takeDigest hashes the config file and every file it names. running is
+// config.Hash of the config in force, "" before there is one. A config file
+// that cannot be read (or is over 1 MiB) gives no digest. A named file that
+// cannot be read gives none either while the config file on disk is the one in
+// force: the file is missing for a moment. With another config on disk it is
+// hashed as a fixed marker (never the error text), so that two equal polls
+// start an attempt, which rejects the config (design 7: any error rejects the
+// reload). fault names a file that could not be read, with or without a
+// digest.
+func takeDigest(p Process, running string) (s seen, fault *fileFault) {
+	raw, err := p.ReadFile(p.ConfigPath)
 	if err != nil {
-		r.unreadable(warn, "config file", a.p.ConfigPath, err)
-		return d, false
+		return seen{}, &fileFault{what: "config file", path: p.ConfigPath, err: err}
 	}
 	h := sha256.New()
 	section(h, "config", raw)
 	// A file that does not parse names nothing; its bytes are the digest, so
 	// that fixing it is a change.
 	if cfg, err := config.Parse(raw); err == nil {
+		changed := running != "" && config.Hash(raw) != running
 		for _, f := range config.ReferencedFiles(cfg) {
-			b, err := a.p.Files.File(f.Path)
+			b, err := p.Files.File(f.Path)
 			if err != nil {
-				r.unreadable(warn, f.Key, f.Path, err)
-				return d, false
+				fault = &fileFault{what: f.Key, path: f.Path, err: err}
+				if !changed {
+					return seen{}, fault
+				}
+				section(h, "unreadable "+f.Key, nil)
+				continue
 			}
 			section(h, f.Key, b)
 		}
 	}
-	copy(d[:], h.Sum(nil))
-	return d, true
+	copy(s.d[:], h.Sum(nil))
+	s.ok = true
+	return s, fault
 }
 
 // section writes one named part of the digest, with its length so that the
@@ -236,21 +268,37 @@ func section(h hash.Hash, name string, b []byte) {
 	_, _ = h.Write(b)
 }
 
-func (r *reloader) unreadable(warn bool, what, path string, err error) {
-	if warn && r.a.logging.Limiter().Allow(watchUnreadableKey) {
-		r.a.log.Warn("reload watcher: a file cannot be read, so this poll is not a change and no reload is tried; "+
-			"check that the file exists and is readable by the proxy user",
-			"file", what, "path", path, "err", err)
+// warnUnreadable is the one WARN per window for a file that a poll could not
+// read. tried says that the poll has a digest all the same, so a reload
+// follows.
+func (r *reloader) warnUnreadable(f *fileFault, tried bool) {
+	if !r.a.logging.Limiter().Allow(watchUnreadableKey) {
+		return
 	}
+	msg := "reload watcher: a file cannot be read, so this poll is not a change and no reload is tried; " +
+		"check that the file exists and is readable by the proxy user"
+	if tried {
+		msg = "reload watcher: a file cannot be read, and the config file differs from the one in force, so a reload is tried " +
+			"once two polls agree and is rejected while the file cannot be read; check that the file exists and is readable by the proxy user"
+	}
+	r.a.log.Warn(msg, "file", f.what, "path", f.path, "err", f.err)
 }
 
 // poll is one tick of the watcher: a change of the digest that two polls in a
 // row have seen starts an attempt, unless it is the digest that is running or
-// the one that was rejected (design 7).
+// the one that was rejected (design 7). The rejected one is forgotten as soon
+// as a poll sees another: a file that left it and came back is a change.
 func (r *reloader) poll() {
-	d, ok := r.digest(true)
+	now, fault := takeDigest(r.a.p, r.a.confHash())
+	if fault != nil {
+		r.warnUnreadable(fault, now.ok)
+	}
+	d, ok := now.d, now.ok
 	prev, hadPrev := r.last, r.have
 	r.last, r.have = d, ok
+	if ok && d != r.rejected {
+		r.haveRejected = false
+	}
 	switch {
 	case !ok,
 		r.haveApplied && d == r.applied,
@@ -278,12 +326,12 @@ func (r *reloader) attempt(trigger string) {
 	r.gate.Unlock()
 	// The digest is taken before the files are read: a file that changes
 	// between them is a change at the next poll, never a missed one.
-	pre, ok := r.digest(false)
+	pre, _ := takeDigest(a.p, a.confHash())
 	if a.reload(trigger) {
-		r.applied, r.haveApplied, r.haveRejected = pre, ok, false
+		r.applied, r.haveApplied, r.haveRejected = pre.d, pre.ok, false
 		return
 	}
-	r.rejected, r.haveRejected = pre, ok
+	r.rejected, r.haveRejected = pre.d, pre.ok
 }
 
 // candidate is a config that passed validation.
@@ -316,8 +364,12 @@ func (a *instance) reload(trigger string) bool {
 		// already updated.
 		a.rec.Inc(model.CounterReload, model.ReloadRejected)
 		a.lastReload.Store(&model.ReloadStatus{Result: model.ReloadResultRejected, At: a.p.Clock.Now(), ConfigHash: hash})
+		attrs := []any{"trigger", trigger}
+		if hash != "" {
+			attrs = append(attrs, "config_hash", hash)
+		}
 		a.log.Error("reload rejected: the running configuration stays in force; fix every problem below and send SIGHUP again",
-			"trigger", trigger, "config_hash", hash, "err", err)
+			append(attrs, "err", err)...)
 		return false
 	}
 	a.commitReload(trigger, old, p)
@@ -327,18 +379,20 @@ func (a *instance) reload(trigger string) bool {
 // loadCandidate is step 1 of design 7: read and parse the file, read the
 // files it names, refuse what a reload cannot apply, and run the self-checks
 // against the new limits. It returns the hash of the file that it read, also
-// when it refuses it, once the file was read.
+// when it refuses it, once the file has parsed. A file that does not parse has
+// no hash: it may hold a pasted secret, which a published hash over otherwise
+// known bytes would let someone guess offline (E67).
 func (a *instance) loadCandidate(old *loaded) (*candidate, string, error) {
 	path := a.p.ConfigPath
 	raw, err := a.p.ReadFile(path)
 	if err != nil {
 		return nil, "", fmt.Errorf("cannot read the config file %q: %w; check the path and that the file is still mounted", path, err)
 	}
-	hash := config.Hash(raw)
 	cfg, err := config.Parse(raw)
 	if err != nil {
-		return nil, hash, fmt.Errorf("%w\nthe config file %q has problems; fix every line above", err, path)
+		return nil, "", fmt.Errorf("%w\nthe config file %q has problems; fix every line above", err, path)
 	}
+	hash := config.Hash(raw)
 	if _, err := config.ResolveFiles(cfg, a.p.Files); err != nil {
 		return nil, hash, fmt.Errorf("%w\na file that the config file %q names cannot be read; fix every line above", err, path)
 	}
@@ -401,7 +455,7 @@ func (p *prepared) release() {
 // return an error, the state store, the probe runner and the logging; each
 // input is checked here, so that none of them can refuse at the commit.
 func (a *instance) prepareReload(old *loaded, c *candidate) (*prepared, error) {
-	tables, err := proxy.NewRouteTables(c.cfg.Listeners)
+	tables, err := proxy.NewRouteTables(c.cfg.Listeners, c.cfg.Nodes())
 	if err != nil {
 		return nil, fmt.Errorf("route tables: %w", err)
 	}
@@ -450,8 +504,15 @@ func logConfig(c *config.Config) admin.LogConfig {
 // and the config are published first, so every connection that is accepted
 // from now on sees the new ones. The route tables are one atomic pointer that
 // carries the limits, keepalive, log.connections and topology with them, so a
-// connection sees one configuration. Then the state store, the accept loops,
-// the probe set and the rest follow, as in design 7.
+// connection sees one set of tables and settings. The connection path reads
+// the state store's snapshot too, which follows at store.Reload: a connection
+// whose route selects another VPN or target than the snapshot's route, or
+// dials a node that the snapshot describes otherwise, is refused with
+// `starting`. Then the state store and the accept loops follow as
+// in design 7, and after them everything that cannot block, so that a round
+// runner that is stuck holds up the probe set alone. The load gauges, the
+// counter, /status and the INFO line say that the whole commit is over, so
+// they come last.
 func (a *instance) commitReload(trigger string, old *loaded, p *prepared) {
 	c := p.c
 	a.tableStore.Swap(p.tables)
@@ -462,10 +523,8 @@ func (a *instance) commitReload(trigger string, old *loaded, p *prepared) {
 
 	a.swapLoops(p)
 
-	a.handOver(p.probe)
 	// Prepare validated the value.
 	_ = a.logging.Apply(logConfig(c.cfg))
-
 	a.beats.set(a.heartbeats())
 	names := make([]model.ListenerName, len(c.cfg.Listeners))
 	for i, l := range c.cfg.Listeners {
@@ -477,9 +536,12 @@ func (a *instance) commitReload(trigger string, old *loaded, p *prepared) {
 	for _, l := range a.activeLoops() {
 		l.Wake()
 	}
-
 	c.queued.replay(a.logging.Logger("selfcheck"))
 	a.loadWarnings(c.cfg)
+
+	a.handOver(p.probe)
+
+	a.loadGauges(c.cfg)
 	a.rec.Inc(model.CounterReload, model.ReloadOK)
 	a.lastReload.Store(&model.ReloadStatus{Result: model.ReloadResultOK, At: a.p.Clock.Now(), ConfigHash: c.hash})
 	a.log.Info("reload accepted", append([]any{"trigger", trigger}, summary(old, c)...)...)
@@ -487,21 +549,31 @@ func (a *instance) commitReload(trigger string, old *loaded, p *prepared) {
 
 // handOver gives the probe set to the round runner and waits until it has
 // taken it. It reads no file, but the runner does (the credential files during
-// an auth backoff) and can be stuck on a stalled mount: a shutdown that has
-// waited its bound then goes on without the runner. The prober refuses only
-// while it is closing.
+// an auth backoff) and can be stuck on a stalled mount. A wait longer than
+// stopBound is one ERROR and goes on, so that the outcome is still counted
+// when the runner comes back; a shutdown that has waited its bound goes on
+// without the runner. The prober refuses only while it is closing.
 func (a *instance) handOver(pr *probe.Prepared) {
 	applied := make(chan struct{})
 	apply := a.applyProbes
+	slow := a.p.Clock.NewTimer(stopBound)
+	defer slow.Stop()
 	go func() {
 		defer close(applied)
 		_ = apply(pr)
 	}()
-	select {
-	case <-applied:
-	case <-a.rl.giveUp:
-		a.rl.gaveUp = true
-		a.log.Warn("reload: the probe rounds have not taken the new probe set, and the shutdown does not wait for them")
+	for {
+		select {
+		case <-applied:
+			return
+		case <-a.rl.giveUp:
+			a.rl.gaveUp = true
+			a.log.Warn("reload: the probe rounds have not taken the new probe set, and the shutdown does not wait for them")
+			return
+		case <-slow.C():
+			a.log.Error("reload: the probe rounds have not taken the new probe set; the new listeners and routes are in force, "+
+				"the probes are not; a read of a credential file is probably stuck; restart the process", "waited", stopBound)
+		}
 	}
 }
 
@@ -527,11 +599,38 @@ func (a *instance) swapLoops(p *prepared) {
 	a.loops = append(keep, p.fresh...)
 	a.retired = append(a.retired, drop...)
 	a.loopMu.Unlock()
-	for _, l := range drop {
-		if err := l.Close(); err != nil {
-			a.log.Warn("the socket of a removed listener did not close cleanly; its connections go on until they end",
-				"bind", l.Bind(), "err", err)
+	a.closeRemoved(drop)
+}
+
+// closeRemoved closes the sockets of removed binds and waits for their accept
+// loops, all at once and at most stopBound in all. A loop that does not end is
+// left behind: it is in retired, so the stop waits for it again and reports it.
+func (a *instance) closeRemoved(drop []*proxy.Listener) {
+	if len(drop) == 0 {
+		return
+	}
+	binds := make([]string, len(drop))
+	for i, l := range drop {
+		binds[i] = l.Bind()
+	}
+	closeAll := func(context.Context) error {
+		var wg sync.WaitGroup
+		for _, l := range drop {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if err := l.Close(); err != nil {
+					a.log.Warn("the socket of a removed listener did not close cleanly; its connections go on until they end",
+						"bind", l.Bind(), "err", err)
+				}
+			}()
 		}
+		wg.Wait()
+		return nil
+	}
+	if ended, _ := a.within(closeAll); !ended {
+		a.log.Warn("reload: an accept loop of a removed listener did not end in time; the reload goes on without it, "+
+			"and the stop of the process waits for it again", "removed_binds", strings.Join(binds, ","), "waited", stopBound)
 	}
 }
 

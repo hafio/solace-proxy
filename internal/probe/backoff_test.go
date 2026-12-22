@@ -130,6 +130,14 @@ func TestR6BackoffEnds(t *testing.T) {
 			if err := e.p.Reload(Settings{Mode: model.ModeHA, Nodes: []model.NodeSpec{spec}, Probes: e.probes()}); err != nil {
 				t.Fatal(err)
 			}
+			// The reload itself ends the backoff, before any tick: the attempt
+			// at t=9 would be made, and succeed, without it.
+			if n := len(e.logs.lines("semp auth backoff ended", "node=a1", "the configuration was reloaded")); n != 1 {
+				t.Errorf("%d lines say that the reload ended the backoff, want 1", n)
+			}
+			if v, ok := e.rec.Gauge(model.GaugeProbeAuthBackoff, "a", "a1"); !ok || v != 0 {
+				t.Errorf("backoff gauge after the reload %v %v, want 0", v, ok)
+			}
 			r := e.tickRound(3 * time.Second)
 			if r.Nodes[0].P1.Result != model.ResultOK {
 				t.Errorf("%+v", r.Nodes[0].P1)
@@ -147,6 +155,31 @@ func TestR6BackoffEnds(t *testing.T) {
 			}
 		})
 	})
+}
+
+// TestR6ReloadSendsTheRotatedCredential: the broker's password and the file
+// are changed and the configuration is reloaded, all between two ticks. The
+// next request carries the new password: it is accepted, and no request was
+// rejected on the way.
+func TestR6ReloadSendsTheRotatedCredential(t *testing.T) {
+	e := newEnv(t)
+	node, spec := e.startNode("a", "a1")
+	e.start(model.ModeHA, nil, spec)
+	if r := e.sink.next(t); r.Nodes[0].P1.Result != model.ResultOK {
+		t.Fatalf("before the rotation: %+v", r.Nodes[0].P1)
+	}
+	e.settle(3)
+	node.Update(func(s *fakebroker.Script) { s.Auth.Password = "rotated-password" })
+	e.writeCreds(fakebroker.DefaultUsername, "rotated-password")
+	if err := e.p.Reload(Settings{Mode: model.ModeHA, Nodes: []model.NodeSpec{spec}, Probes: e.probes()}); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.tickRound(3 * time.Second); r.Nodes[0].P1.Result != model.ResultOK {
+		t.Errorf("after the rotation: %+v", r.Nodes[0].P1)
+	}
+	if lines := e.logs.lines("semp credentials rejected"); len(lines) != 0 {
+		t.Errorf("a request was rejected: %q", lines)
+	}
 }
 
 // TestR6EitherKindBacksOffBoth: a rejection on either request kind backs off
