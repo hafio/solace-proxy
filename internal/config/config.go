@@ -86,6 +86,10 @@ type Config struct {
 	// log each at every load, check-config prints them. The config package
 	// has no logger, so it returns them.
 	Warnings []string
+	// Notices state what a client meets on the broker of every selector other
+	// than the default (design 5). `run` and reload log each at INFO at every
+	// load, check-config prints them.
+	Notices []string
 }
 
 // Nodes returns every node of the group in site order.
@@ -101,8 +105,6 @@ func (c *Config) Nodes() []model.NodeSpec {
 // refuses a key until the feature behind it ships. The validator runs every
 // other rule whatever the gate says.
 type gates struct {
-	// targets lifts "target accepts only the default selector" (WO-16).
-	targets bool
 	// transparent lifts "upstream_source accepts only proxy" (WO-22).
 	transparent bool
 }
@@ -350,7 +352,7 @@ func plain(s string) string {
 	return string(b)
 }
 
-// finish sets the opt-ins and warnings of a successful load.
+// finish sets the opt-ins, warnings and notices of a successful load.
 func (c *Config) finish() {
 	if c.Probes.Semp.TLS.InsecureSkipVerify {
 		c.OptIns = append(c.OptIns, "probes.tls.insecure_skip_verify")
@@ -365,6 +367,7 @@ func (c *Config) finish() {
 	if c.Topology == model.TopologyMultiActive && !c.hasClientListener() {
 		c.Warnings = append(c.Warnings, "transparent.topology is multi-active but no listener has upstream_source client; the setting has no effect")
 	}
+	c.Notices = c.targetNotices()
 }
 
 func (c *Config) hasClientListener() bool {

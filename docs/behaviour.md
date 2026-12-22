@@ -1760,7 +1760,8 @@ Spec: scenarios.md SC56; rules R13 rules 1 and 2, R15, R23, R30.
 **Situation.** `standby/active` goes to the resolved node of the standby site. It needs a VPN result
 with an active site, B's value `Standby` (current or kept) and B's site result. P1 decides the
 node; its own reading is not checked beyond the site's `Standby`. It also rests on the active
-site's hold and kept reading.
+site's hold and kept reading, except during a conflict hold whose held active site is in an HA
+conflict (SC69).
 
 **What clients see.**
 
@@ -2622,7 +2623,7 @@ where the README gives them. The row text paraphrases the README.
 | --- | --- | --- | --- |
 | H2 | | One group per container (one of the four shapes of H16) | whole document |
 | H3 | | The DR decision is per Message VPN | R21; SC31, SC33 |
-| H4 | | Default target: the active site, the active node; other roles are a later work order | R23; SC52, SC56, SC57 |
+| H4 | | Default target: the active site, the active node; other roles are chosen with `target` on a listener or a route | R23; SC52, SC56, SC57 |
 | H5 | | VPNs are identified by port (plain or TLS) and by subdomain via SNI (TLS only) | R23 (routes) |
 | H6 | | On a failover established connections are left alone; only new connections follow the new target | R25; SC4, SC6, SC32 |
 | H7 | | An undetermined target is held for a short grace, then new connections are refused; two actives were "fail closed at once", changed by H34 | R14, R30; SC6, SC12 |

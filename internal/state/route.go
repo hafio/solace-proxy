@@ -121,7 +121,10 @@ func NodeOutcome(sel model.Selector, site SiteSide) model.RouteOutcome {
 //     longer Up.
 //   - A standby-site slot rests on the standby site too: its value Standby
 //     (R21 rule 2; a kept one until its end, then row 4) and its own result
-//     (rows 5 to 8).
+//     (rows 5 to 8). A kept result whose kept reading of the standby site a
+//     reload has ended refuses these slots with signal-lost until the next
+//     round (R24, R29, E59), except during a conflict hold whose standby site
+//     is in an HA conflict.
 //   - An active-site slot does not rest on the standby site: when that is
 //     lost the active site stays served (design 4.6, SC57).
 //   - During a VPN conflict hold every slot rests on its deadline as well
@@ -161,6 +164,13 @@ func SlotOutcome(slot model.Slot, vpn model.VPNResult, active, standby SiteSide)
 			// Row 4: the slot needs the standby site and there is none.
 			return model.RefuseOutcome(model.ReasonStandbyUnavailable).
 				WithDetail("the VPN has no standby site")
+		}
+		if standby.Value.Value == model.ValueNone && !(vpn.ConflictHeld && InHAConflict(standby.Result)) {
+			// The mirror of the guard on the active site: a reload ended the
+			// kept reading that made this the standby site (R24, R29, E59);
+			// the next round gives row 4.
+			return model.RefuseOutcome(model.ReasonSignalLost).
+				WithDetail("the reading of site " + string(standby.Name) + " has ended")
 		}
 		chosen = standby
 	}
@@ -209,10 +219,12 @@ func SlotOutcome(slot model.Slot, vpn model.VPNResult, active, standby SiteSide)
 		// During a VPN conflict hold, until its deadline (R30).
 		ds = append(ds, Deadline{At: vpn.Deadline, Cause: model.ReasonDRConflict})
 	}
-	if active.Value.Kept {
+	if active.Value.Kept && !(standbySite && viaConflict) {
 		// With a kept reading, until it ends (R29): every slot rests on the
 		// active site's value, since the active site must be known to know
-		// which site is the standby.
+		// which site is the standby. During a conflict-held picture whose
+		// active site is in an HA conflict, the standby-site slots take no
+		// deadline from that site (E61, SC69).
 		ds = append(ds, Deadline{At: active.Value.KeptUntil, Cause: model.ReasonSignalLost})
 	}
 	if standbySite && standby.Value.Kept {

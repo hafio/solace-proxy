@@ -223,6 +223,68 @@ dial is also one `dial-failed` reject.
 | `transparent-denied` | The socket option of a transparent dial was refused (`EPERM`): the process lacks `CAP_NET_RAW`. | Grant `CAP_NET_RAW` as the example for that runtime does. |
 | `no-address-family` | The client's address family has no node address, or the family is unusable. | Give the nodes an address of that family, or serve the client from a standard listener. |
 
+## Role-targeted routes
+
+A route goes to the active node of the active site unless its `target` says
+otherwise (`docs/configuration.md`, Target selectors). The proxy only picks the
+node and copies bytes. Whether that node lets the client in is the broker's
+decision, and a standby node or a standby VPN refuses most clients.
+
+| Selector (`site/node`) | Use it for | What a client meets on the broker |
+| --- | --- | --- |
+| `active/active`, the default | Messaging | Normal service |
+| `standby/active` | Clients whose client profile sets `allow-clients-when-standby`; monitoring and SEMP of the DR site while the active site is up | The standby VPN rejects every other client at login. An allowed client has limited rights: direct publish and subscribe, no guaranteed publish, no endpoint create or modify, consume only from endpoints with ack propagation disabled |
+| `active/standby`, `standby/standby` | Management of the HA-standby node (SEMP, monitoring) | The standby node rejects messaging connections |
+| `<site>/active` | Consumers or management that belong to one site; a VPN with `pinned_site` when the route is to stay open whatever the VPN reads; management of the DR site that must work while the active site is down | Normal service while the VPN is active at that site; otherwise as `standby/active` for a standby VPN, and a login to a VPN that is down fails |
+| `<site>/standby` | Management of that site's HA-standby node | The standby node rejects messaging connections |
+
+Not confirmed on a broker yet, so do not build on it (`docs/plan/facts.md`):
+
+- What the rejection looks like. The documentation gives `403 Replication Is
+  Standby` for a login to a standby VPN over SMF only; web transport, MQTT, AMQP
+  and REST are open, and so is what a standby node does with a TCP connection:
+  refuse it, accept and close it, or reject the login (F-D5, F-H10, U5). What
+  a login to a VPN that is shut down gets is open too (U12); `503 Message VPN
+  Unavailable` is known from a community report only (F-D5). When
+  the node refuses the connection itself, the proxy counts `dial-failed`; after
+  an accepted one, `connections_total` counts `relayed`, although the client was
+  rejected.
+- Whether the broker closes an open connection when its node or its VPN becomes
+  standby. For a VPN the documentation says that it disconnects every client
+  except the allowed ones and differs on those; for a node nothing is stated
+  (F-D5, U14). The proxy never closes it.
+- That a VPN reads `Down` on an HA-standby node (U23). No route depends on it:
+  the proxy does not check the VPN on the node that a standby selector picks.
+  If a standby node reads the VPN `Up` or `Standby` all the same, the
+  cross-check `inactive-vpn-up` logs a WARN, and an ERROR after `fall` rounds
+  in a row.
+
+How the routes follow the brokers:
+
+Every route by VPN rests on the active site of the VPN, the `site: standby`
+routes included: without an active site the proxy does not know which site is
+the standby. So a `site: standby` route stops when the active site fails,
+although its own site is healthy. For management of a DR site that must work
+then, use `<site>/active`.
+
+| Event | What a new connection on the route gets |
+| --- | --- |
+| HA failover at the active site of the VPN, or at the site a `<site>` route names | A `node: standby` route of that site goes to the node that is no longer active. While no node of the site is confirmed active: reset, `none-active` (a route by VPN also `vpn-not-up`) |
+| HA failover at the standby site of the VPN | The `site: standby` routes: reset, `standby-unavailable`, until the new node is confirmed active; then `standby/active` goes to the new active node and `standby/standby` to the old one. The active site stays served |
+| DR switchover of the VPN | A `site: standby` route goes to the site that was active. In between: reset, `none-active` while both sites are standby, `vpn-not-up` while the VPN is still coming up. A `<site>` route stays |
+| The standby node does not answer SEMP | A `node: standby` route: reset, `standby-unavailable`, after 3 to 6 s at the defaults and until the node answers again. There is no hold for a standby node |
+| The active node of the active site, or of the site a `<site>` route names, does not answer SEMP | The `node: standby` route of that site is held as the default route is, then reset, `signal-lost`. The `site: standby` routes of the VPN too, although their own site answers |
+| HA failover or HA conflict at the active site | The `site: standby` routes follow the VPN: reset, `vpn-not-up` then `none-active`, during the failover; in a conflict held, then reset, `ha-conflict` |
+| The active node of the standby site does not answer SEMP | The `site: standby` routes are held as the default route would be, then reset, `standby-unavailable`. The active site stays served |
+| Two active nodes at the active site or at a named site (HA conflict) | A `node: standby` route of that site: reset, `standby-unavailable`, at once; `ha-conflict` once the hold is over |
+| Two active nodes at the standby site | `standby/standby`: reset, `standby-unavailable`, at once and for as long as the conflict lasts. `standby/active` is held on the node served before, then reset, `standby-unavailable`. The active site stays served |
+| A VPN active at both sites (DR conflict) | Every route by VPN keeps its node while the conflict is held, then reset, `dr-conflict`. A `<site>` route is not affected |
+| The other site does not read the VPN `Standby` | A `site: standby` route: reset, `standby-unavailable` |
+
+At every load each selector other than the default is one INFO line, `config
+notice`, component `startup`: the key, the selector and the broker behaviour in
+short. It is no fault and needs no action.
+
 ## Logs
 
 `log/slog` text handler to stderr, UTC, one `component` attribute per line,
@@ -283,7 +345,9 @@ Warnings of the load are logged at every start, component `startup`: one WARN
 `probes.semp.allow_plaintext` that is on (attribute `opt_in`), with
 `solace_proxy_tls_verify_disabled` and `solace_proxy_semp_plaintext` set to 1
 (0 when off), and one WARN `config warning` for each other warning of the
-config, among them `fall * interval + hold` above 120 s.
+config, among them `fall * interval + hold` above 120 s. Beside them is one INFO
+`config notice` for each `target` other than the default (see Role-targeted
+routes).
 
 A SIGHUP reloads the configuration (see Reload below); it never ends the
 process.
@@ -460,8 +524,9 @@ the line or in `/status`.
 An accepted reload logs one INFO line, `reload accepted`: the trigger
 (`sighup` or `watch`), `listeners_added`, `listeners_removed`,
 `listeners_changed`, `topology_changed`, `nodes_identity_changed`, `old_hash`
-and `new_hash`. It also writes the warnings of a load again (the named opt-ins
-and the config warnings), the lines of the self-checks against the new limits,
+and `new_hash`. It also writes the warnings and notices of a load again (the
+named opt-ins, the config warnings and the config notices), the lines of the
+self-checks against the new limits,
 sets `solace_proxy_config_last_reload_success_timestamp_seconds` and counts
 `solace_proxy_reload_total{result="ok"}`. The startup summary is not written
 again.

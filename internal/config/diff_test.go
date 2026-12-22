@@ -20,7 +20,7 @@ func TestDiffNoChangeIsEmpty(t *testing.T) {
 }
 
 func TestDiffSameBindIsATableChange(t *testing.T) {
-	open := gates{targets: true, transparent: true}
+	open := gates{transparent: true}
 	admin := "admin:\n  bind: \"127.0.0.1:9900\"\n"
 	old := mustParse(t, baseDR+admin)
 	const bind = "0.0.0.0:55555"

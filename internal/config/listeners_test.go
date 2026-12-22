@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -60,20 +61,19 @@ func TestAConfigNeedsAListenerAndAnSNIBlockARoute(t *testing.T) {
 }
 
 func TestVPNRefEdgeCases(t *testing.T) {
-	open := gates{targets: true}
 	// An empty vpn fails its own rule and is not also reported as undeclared.
 	got := refuse(t, mut(t, baseDR, ordersVPN, "    backend_port: 55555\n    vpn: \"\"\n"), "listeners[0].vpn", "empty")
 	if strings.Contains(got, "names no declared VPN") {
 		t.Fatalf("an empty vpn is also reported as undeclared: %s", got)
 	}
 	// A pinned VPN whose target is refused reports the target alone.
-	got = refuseGates(t, mut(t, baseDR, ordersVPN, "    backend_port: 55555\n    vpn: audit\n    target: { site: site-z }\n"), open,
+	got = refuse(t, mut(t, baseDR, ordersVPN, "    backend_port: 55555\n    vpn: audit\n    target: { site: site-z }\n"),
 		`listeners[0].target.site "site-z": names no declared site`)
 	if strings.Contains(got, "pinned") {
 		t.Fatalf("a refused target is also judged against the pin: %s", got)
 	}
 	// A pinned VPN with a named site is the exactly-one rule's business.
-	refuseGates(t, mut(t, baseDR, ordersVPN, "    backend_port: 55555\n    vpn: audit\n    target: { site: site-b }\n"), open, `"vpn and target.site"`)
+	refuse(t, mut(t, baseDR, ordersVPN, "    backend_port: 55555\n    vpn: audit\n    target: { site: site-b }\n"), `"vpn and target.site"`)
 }
 
 func TestListenerCountCap(t *testing.T) {
@@ -132,7 +132,6 @@ func TestSNIDefault(t *testing.T) {
 	withDefault := func(def string) string {
 		return mut(t, baseDR, "    sni:\n      routes:\n", "    sni:\n      "+def+"\n      routes:\n")
 	}
-	open := gates{targets: true}
 	// A policy of default needs sni.default.
 	refuse(t, mut(t, baseDR, "    sni:\n", "    sni:\n      no_sni: default\n"),
 		`listeners[1].sni.default "not set": a no_sni or unknown_sni policy of default needs sni.default`)
@@ -149,34 +148,29 @@ func TestSNIDefault(t *testing.T) {
 		t.Fatalf("default = %+v, want none", d)
 	}
 
-	// The scalar form names a site: refused by the target gate, then open.
-	got := refuse(t, withDefault("default: site-a"), `listeners[1].sni.default.target "site-a/active": only the default selector`)
-	// The refused selector is judged as read: it names a site, so no false
-	// "neither" is added.
-	if strings.Contains(got, "\n") || strings.Contains(got, "neither") {
-		t.Fatalf("want the one line of the gate, got:\n%s", got)
-	}
-	cfg = mustParseGates(t, withDefault("default: site-a"), open)
+	// The scalar form names a site.
+	cfg = mustParse(t, withDefault("default: site-a"))
 	want := &model.RouteSpec{Name: "sni-default", Target: model.Target{Site: "site-a", Node: model.SelectorActive}}
 	if !reflect.DeepEqual(cfg.Listeners[1].SNI.Default, want) {
 		t.Fatalf("default = %+v, want %+v", cfg.Listeners[1].SNI.Default, want)
 	}
-	cfg = mustParseGates(t, withDefault("default: { vpn: ~, target: { site: site-a, node: standby } }"), open)
+	cfg = mustParse(t, withDefault("default: { vpn: ~, target: { site: site-a, node: standby } }"))
 	if d := cfg.Listeners[1].SNI.Default; d.Target.Site != "site-a" || d.Target.Node != model.SelectorStandby || d.VPN != "" {
 		t.Fatalf("default = %+v", d)
 	}
-	refuseGates(t, withDefault("default: site-z"), open, `listeners[1].sni.default.target.site "site-z": names no declared site`)
-	refuseGates(t, withDefault("default: [a]"), open, "listeners[1].sni.default.target.site", "not a single value")
+	refuse(t, withDefault("default: site-z"), `listeners[1].sni.default.target.site "site-z": names no declared site`)
+	refuse(t, withDefault("default: [a]"), "listeners[1].sni.default.target.site", "not a single value")
 
 	// The block form's own rules.
 	refuse(t, withDefault("default: {}"), `listeners[1].sni.default "neither": needs exactly one of vpn or a target.site that names a site`)
-	refuseGates(t, withDefault("default: { vpn: orders, target: { site: site-a } }"), open, `"both"`)
+	refuse(t, withDefault("default: { vpn: orders, target: { site: site-a } }"),
+		`listeners[1].sni.default "both": needs exactly one of vpn or a target.site that names a site`)
 	refuse(t, withDefault("default: { vpn: nope }"), `listeners[1].sni.default.vpn "nope": names no declared VPN`)
-	got = refuse(t, withDefault("default: { vpn: orders, color: red }"), `listeners[1].sni.default "color": unknown key at line `)
+	got := refuse(t, withDefault("default: { vpn: orders, color: red }"), `listeners[1].sni.default "color": unknown key at line `)
 	if !strings.Contains(got, "sni.default has vpn and target") {
 		t.Fatalf("hint missing: %s", got)
 	}
-	refuseGates(t, withDefault("default: { target: { site: site-a, color: red } }"), open, `listeners[1].sni.default "color": unknown key`)
+	refuse(t, withDefault("default: { target: { site: site-a, color: red } }"), `listeners[1].sni.default "color": unknown key`)
 	refuse(t, mut(t, baseDR, "    sni:\n      routes:\n", "    sni:\n      default:\n        vpn: orders\n        vpn: payments\n      routes:\n"),
 		`listeners[1].sni.default "vpn": key written twice (line `)
 	refuse(t, withDefault("default: { vpn: orders, target: 5 }"), `listeners[1].sni.default "target": must be a block with site and node (line `)
@@ -325,63 +319,213 @@ func TestMultiActiveWithoutTransparentListenerWarnsOnce(t *testing.T) {
 	}
 }
 
-func TestTargetSelectorIsTheDefaultUntilRoleTargetsLand(t *testing.T) {
+// Design 5: every selector that a broker of the group can serve is accepted,
+// on a listener, on an SNI route and on the SNI default, and is kept as
+// written.
+func TestDesign5EverySelectorIsAccepted(t *testing.T) {
+	for _, tgt := range []model.Target{
+		{Site: "active", Node: model.SelectorActive},
+		{Site: "active", Node: model.SelectorStandby},
+		{Site: "standby", Node: model.SelectorActive},
+		{Site: "standby", Node: model.SelectorStandby},
+		{Site: "site-a", Node: model.SelectorActive},
+		{Site: "site-b", Node: model.SelectorStandby},
+	} {
+		t.Run(tgt.Site+"/"+string(tgt.Node), func(t *testing.T) {
+			written := "{ site: " + tgt.Site + ", node: " + string(tgt.Node) + " }"
+			// A selector that names a site carries no vpn.
+			vpn, vpnLine, vpnKey := model.VPNName("orders"), "    vpn: orders\n", "vpn: orders, "
+			if tgt.NamesSite() {
+				vpn, vpnLine, vpnKey = "", "", ""
+			}
+			cfg := mustParse(t, mut(t, baseDR, ordersVPN, "    backend_port: 55555\n"+vpnLine+"    target: "+written+"\n"))
+			if got, want := cfg.Listeners[0].Routes[0], (model.RouteSpec{Name: "main", VPN: vpn, Target: tgt}); got != want {
+				t.Errorf("listener: route %+v, want %+v", got, want)
+			}
+			sni := mut(t, baseDR, "    sni:\n      routes:\n", "    sni:\n      default: { "+vpnKey+"target: "+written+" }\n"+
+				"      routes:\n        - { host: role.msg.example.com, "+vpnKey+"target: "+written+" }\n")
+			ls := mustParse(t, sni).Listeners[1]
+			if got, want := ls.Routes[0], (model.RouteSpec{Name: "sni-0", Host: "role.msg.example.com", VPN: vpn, Target: tgt}); got != want {
+				t.Errorf("SNI route: %+v, want %+v", got, want)
+			}
+			if got, want := *ls.SNI.Default, (model.RouteSpec{Name: "sni-default", VPN: vpn, Target: tgt}); got != want {
+				t.Errorf("SNI default: %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// Design 5 in mode ha: one site, so either node of it by role or by the name
+// of the site, and never a standby site.
+func TestDesign5SelectorsInModeHA(t *testing.T) {
 	target := func(s string) string {
 		return mut(t, baseHA, "    backend_port: 55555\n", "    backend_port: 55555\n    target: "+s+"\n")
 	}
 	mustParse(t, target("{ site: active, node: active }"))
-	refuse(t, target("{ site: standby, node: active }"), `listeners[0].target "standby/active": only the default selector (site active, node active)`)
-	refuse(t, target("{ site: active, node: standby }"), `listeners[0].target "active/standby"`)
-	cfg := mustParseGates(t, target("{ site: standby, node: active }"), gates{targets: true})
-	if slot, ok := cfg.Listeners[0].Routes[0].Target.Slot(); !ok || slot != model.SlotStandbyActive {
+	cfg := mustParse(t, target("{ node: standby }"))
+	if slot, ok := cfg.Listeners[0].Routes[0].Target.Slot(); !ok || slot != model.SlotActiveStandby {
 		t.Fatalf("slot = %v %v", slot, ok)
 	}
-	refuse(t, target("{ site: site-z }"), `listeners[0].target.site "site-z": names no declared site`)
-	refuseGates(t, target("{ site: site-z }"), gates{targets: true}, "use active, standby or one of: site-a")
+	mustParse(t, target("{ site: site-a, node: active }"))
+	mustParse(t, target("{ site: site-a, node: standby }"))
+	for _, node := range []string{"active", "standby"} {
+		got := refuse(t, target("{ site: standby, node: "+node+" }"),
+			`listeners[0].target.site "standby": mode ha has one site, so there is never a standby site; use site: active, or mode dr with two sites`)
+		if strings.Contains(got, "\n") {
+			t.Errorf("standby/%s: want one line, got:\n%s", node, got)
+		}
+	}
+	refuse(t, target("{ site: site-z }"), `listeners[0].target.site "site-z": names no declared site`, "use active, standby or one of: site-a")
 	refuse(t, target("{ node: primary }"), `listeners[0].target.node "primary"`)
+	// An ha group of one node has its own error, and the selector adds none.
+	got := refuse(t, mut(t, target("{ node: standby }"), "      - name: a2\n        host: broker-a2.dc1.example.internal\n", ""), "names one broker")
+	if strings.Contains(got, "listeners[0]") {
+		t.Errorf("the selector is reported as well:\n%s", got)
+	}
 }
 
 func TestNamedSiteTargetInDR(t *testing.T) {
-	site := mut(t, baseDR, ordersVPN, "    backend_port: 55555\n    target: { site: site-a, node: active }\n")
-	open := gates{targets: true}
-	cfg := mustParseGates(t, site, open)
+	cfg := mustParse(t, mut(t, baseDR, ordersVPN, "    backend_port: 55555\n    target: { site: site-a, node: active }\n"))
 	r := cfg.Listeners[0].Routes[0]
 	if r.VPN != "" || !r.Target.NamesSite() {
 		t.Fatalf("route = %+v", r)
 	}
-	got := refuse(t, site, `listeners[0].target "site-a/active": only the default selector`)
-	if strings.Contains(got, "\n") || strings.Contains(got, "needs exactly one") {
-		t.Fatalf("want the one line of the gate, got:\n%s", got)
-	}
-	// A vpn together with a named site is always an error.
+	// A vpn together with a named site is always an error: on a listener, on
+	// an SNI route and on the SNI default (TestSNIDefault).
 	both := mut(t, baseDR, ordersVPN, ordersVPN+"    target: { site: site-a, node: active }\n")
-	refuseGates(t, both, open, `listeners[0] "vpn and target.site": mode dr needs exactly one of`)
+	refuse(t, both, `listeners[0] "vpn and target.site": mode dr needs exactly one of`)
+	refuse(t, mut(t, baseDR, "          vpn: payments\n", "          vpn: payments\n          target: { site: site-a, node: active }\n"),
+		`listeners[1].sni.routes[1] "both": needs exactly one of vpn or a target.site that names a site`)
+}
+
+// Design 5: a standby node selector is refused where it can never find a
+// second node. One mistake is one line.
+func TestDesign5StandbyNodeWhereNoSecondNodeExists(t *testing.T) {
+	const a2, b2 = "      - name: a2\n        host: broker-a2.dc1.example.internal\n", "      - name: b2\n        host: broker-b2.dc2.example.internal\n"
+	oneLine := func(t *testing.T, doc, want string) {
+		t.Helper()
+		if got := refuse(t, doc, want); strings.Contains(got, "\n") {
+			t.Errorf("want one line, got:\n%s", got)
+		}
+	}
+	// place puts a route with the target on a listener, on an SNI route and on
+	// the SNI default; vpn is the key of a role selector and is empty for a
+	// selector that names a site.
+	place := map[string]func(t *testing.T, doc, vpn, target string) string{
+		"listeners[0].target": func(t *testing.T, doc, vpn, target string) string {
+			return mut(t, doc, ordersVPN, "    backend_port: 55555\n"+indent("    ", nonEmpty(vpn, "target: "+target)))
+		},
+		"listeners[1].sni.routes[0].target": func(t *testing.T, doc, vpn, target string) string {
+			return mut(t, doc, "          vpn: orders\n", indent("          ", nonEmpty(vpn, "target: "+target)))
+		},
+		"listeners[1].sni.default.target": func(t *testing.T, doc, vpn, target string) string {
+			return mut(t, doc, "    sni:\n", "    sni:\n      default:\n"+indent("        ", nonEmpty(vpn, "target: "+target)))
+		},
+	}
+	for path, put := range place {
+		t.Run(path, func(t *testing.T) {
+			asymmetric := mut(t, baseDR, b2, "")
+			t.Run("a named site of one node", func(t *testing.T) {
+				oneLine(t, put(t, asymmetric, "", "{ site: site-b, node: standby }"),
+					path+`.node "standby": site site-b has one node, so it never has a standby node; use node: active, or add a second node to the site`)
+				mustParse(t, put(t, asymmetric, "", "{ site: site-a, node: standby }"))
+				mustParse(t, put(t, asymmetric, "", "{ site: site-b, node: active }"))
+			})
+			t.Run("a role selector in a group with one node at each site", func(t *testing.T) {
+				single := mut(t, asymmetric, a2, "")
+				for _, site := range []string{"active", "standby"} {
+					oneLine(t, put(t, single, "vpn: orders", "{ site: "+site+", node: standby }"),
+						path+`.node "standby": every site of the group has one node, so no site ever has a standby node; use node: active, or add a second node to a site`)
+				}
+				mustParse(t, put(t, single, "vpn: orders", "{ site: standby, node: active }"))
+			})
+			t.Run("a role selector in an asymmetric group loads", func(t *testing.T) {
+				for _, site := range []string{"active", "standby"} {
+					mustParse(t, put(t, asymmetric, "vpn: orders", "{ site: "+site+", node: standby }"))
+				}
+			})
+		})
+	}
+	// A site without a node has its own error; the selector adds none.
+	none := mut(t, mut(t, baseDR, "      - name: b1\n        host: broker-b1.dc2.example.internal\n"+b2, ""), "  - name: site-b\n    nodes:\n", "  - name: site-b\n    nodes: []\n")
+	oneLine(t, place["listeners[0].target"](t, none, "", "{ site: site-b, node: standby }"), `sites[1].nodes "0 nodes"`)
+}
+
+func nonEmpty(lines ...string) []string {
+	return slices.DeleteFunc(lines, func(l string) bool { return l == "" })
+}
+
+// Design 3: a listener with an sni block has no target of its own, whatever
+// the target says; its routes do not inherit one (E72).
+func TestTargetBesideSNIIsRefused(t *testing.T) {
+	const want = `listeners[1].target "target": a listener with an sni block has no target of its own, each of its routes has one; ` +
+		`remove it and write target on each route and on sni.default`
+	for _, target := range []string{
+		"{ site: active, node: active }", "{ node: active }", "{ site: standby }",
+		// Named sites, a value no selector has: the one line says what to do.
+		"{ site: site-a }", "{ site: site-z }", "{ node: primary }",
+	} {
+		if got := refuse(t, mut(t, baseDR, "    sni:\n", "    target: "+target+"\n    sni:\n"), want); strings.Contains(got, "\n") {
+			t.Errorf("target %s: want one line, got:\n%s", target, got)
+		}
+	}
+	// Nothing written is no target.
+	for _, target := range []string{"~", "{}", "{ site: ~, node: ~ }"} {
+		cfg := mustParse(t, mut(t, baseDR, "    sni:\n", "    target: "+target+"\n    sni:\n"))
+		for _, r := range cfg.Listeners[1].Routes {
+			if r.Target != model.DefaultTarget() {
+				t.Errorf("target %s: route %+v, want the default selector", target, r)
+			}
+		}
+	}
+	// In mode ha the sni block itself is the mistake.
+	ha := mut(t, mut(t, baseHA, "protocol: tcp", "protocol: tcps"), "    backend_port: 55555\n",
+		"    backend_port: 55555\n    target: { node: standby }\n    sni:\n      routes:\n        - host: x.example.com\n          vpn: orders\n")
+	if got := refuse(t, ha, `listeners[0].sni "sni": mode ha has no sni block`); strings.Contains(got, "listeners[0].target") {
+		t.Errorf("the target is reported as well:\n%s", got)
+	}
 }
 
 func TestStandbySlotOfAPinnedVPNIsALoadError(t *testing.T) {
-	open := gates{targets: true}
 	audit := func(doc, target string) string {
 		return mut(t, doc, ordersVPN, "    backend_port: 55555\n    vpn: audit\n    target: "+target+"\n")
 	}
 	// audit is pinned to site-a, which has two nodes in baseDR.
-	mustParseGates(t, audit(baseDR, "{ site: active, node: standby }"), open)
-	mustParseGates(t, audit(baseDR, "{ site: active, node: active }"), open)
-	got := refuseGates(t, audit(baseDR, "{ site: standby, node: active }"), open,
+	mustParse(t, audit(baseDR, "{ site: active, node: standby }"))
+	mustParse(t, audit(baseDR, "{ site: active, node: active }"))
+	got := refuse(t, audit(baseDR, "{ site: standby, node: active }"),
 		`listeners[0].vpn "audit": is pinned to site site-a, which has no standby site, so a standby/active slot can never be served`)
 	if !strings.Contains(got, "declare the VPN without pinned_site") {
 		t.Fatalf("hint missing: %s", got)
 	}
-	refuseGates(t, audit(baseDR, "{ site: standby, node: standby }"), open, "a standby/standby slot can never be served")
+	refuse(t, audit(baseDR, "{ site: standby, node: standby }"), "a standby/standby slot can never be served")
 	// A replicated VPN has a standby site.
-	mustParseGates(t, mut(t, baseDR, ordersVPN, "    backend_port: 55555\n    vpn: orders\n    target: { site: standby, node: standby }\n"), open)
+	mustParse(t, mut(t, baseDR, ordersVPN, "    backend_port: 55555\n    vpn: orders\n    target: { site: standby, node: standby }\n"))
 	// A pinned site of one node never has an active/standby slot.
 	oneNode := mut(t, baseDR, "      - name: a2\n        host: broker-a2.dc1.example.internal\n", "")
-	refuseGates(t, audit(oneNode, "{ site: active, node: standby }"), open,
+	refuse(t, audit(oneNode, "{ site: active, node: standby }"),
 		`listeners[0].vpn "audit": is pinned to site site-a, which has one node, so an active/standby slot can never be served`)
-	mustParseGates(t, audit(oneNode, "{ site: active, node: active }"), open)
+	mustParse(t, audit(oneNode, "{ site: active, node: active }"))
+	// A pin that names no declared site, or a site without a node, has its
+	// own error; the selector adds none.
+	undeclared := audit(mut(t, baseDR, "pinned_site: site-a", "pinned_site: site-z"), "{ site: active, node: standby }")
+	noNode := audit(mut(t, baseDR, siteA, "  - name: site-a\n    nodes: []\n"), "{ site: active, node: standby }")
+	for want, doc := range map[string]string{
+		`vpns[2].pinned_site "site-z": names no declared site`: undeclared,
+		`sites[0].nodes "0 nodes"`:                             noNode,
+	} {
+		if got := refuse(t, doc, want); strings.Contains(got, "\n") || strings.Contains(got, "which has one node") {
+			t.Errorf("want the one line %q, got:\n%s", want, got)
+		}
+	}
+	// With one node at each site the rule of the group says it, once.
+	single := mut(t, oneNode, "      - name: b2\n        host: broker-b2.dc2.example.internal\n", "")
+	if got := refuse(t, audit(single, "{ site: active, node: standby }"), "every site of the group has one node"); strings.Contains(got, "\n") {
+		t.Fatalf("want one line, got:\n%s", got)
+	}
 	// The same rule on an SNI route.
 	route := mut(t, baseDR, "          vpn: payments\n", "          vpn: audit\n          target: { site: standby, node: active }\n")
-	refuseGates(t, route, open, `listeners[1].sni.routes[1].vpn "audit": is pinned to site site-a`)
+	refuse(t, route, `listeners[1].sni.routes[1].vpn "audit": is pinned to site site-a`)
 }
 
 func TestARefusedAllowSourcesIsNotTheEmptyList(t *testing.T) {

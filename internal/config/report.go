@@ -53,7 +53,8 @@ func (c *Config) Figures() Figures {
 
 // Report is the text of check-config for a config that loaded: the requests
 // asked of every node per round for the mode, the derived figures, the
-// notice for a hold of 0s, the named opt-ins in use and the warnings.
+// notice for a hold of 0s, the notices of the selectors, the named opt-ins in
+// use and the warnings.
 func (c *Config) Report() string {
 	var b strings.Builder
 	line := func(s string) { b.WriteString(s + "\n") }
@@ -76,6 +77,9 @@ func (c *Config) Report() string {
 	line("warm-up: " + fmtDur(f.WarmUpMin) + " to " + fmtDur(f.WarmUpMax) + " (" + count(f.WarmRounds, "round") + ", the larger of probes.rise and probes.fall)")
 	if c.Resolution.Hold == 0 {
 		line("notice: resolution.hold is 0s: a silent target is refused from its verdict on, and a conflict from its declaration")
+	}
+	for _, n := range c.Notices {
+		line("notice: " + n)
 	}
 	if len(c.OptIns) == 0 {
 		line("named opt-ins in use: none")

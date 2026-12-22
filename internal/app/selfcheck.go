@@ -70,7 +70,9 @@ func (a *instance) loadGauges(cfg *config.Config) {
 }
 
 // loadWarnings writes one WARN for each opt-in and each config warning of a
-// loaded config (design 9), at the start and at every accepted reload.
+// loaded config (design 9), and one INFO for each notice (design 5: what a
+// client meets behind a selector other than the default), at the start and at
+// every accepted reload.
 func (a *instance) loadWarnings(cfg *config.Config) {
 	log := a.logging.Logger("startup")
 	for _, name := range cfg.OptIns {
@@ -78,6 +80,9 @@ func (a *instance) loadWarnings(cfg *config.Config) {
 	}
 	for _, w := range cfg.Warnings {
 		log.Warn("config warning", "warning", w)
+	}
+	for _, n := range cfg.Notices {
+		log.Info("config notice", "notice", n)
 	}
 }
 

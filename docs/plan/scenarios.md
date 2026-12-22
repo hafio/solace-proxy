@@ -774,7 +774,11 @@ completeness; the proxy asks none of them (H31, H32, section 1).
   carries the `until` of a `Held` active site, and a kept result whose
   active site's value is not `Up` refuses every slot with `signal-lost`
   until the next round; exception: a conflict-held result whose held
-  active site is in an HA conflict (R30 point 9). In `dr` mode row 5 is
+  active site is in an HA conflict (R30 point 9). A `standby/*` slot does
+  not dial either once the kept reading of the standby site has ended:
+  `signal-lost` until the next round, then `standby-unavailable`; exception:
+  a conflict-held result whose standby site is in an HA conflict. In `dr`
+  mode row 5 is
   reached by a VPN-bound slot only during a DR conflict hold whose held
   site is `Unresolved(ha-conflict)` (R21 rule 1, R30 point 9): the route
   resets with `ha-conflict`; otherwise a site whose value is `Up` or

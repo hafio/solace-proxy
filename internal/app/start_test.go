@@ -93,6 +93,15 @@ func TestStartFailsBeforeBindingAnything(t *testing.T) {
 		{"config has problems", func(r *rig) {
 			r.config = strings.Replace(baseConfig, "mode: ha", "mode: ha\ncolour: red", 1)
 		}, []string{`"colour": unknown key`, "has problems", "fix every line above"}},
+		// Design 5, R22: a standby slot that the pinned VPN's site can never
+		// provide, and a target beside an sni block.
+		{"a standby site on a pinned VPN", func(r *rig) {
+			r.config = strings.NewReplacer("  - name: billing\n", "  - { name: billing, pinned_site: site-b }\n",
+				"vpn: orders }", "vpn: billing, target: { site: standby } }").Replace(drTwoVPNs)
+		}, []string{`listeners[0].vpn "billing": is pinned to site site-b, which has no standby site`, "use site: active", "fix every line above"}},
+		{"a target beside an sni block", func(r *rig) {
+			r.config = strings.Replace(drSNIConfig, "    sni:\n", "    target: { node: standby }\n    sni:\n", 1)
+		}, []string{`listeners[0].target "target"`, "write target on each route and on sni.default", "fix every line above"}},
 		{"a credential file cannot be read", func(r *rig) {
 			r.secretFail = func(int64) error { return errors.New("permission denied") }
 		}, []string{"probes.semp.username_file", "permission denied", "cannot be read"}},
@@ -346,6 +355,36 @@ func TestConfigWarningsAreLogged(t *testing.T) {
 	quiet.up()
 	if got := quiet.log.lines("config warning"); len(got) != 0 {
 		t.Errorf("the default config logged a warning: %v", got)
+	}
+}
+
+// Design 5: a selector other than the default is one INFO line at the start
+// and at every accepted reload, never a warning; the default selector writes
+// none and a rejected reload writes none.
+func TestSelectorNoticesAreLoggedAtEveryLoad(t *testing.T) {
+	role := listenersCfg(baseConfig, smfLine, `  - { name: smf2, bind: "127.0.0.1:55556", protocol: tcp, backend_port: 55555, target: { node: standby } }`+"\n")
+	const at = "listeners[1].target"
+	started := newRig(t, role)
+	started.up()
+	if got := started.log.lines("level=INFO", "component=startup", `msg="config notice"`, at, "active/standby", "rejects messaging connections"); len(got) != 1 {
+		t.Fatalf("notices at the start: %v\nlog:\n%s", got, started.log.String())
+	}
+	if got := started.log.lines("config warning"); len(got) != 0 {
+		t.Errorf("a selector logged a warning: %v", got)
+	}
+
+	l := startReload(t, baseConfig)
+	notices := func() int { return len(l.r.log.lines("level=INFO", "component=startup", `msg="config notice"`)) }
+	if n := notices(); n != 0 {
+		t.Fatalf("the default selector logged %d notices:\n%s", n, l.r.log.String())
+	}
+	l.reload(role)
+	if n := notices(); n != 1 {
+		t.Fatalf("%d notices after the accepted reload, want 1:\n%s", n, l.r.log.String())
+	}
+	l.reload(strings.Replace(role, "node: standby", "site: standby", 1))
+	if n := notices(); n != 1 || len(l.r.log.lines(`msg="reload rejected`)) != 1 {
+		t.Fatalf("%d notices after the rejected reload, want still 1:\n%s", n, l.r.log.String())
 	}
 }
 

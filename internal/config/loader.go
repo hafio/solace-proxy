@@ -132,6 +132,9 @@ func (l *loader) unique(items []named) {
 type refs struct {
 	mode  model.Mode
 	sites map[model.SiteName]int // declared sites and their node counts
+	// oneNodeEach is true when every site has one node, so that no site can
+	// ever have a standby node.
+	oneNodeEach bool
 	// siteList is the declared site names for hints.
 	siteList string
 	nodes    map[string]model.NodeID
@@ -159,8 +162,10 @@ func (l *loader) load(raw *rawConfig) *Config {
 		nodes: make(map[string]model.NodeID),
 		vpns:  make(map[model.VPNName]model.VPNSpec),
 	}
+	cx.oneNodeEach = len(c.Sites) > 0
 	var siteNames []string
 	for _, s := range c.Sites {
+		cx.oneNodeEach = cx.oneNodeEach && len(s.Nodes) == 1
 		if s.Name != "" {
 			cx.sites[s.Name] = len(s.Nodes)
 			siteNames = append(siteNames, string(s.Name))

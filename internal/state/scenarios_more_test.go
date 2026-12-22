@@ -162,6 +162,16 @@ func TestSC57StandbyActiveRoute(t *testing.T) {
 			step{at: 18, want: "orders.sa=refuse(dr-conflict) orders.ss=refuse(dr-conflict)"},
 		)
 	})
+	t.Run("an HA conflict at B", func(t *testing.T) {
+		f := dr22(t)
+		f.run(
+			step{at: 3, in: "b2=A/Down,Down"},
+			step{at: 6, want: "B=Held(b1,21,ha-conflict) orders=dial(a1) orders.sa=held(b1,21,ha-conflict) orders.ss=refuse(standby-unavailable)"},
+			// No node of B reads orders Up, so there is no standby site; the
+			// active site stays served.
+			step{at: 21, want: "B=Unresolved(ha-conflict) @orders=A/- orders=dial(a1) orders.sa=refuse(standby-unavailable) orders.ss=refuse(standby-unavailable)"},
+		)
+	})
 }
 
 func TestSC58ReplicationBridgeDown(t *testing.T) {
@@ -762,6 +772,20 @@ func TestSC69HAConflictAndDRConflictAtOnce(t *testing.T) {
 			step{at: 15, in: "a2=N/Down,Down", want: "A=Resolved(a1) @orders=held(A/B,27) orders=held(a1,27,dr-conflict)"},
 			// A site that stops reading Up ends the DR conflict.
 			step{at: 18, in: "b1=A/Standby,Up", want: "@orders=A/B orders=dial(a1)"},
+		)
+	})
+	t.Run("a kept reading of the held site does not bound the standby-site slots", func(t *testing.T) {
+		// a1's VPN list fails from 3 on, so its Up is kept until 21; a2 reads
+		// Up, so A still counts Up after that end (R30 point 9).
+		f := dr21(t)
+		f.run(
+			step{at: 3, in: "a1=A/timeout a2=A/Up,Standby"},
+			step{at: 6, want: "A=Held(a1,21,ha-conflict)"},
+			step{at: 9},
+			step{at: 12, in: "b1=A/Up,Up", want: "@orders.val=Up~21/Up @orders=held(A/B,27) " +
+				"orders=held(a1,21,ha-conflict) orders.sa=held(b1,27,dr-conflict)"},
+			step{at: 21, clock: true, decide: "orders=refuse(ha-conflict) orders.sa=held(b1,27,dr-conflict)"},
+			step{at: 21, want: "A=Unresolved(ha-conflict) orders.sa=held(b1,27,dr-conflict)"},
 		)
 	})
 	t.Run("the HA conflict alone bounds the standby-site slots", func(t *testing.T) {

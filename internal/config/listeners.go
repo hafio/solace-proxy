@@ -123,9 +123,18 @@ func (l *loader) listener(i int, r rawListener, cx *refs) (model.ListenerSpec, b
 			"set upstream_source to proxy"))
 	}
 
-	tgt, tgtOK := l.target(p+".target", r.Target, cx)
-	vpnText, _ := l.opt(p+".vpn", r.VPN)
 	hasVPN, hasSNI := r.VPN.Set, r.SNI != nil
+	var tgt model.Target
+	tgtOK := false
+	if cx.mode == model.ModeDR && hasSNI && (r.Target.Site.Set || r.Target.Node.Set) {
+		// Refused whatever it says, the default selector too: the routes do
+		// not inherit it (E72).
+		l.fail(structErr(p+".target", "target", "a listener with an sni block has no target of its own, each of its routes has one",
+			"remove it and write target on each route and on sni.default"))
+	} else {
+		tgt, tgtOK = l.target(p+".target", r.Target, cx)
+	}
+	vpnText, _ := l.opt(p+".vpn", r.VPN)
 	namesSite := tgtOK && tgt.NamesSite()
 	switch cx.mode {
 	case model.ModeHA:
@@ -168,9 +177,9 @@ func (l *loader) listener(i int, r rawListener, cx *refs) (model.ListenerSpec, b
 }
 
 // target loads a target block. ok is false when a value failed its rule or
-// names no declared site. A selector that the stage gate refuses is reported
-// and still returned as read, so the rules on it (exactly one of vpn, sni or
-// a named site; the pinned VPN) judge what the file says.
+// names no declared site. A selector that no broker of the group can ever
+// serve is reported and still returned as read, so the rules on it (exactly
+// one of vpn, sni or a named site; the pinned VPN) judge what the file says.
 func (l *loader) target(p string, r rawTarget, cx *refs) (model.Target, bool) {
 	site, okS := l.value(p+".site", r.Site, "active")
 	node, okN := l.value(p+".node", r.Node, "active")
@@ -182,17 +191,38 @@ func (l *loader) target(p string, r rawTarget, cx *refs) (model.Target, bool) {
 		l.fail(validate.NewError(p+".site", site, "names no declared site", "use active, standby or one of: "+cx.siteList))
 		return t, false
 	}
-	if !l.g.targets && t != model.DefaultTarget() {
-		l.fail(validate.NewError(p, site+"/"+node, "only the default selector (site active, node active) is accepted in this build",
-			"remove target, or write site: active and node: active"))
-	}
+	l.servable(p, t, cx)
 	return t, true
+}
+
+// servable refuses a selector that no broker of the group can ever serve
+// (design 5): the standby site in mode ha, which has one site, and in mode dr
+// a standby node where no site that the selector can pick has a second node.
+// With one node at one site only, a role selector is accepted: its outcome
+// follows the roles of the two sites (R23 row 6). The rules of a pinned VPN
+// are in vpnRef.
+func (l *loader) servable(p string, t model.Target, cx *refs) {
+	if cx.mode == model.ModeHA && t.Site == string(model.SelectorStandby) {
+		l.fail(validate.NewError(p+".site", t.Site, "mode ha has one site, so there is never a standby site",
+			"use site: active, or mode dr with two sites"))
+	}
+	if cx.mode != model.ModeDR || t.Node != model.SelectorStandby {
+		return
+	}
+	switch {
+	case t.NamesSite() && cx.sites[model.SiteName(t.Site)] == 1:
+		l.fail(validate.NewError(p+".node", string(t.Node), "site "+t.Site+" has one node, so it never has a standby node",
+			"use node: active, or add a second node to the site"))
+	case !t.NamesSite() && cx.oneNodeEach:
+		l.fail(validate.NewError(p+".node", string(t.Node), "every site of the group has one node, so no site ever has a standby node",
+			"use node: active, or add a second node to a site"))
+	}
 }
 
 // vpnRef checks that a route's VPN is declared and that a role-targeted
 // standby slot is one the VPN's site can ever provide (E30): a pinned VPN
 // has no standby site, and its standby node needs a second node at the
-// pinned site.
+// pinned site (when no site has one, servable has said so).
 func (l *loader) vpnRef(p, name string, t model.Target, tOK bool, cx *refs) {
 	if cx.mode != model.ModeDR || name == "" {
 		return
@@ -209,7 +239,7 @@ func (l *loader) vpnRef(p, name string, t model.Target, tOK bool, cx *refs) {
 	case t.Site == string(model.SelectorStandby):
 		l.fail(vpnErr(p, name, "is pinned to site "+string(v.PinnedSite)+", which has no standby site, so a standby/"+string(t.Node)+" slot can never be served",
 			"use site: active, or declare the VPN without pinned_site"))
-	case t.Node == model.SelectorStandby && cx.sites[v.PinnedSite] < 2:
+	case t.Node == model.SelectorStandby && cx.sites[v.PinnedSite] == 1 && !cx.oneNodeEach:
 		l.fail(vpnErr(p, name, "is pinned to site "+string(v.PinnedSite)+", which has one node, so an active/standby slot can never be served",
 			"use node: active, or add a second node to the site"))
 	}

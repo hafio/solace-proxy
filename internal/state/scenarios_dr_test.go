@@ -412,7 +412,7 @@ func TestSC46HAFailoverOnStandbySite(t *testing.T) {
 			"orders.sa=refuse(standby-unavailable) orders.ss=refuse(standby-unavailable)"},
 		// none once b1 has left ACTIVE.
 		step{at: 6, in: "b2=A/Standby,Up", want: "b1=NOT_ACTIVE B=Unresolved(none-active) @orders.val=Up/none orders=dial(a1) " +
-			"orders.sa=refuse(standby-unavailable)"},
+			"orders.sa=refuse(standby-unavailable) orders.ss=refuse(standby-unavailable)"},
 		step{at: 9, want: "B=Resolved(b2) B.sb=b1 @orders=A/B orders=dial(a1) orders.sa=dial(b2) orders.ss=dial(b1) audit=dial(b2)"},
 	)
 }

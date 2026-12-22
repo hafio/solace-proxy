@@ -52,8 +52,8 @@ func TestParseDefaultsOfTheDRBase(t *testing.T) {
 	if cfg.Reload.WatchInterval != 0 || cfg.Shutdown != (ShutdownSpec{DrainTimeout: 20 * time.Second, CloseSpread: 5 * time.Second}) {
 		t.Fatalf("reload %+v, shutdown %+v", cfg.Reload, cfg.Shutdown)
 	}
-	if len(cfg.OptIns) != 0 || len(cfg.Warnings) != 0 {
-		t.Fatalf("opt-ins %v, warnings %v, want none at defaults", cfg.OptIns, cfg.Warnings)
+	if len(cfg.OptIns) != 0 || len(cfg.Warnings) != 0 || len(cfg.Notices) != 0 {
+		t.Fatalf("opt-ins %v, warnings %v, notices %v, want none at defaults", cfg.OptIns, cfg.Warnings, cfg.Notices)
 	}
 
 	orders := cfg.Listeners[0]

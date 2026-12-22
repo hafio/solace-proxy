@@ -55,10 +55,11 @@ What exists so far, and what each package must not do:
   reader of the config file and the CA bundle (a regular file of at most 1 MiB,
   read with a limit) and is what `check-config`, `run` and reload use; `Hash` is the SHA-256 over the
   bytes of the config file only (no credential or CA content: `/status` shows it); `Diff` classifies a reload by bind address
-  (design 7); `Report` is the text of `check-config`. The stage gates of
-  WO-16 (role targets) and WO-22 (`upstream_source: client`) are the
-  unexported `gates` of `parse`; `Parse` passes them closed. The warnings of
-  a load (`Config.Warnings`, `Config.OptIns`) are returned, not logged: the
+  (design 7); `Report` is the text of `check-config`. The stage gate of
+  WO-22 (`upstream_source: client`) is in the unexported `gates` of `parse`;
+  `Parse` passes it closed. The warnings and notices of a load
+  (`Config.Warnings`, `Config.OptIns`, and `Config.Notices` for every selector
+  other than the default, `notices.go`) are returned, not logged: the
   package has no logger. The keys are documented in `docs/configuration.md`;
   a reflection test fails when a field has no rule or is missing from it.
 - `internal/testkit`: fakes for tests only (fake clock, recording
@@ -348,7 +349,10 @@ and writes the log lines and the metrics.
   force again when the node is the resolved node again.
 - Every slot of a VPN rests on the active site: a slot on the standby site
   carries the hold of the active site as well, and no slot dials while the
-  active site's value is not `Up`.
+  active site's value is not `Up`. A standby-site slot does not dial either
+  once the kept reading of the standby site has ended: `signal-lost` until
+  the next round, then `standby-unavailable`. During a conflict-held result a
+  site in an HA conflict is the exception to both.
 - Seen settled (R30 point 2, design E64): one mark per site and one per
   VPN, kept by the store only and not part of a snapshot. `NextSettled`
   sets a site's mark in a round whose result is a dial while another

@@ -38,6 +38,9 @@ solace-proxy check-config --config /etc/solace-proxy/config.yaml --files
   after its declaration, warm-up 3 to 5 s.
 - With `resolution.hold: 0s` it prints a notice: a silent target is refused
   from its verdict on, and a conflict from its declaration.
+- It prints one notice for each `target` other than the default, with what a
+  client meets on the broker there (see Target selectors). `run` and reload
+  log the same notices at INFO at every load.
 - It warns when `probes.fall * probes.interval + resolution.hold` exceeds
   120 s: that figure is how long a silent target stays dialled and how long a
   kept `Up` reading still counts toward `dr-conflict` after the other site is
@@ -244,9 +247,10 @@ active site is always `pinned_site`.
 | `listeners[].upstream_source` | `proxy` | `proxy` or `client` | yes (new connections only) |
 
 A config needs at least one listener, and at most 64 are allowed (a proxy
-with no listener serves nothing, so it is refused at load). Until role targets
-are enabled, `target` accepts only the default `{site: active, node: active}`.
-Until transparent mode ships, `upstream_source` accepts only `proxy`.
+with no listener serves nothing, so it is refused at load). In `dr` mode a
+listener has exactly one of `vpn`, `sni` or a `target.site` that names a site;
+in `ha` mode it has neither `vpn` nor `sni`. Until transparent mode ships,
+`upstream_source` accepts only `proxy`.
 
 Binds. Every listener and the admin endpoint own one socket, and the sockets
 are opened on the network `tcp` of Linux, so two binds that would open the same
@@ -282,10 +286,64 @@ A listener with `upstream_source: client` refuses a wildcard `admin.bind`
 (`0.0.0.0`, `::` or `::ffff:0.0.0.0`), because the transparent sets run on
 host networking; the error names the fix, a loopback or a specific address.
 
-A role-targeted standby slot that the site of a pinned VPN can never provide
-is a load error: a `standby` site selector on a pinned VPN, and `active/standby`
-on a pinned site of one node (E30). It takes effect when role targets are
-enabled.
+### Target selectors
+
+`target` says which broker of the group a route reaches. It stands on a
+listener without an `sni` block, on an SNI route and on `sni.default`. This
+text writes a selector as `site/node`; the default is `active/active`.
+
+```
+listeners:
+  - name: orders-dr-monitor
+    bind: "0.0.0.0:55556"
+    protocol: tcp
+    backend_port: 55555
+    vpn: orders
+    target: { site: standby, node: active }
+  - name: site-b-semp
+    bind: "0.0.0.0:8443"
+    protocol: https
+    backend_port: 1943
+    target: { site: site-b }
+```
+
+- `site: active` and `site: standby` are the active and the standby site of
+  the route's VPN, so they move with a DR switchover. In `ha` mode the one
+  site is the active site. Both need a VPN that is up at one site: when the
+  active site fails, a `site: standby` route is refused too; name the site to
+  avoid that.
+- `site: <name>` is one declared site for good. The route carries no `vpn`, and
+  the state of the VPNs there is not checked: it follows the HA pair of that
+  site and nothing else.
+- `node: active` is the HA-active node of the site, `node: standby` the other
+  node of the pair. Both move with an HA failover.
+
+A route whose selector finds no broker at the moment resets new connections
+with a reason, `standby-unavailable` for example. What a client meets on a
+standby node or a standby site, and what to use the selectors for, is in
+`docs/operations.md`, Role-targeted routes. Every selector other than the
+default gives one notice at load that says it in short.
+
+A selector that no broker of the group can ever serve is refused at load:
+
+| Selector | Refused when |
+| --- | --- |
+| `site: standby` | the mode is `ha` (there is one site), or the VPN has a `pinned_site` (E30) |
+| `site: active` or `site: standby` with `node: standby` | each site of the group has one node |
+| `site: active` with `node: standby` | the VPN is pinned to a site with one node (E30) |
+| `site: <name>` with `node: standby` | that site has one node |
+| `site: <name>` | the listener, the SNI route or `sni.default` has a `vpn` as well |
+| any `target` of a listener | the listener has an `sni` block |
+
+The last row: a listener with `sni` has no target of its own, and its routes do
+not inherit one. The key is refused also with the default written out: `config:
+listeners[1].target "target": a listener with an sni block has no target of its
+own, each of its routes has one; remove it and write target on each route and
+on sni.default`.
+
+In a group with two nodes at one site and one node at the other, a role
+selector with `node: standby` loads. It is refused with `standby-unavailable`
+while the site it selects is the one with one node; the notice names that site.
 
 ### SNI (listeners with `sni`)
 
@@ -311,7 +369,8 @@ routes nothing and is refused at load.
 At most 256 routes per listener. A policy of `default` needs `sni.default`.
 An SNI route and the SNI default each have exactly one of `vpn` or a
 `target.site` that names a site; a `vpn` together with a named site is always
-an error.
+an error. `target` belongs on each route and on `sni.default`, never on the
+listener beside `sni` (see Target selectors).
 
 ### Limits, keepalive, admin, log, reload, shutdown
 

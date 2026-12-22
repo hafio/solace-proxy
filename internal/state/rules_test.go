@@ -1424,6 +1424,25 @@ func TestR23(t *testing.T) {
 		later := model.VPNResult{ActiveSite: "a", StandbySite: "b", ConflictHeld: true, Deadline: ts(27)}
 		isDial(t, SlotOutcome(model.SlotStandbyActive, later, heldA, siteB), b1, ts(24), model.ReasonSignalLost, true)
 		isDial(t, SlotOutcome(model.SlotStandbyActive, later, conflictA, siteB), b1, ts(27), model.ReasonDRConflict, true)
+		// Nor does the end of a kept reading of that site.
+		keptConflictA := conflictA
+		keptConflictA.Value.Kept, keptConflictA.Value.KeptUntil = true, ts(21)
+		isDial(t, SlotOutcome(model.SlotStandbyActive, later, keptConflictA, siteB), b1, ts(27), model.ReasonDRConflict, true)
+	})
+	t.Run("a standby site whose kept reading has ended", func(t *testing.T) {
+		// A kept result whose reading of the standby site a reload has ended
+		// (E59): the standby-site slots refuse, the active site stays served.
+		gone := siteB
+		gone.Value = model.VPNSiteValue{Site: "b", Value: model.ValueNone}
+		refuses(t, SlotOutcome(model.SlotStandbyActive, picture, siteA, gone), model.ReasonSignalLost)
+		refuses(t, SlotOutcome(model.SlotStandbyStandby, picture, siteA, gone), model.ReasonSignalLost)
+		isDial(t, SlotOutcome(model.SlotActiveActive, picture, siteA, gone), a1, time.Time{}, "", false)
+		// During a conflict hold a standby site in an HA conflict counts Up
+		// through its other node: the slot follows the picture (R30 point 9).
+		held := model.VPNResult{ActiveSite: "a", StandbySite: "b", ConflictHeld: true, Deadline: ts(27)}
+		conflictB := gone
+		conflictB.Result = model.HeldResult("b1", ts(21), model.ReasonHAConflict)
+		isDial(t, SlotOutcome(model.SlotStandbyActive, held, siteA, conflictB), b1, ts(21), model.ReasonHAConflict, true)
 	})
 	t.Run("the default slot dials only a node that reads Up, R19", func(t *testing.T) {
 		// The held active site counts Up only through the other node of
@@ -1588,6 +1607,21 @@ func TestR29KeptReadings(t *testing.T) {
 					step{at: 13, reload: func(s *Settings) { s.Resolution.Hold = hold },
 						want: "A=Resolved(a1) @orders.val=none/Standby @orders=A/B " + refused, decide: refused},
 					step{at: 15, want: "A=Resolved(a1) @orders.val=none/Standby @orders=refuse(signal-lost) " + refused})
+			})
+		}
+	})
+	t.Run("a reload that ends the kept Standby refuses the standby-site slots", func(t *testing.T) {
+		// b1's VPN list fails from 3 on: B's Standby is kept until 0 + 6 + 15.
+		// A reload lowers that end to the tick of the last round, 12, or
+		// before it; the next round gives R23 row 4.
+		const refused = "orders=dial(a1) orders.as=dial(a2) orders.sa=refuse(signal-lost) orders.ss=refuse(signal-lost)"
+		for name, hold := range map[string]time.Duration{"to the tick": 6 * sec, "before the tick": 0} {
+			t.Run(name, func(t *testing.T) {
+				f := dr22(t)
+				f.run(step{at: 3, in: "b1=A/timeout", want: "@orders.val=Up/Standby~21 orders.sa=dial(b1,21) orders.ss=dial(b2,21)"},
+					step{at: 6}, step{at: 9}, step{at: 12},
+					step{at: 13, reload: func(s *Settings) { s.Resolution.Hold = hold }, want: refused, decide: refused},
+					step{at: 15, want: "@orders=A/- orders=dial(a1) orders.sa=refuse(standby-unavailable) orders.ss=refuse(standby-unavailable)"})
 			})
 		}
 	})
