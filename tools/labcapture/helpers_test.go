@@ -56,7 +56,7 @@ type harness struct {
 // newHarness starts n fake nodes on loopback and writes their lab.json.
 func newHarness(t *testing.T, n int) *harness {
 	t.Helper()
-	h := &harness{t: t, stdout: &syncBuf{}, stderr: &syncBuf{}, dir: t.TempDir()}
+	h := &harness{t: t, stdout: &syncBuf{}, stderr: &syncBuf{}, dir: tempDir(t)}
 	h.out = filepath.Join(h.dir, "out")
 	h.env = defaultEnv(h.stdout, h.stderr)
 	h.env.requestWait = 10 * time.Second
@@ -78,6 +78,18 @@ func newHarness(t *testing.T, n int) *harness {
 	}
 	h.writeConfig()
 	return h
+}
+
+// tempDir is t.TempDir under a name that passes the path rule. The temp
+// directory of a Windows runner is a short name (RUNNER~1), which the rule
+// refuses: the long name of the same directory is used.
+func tempDir(t *testing.T) string {
+	t.Helper()
+	long, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return long
 }
 
 // write stores a file in the harness directory and returns its path.

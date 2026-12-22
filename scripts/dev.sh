@@ -156,14 +156,15 @@ task_vet() {
 # wherever a C compiler exists. CI must not pass without it.
 go_test() {
   local task=$1; shift
+  # The integration suite waits about 2 s for each refused connect on Windows.
   if command -v gcc >/dev/null 2>&1; then
-    run "$task" env CGO_ENABLED=1 go test -race -count=1 "$@" ./...
+    run "$task" env CGO_ENABLED=1 go test -race -count=1 -timeout=20m "$@" ./...
   elif [ -n "${CI:-}" ]; then
     logline "$task" "error: go test: no gcc on PATH, and CI must run the race detector"
     return 1
   else
     logline "$task" "go test: -race skipped, no gcc on PATH"
-    run "$task" go test -count=1 "$@" ./...
+    run "$task" go test -count=1 -timeout=20m "$@" ./...
   fi
 }
 

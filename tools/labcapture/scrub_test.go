@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -52,7 +54,7 @@ func runScrubMode(t *testing.T, mapFile, in, out string) (int, string, string) {
 }
 
 func TestScrubEveryClass(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out")
 	if err := os.MkdirAll(filepath.Join(in, "sub"), 0o700); err != nil {
 		t.Fatal(err)
@@ -166,7 +168,7 @@ func TestScrubMappingRefusals(t *testing.T) {
 }
 
 func TestScrubLeakIsNotWritten(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out")
 	if err := os.MkdirAll(in, 0o700); err != nil {
 		t.Fatal(err)
@@ -196,7 +198,7 @@ func TestScrubLeakIsNotWritten(t *testing.T) {
 }
 
 func TestScrubNameLeakIsNotWritten(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out")
 	if err := os.MkdirAll(in, 0o700); err != nil {
 		t.Fatal(err)
@@ -221,7 +223,7 @@ func scrubWith(t *testing.T, e env, mapFile, in, out string) (int, string, strin
 }
 
 func TestScrubSkipsLinksAndReportsWriteFailures(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out")
 	if err := os.MkdirAll(in, 0o700); err != nil {
 		t.Fatal(err)
@@ -252,7 +254,7 @@ func TestScrubSkipsLinksAndReportsWriteFailures(t *testing.T) {
 }
 
 func TestScrubDirectoryCreateFailure(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out")
 	if err := os.MkdirAll(filepath.Join(in, "sub"), 0o700); err != nil {
 		t.Fatal(err)
@@ -271,7 +273,7 @@ func TestScrubDirectoryCreateFailure(t *testing.T) {
 }
 
 func TestScrubOutputDirectorySeams(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out")
 	if err := os.MkdirAll(in, 0o700); err != nil {
 		t.Fatal(err)
@@ -289,7 +291,7 @@ func TestScrubOutputDirectorySeams(t *testing.T) {
 }
 
 func TestScrubRefusesANonEmptyOut(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out")
 	for _, d := range []string{in, out} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -301,7 +303,7 @@ func TestScrubRefusesANonEmptyOut(t *testing.T) {
 	}
 	stale := writeTestFile(t, out, "real-router_run.txt", "left by an earlier run")
 	code, stdout, stderr := runScrubMode(t, writeMap(t, dir, fullMap()), in, out)
-	if code != 2 || !strings.Contains(stderr, out) || !strings.Contains(stderr, "is not empty") {
+	if code != 2 || !strings.Contains(stderr, fmt.Sprintf("%q", out)) || !strings.Contains(stderr, "is not empty") {
 		t.Errorf("exit %d, stderr %q", code, stderr)
 	}
 	entries, err := os.ReadDir(out)
@@ -318,7 +320,7 @@ func TestScrubRefusesANonEmptyOut(t *testing.T) {
 }
 
 func TestScrubRefusesAnOutThatIsADirectoryOfIn(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	in, link := filepath.Join(dir, "in"), filepath.Join(dir, "scrubbed")
 	if err := os.MkdirAll(filepath.Join(in, "scrubbed"), 0o700); err != nil {
 		t.Fatal(err)
@@ -339,7 +341,7 @@ func TestScrubRefusesAnOutThatIsADirectoryOfIn(t *testing.T) {
 }
 
 func TestScrubCancelled(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	in := filepath.Join(dir, "in")
 	if err := os.MkdirAll(in, 0o700); err != nil {
 		t.Fatal(err)
@@ -357,7 +359,7 @@ func TestScrubCancelled(t *testing.T) {
 }
 
 func TestScrubFlagAndSetupErrors(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	good := writeMap(t, dir, fullMap())
 	in := filepath.Join(dir, "in")
 	if err := os.MkdirAll(in, 0o700); err != nil {
@@ -377,6 +379,12 @@ func TestScrubFlagAndSetupErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeTestFile(t, nonEmpty, "real-router_run.txt", "left by an earlier run")
+	// Windows reports a path below a file as not existing, so there the
+	// refusal comes from creating the directory.
+	belowFile := "cannot be checked"
+	if runtime.GOOS == "windows" {
+		belowFile = "create the output directory"
+	}
 	tests := []struct {
 		name string
 		args []string
@@ -399,7 +407,7 @@ func TestScrubFlagAndSetupErrors(t *testing.T) {
 		{"map with bad entry", []string{"-map", badMap, "-in", in, "-out", dir + "/o"}, 1, "mapping class hosts"},
 		{"in missing", []string{"-map", good, "-in", dir + "/nope", "-out", dir + "/o"}, 1, "cannot be read"},
 		{"in is a file", []string{"-map", good, "-in", file, "-out", dir + "/o"}, 1, "is not a directory"},
-		{"out cannot be checked", []string{"-map", good, "-in", in, "-out", file + "/o"}, 1, "cannot be checked"},
+		{"out cannot be checked", []string{"-map", good, "-in", in, "-out", file + "/o"}, 1, belowFile},
 		{"out is not empty", []string{"-map", dir + "/none.json", "-in", in, "-out", nonEmpty}, 2, "is not empty"},
 	}
 	for _, tc := range tests {
@@ -426,6 +434,8 @@ func TestReadLimited(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Windows cannot remove an open file, so a skip must close it too.
+	defer func() { _ = f.Close() }()
 	if err := f.Truncate(maxScrubFile + 1); err != nil {
 		t.Skipf("a sparse file of that size is not available here: %v", err)
 	}
@@ -456,7 +466,7 @@ func (f failFS) Open(name string) (fs.File, error) {
 }
 
 func TestScrubUnreadableDirectoryAndFile(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out")
 	for _, d := range []string{"locked", "open"} {
 		if err := os.MkdirAll(filepath.Join(in, d), 0o700); err != nil {
@@ -504,7 +514,7 @@ func TestPlainReplacementAcceptsPlaceholders(t *testing.T) {
 }
 
 func TestScrubDirectoryNameLeakIsNotCreated(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out")
 	if err := os.MkdirAll(filepath.Join(in, "foox"), 0o700); err != nil {
 		t.Fatal(err)
@@ -523,7 +533,7 @@ func TestScrubDirectoryNameLeakIsNotCreated(t *testing.T) {
 }
 
 func TestScrubVerbatimFileWithARealTextIsNotCopied(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out")
 	if err := os.MkdirAll(in, 0o700); err != nil {
 		t.Fatal(err)
@@ -606,7 +616,7 @@ func TestScrubReplacesTheFormsAStoredFileHolds(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := tempDir(t)
 			in := storedExchange(t, dir, tc.body)
 			out := filepath.Join(dir, "out")
 			code, stdout, stderr := runScrubMode(t, writeMap(t, dir, tc.m), in, out)

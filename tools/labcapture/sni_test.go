@@ -130,7 +130,7 @@ func TestSNIListenDumpWriteFailure(t *testing.T) {
 }
 
 func TestSNIListenFlagErrors(t *testing.T) {
-	file := writeTestFile(t, t.TempDir(), "a-file", "x")
+	file := writeTestFile(t, tempDir(t), "a-file", "x")
 	tests := []struct {
 		name string
 		args []string

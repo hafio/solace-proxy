@@ -251,15 +251,16 @@ function Task-vet {
 # detector wherever a C compiler exists. CI must not pass without it.
 function Invoke-GoTest {
   param([string]$Task, [string[]]$Extra = @())
+  # The integration suite waits about 2 s for each refused connect on Windows.
   if (Get-Command gcc -ErrorAction SilentlyContinue) {
-    return (Invoke-LoggedEnv $Task 'go' (@('test', '-race', '-count=1') + $Extra + @('./...')) @{ CGO_ENABLED = '1' })
+    return (Invoke-LoggedEnv $Task 'go' (@('test', '-race', '-count=1', '-timeout=20m') + $Extra + @('./...')) @{ CGO_ENABLED = '1' })
   }
   if ($env:CI) {
     Write-LogLine $Task 'error: go test: no gcc on PATH, and CI must run the race detector'
     return 1
   }
   Write-LogLine $Task 'go test: -race skipped, no gcc on PATH'
-  return (Invoke-Logged $Task 'go' (@('test', '-count=1') + $Extra + @('./...')))
+  return (Invoke-Logged $Task 'go' (@('test', '-count=1', '-timeout=20m') + $Extra + @('./...')))
 }
 
 function Task-test {

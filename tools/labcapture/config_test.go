@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -145,7 +146,7 @@ func TestLoadConfig(t *testing.T) {
 	if err := os.WriteFile(bad, []byte(`{"nodes":[]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadConfig(bad); err == nil || !strings.Contains(err.Error(), bad) {
+	if _, err := loadConfig(bad); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", bad)) {
 		t.Errorf("bad: %v, want the path in the error", err)
 	}
 	if _, err := loadConfig(dir); err == nil || !strings.Contains(err.Error(), "read the lab config") {

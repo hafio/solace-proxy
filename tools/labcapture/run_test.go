@@ -108,7 +108,7 @@ func TestRunFlagErrors(t *testing.T) {
 }
 
 func TestRunConfigErrorsExitOne(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	for _, mode := range []string{"capture", "tcp-probe", "rest-probe"} {
 		t.Run(mode, func(t *testing.T) {
 			e, _, stderr := newTestEnv()
