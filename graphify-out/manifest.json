@@ -108,9 +108,9 @@
     "semantic_hash": ""
   },
   "docs/plan/scenarios.md": {
-    "mtime": 1797780939.6567411,
-    "seen": 1797785156.3557293,
-    "ast_hash": "c3f5d36680922016a6fa87f2cac52ab0",
+    "mtime": 1797966395.80809,
+    "seen": 1797966567.6108992,
+    "ast_hash": "14d3eb7df47da3ad508924c9dbe73945",
     "semantic_hash": ""
   },
   "docs/plan/work-orders.md": {
@@ -1182,9 +1182,9 @@
     "semantic_hash": ""
   },
   "docs/behaviour.md": {
-    "mtime": 1797963338.5494647,
-    "seen": 1797963521.973467,
-    "ast_hash": "c9a008bdef02e338bcbd7cee411554ac",
+    "mtime": 1797966395.8293116,
+    "seen": 1797966567.610883,
+    "ast_hash": "124331a6b2eb16a899653608e0ac74c4",
     "semantic_hash": ""
   },
   "deploy/examples/config-dr-mixed.yaml": {
@@ -1482,9 +1482,9 @@
     "semantic_hash": ""
   },
   "internal/integration/smoke_test.go": {
-    "mtime": 1797877823.773698,
-    "seen": 1797877924.9575875,
-    "ast_hash": "6ec9660fbef002b42f64662becdfb5da",
+    "mtime": 1797966340.8001654,
+    "seen": 1797966567.610469,
+    "ast_hash": "15834a51cf61c850be0ffd2d80f7f3f5",
     "semantic_hash": ""
   },
   "internal/sysinfo/sysinfo.go": {
@@ -1557,6 +1557,54 @@
     "mtime": 1797963322.7865758,
     "seen": 1797963521.9730768,
     "ast_hash": "6ef2e257fcc5b75d42f5e04912b283b3",
+    "semantic_hash": ""
+  },
+  "internal/integration/features_limits_test.go": {
+    "mtime": 1797966340.8080134,
+    "seen": 1797966567.6104536,
+    "ast_hash": "024efe458e5c5c928c7ce37d250e46ee",
+    "semantic_hash": ""
+  },
+  "internal/integration/features_reload_test.go": {
+    "mtime": 1797966414.6511977,
+    "seen": 1797966567.610457,
+    "ast_hash": "b0bc9ca8a18853125bb94d3286039a64",
+    "semantic_hash": ""
+  },
+  "internal/integration/features_secret_test.go": {
+    "mtime": 1797966340.8097773,
+    "seen": 1797966567.6104589,
+    "ast_hash": "7e82e5f77e2b12ffbdacdc482040f279",
+    "semantic_hash": ""
+  },
+  "internal/integration/features_sni_test.go": {
+    "mtime": 1797966353.6343756,
+    "seen": 1797966567.610461,
+    "ast_hash": "56ebe4b8629c51979ce2a664c7ac911f",
+    "semantic_hash": ""
+  },
+  "internal/integration/features_stall_test.go": {
+    "mtime": 1797966340.8100424,
+    "seen": 1797966567.6104622,
+    "ast_hash": "0c96f2c41bafa4f47ad6f1bbf21c9004",
+    "semantic_hash": ""
+  },
+  "internal/integration/harness_test.go": {
+    "mtime": 1797966340.7987463,
+    "seen": 1797966567.610464,
+    "ast_hash": "7bae38f6eb7b7fec8902b7a462874b54",
+    "semantic_hash": ""
+  },
+  "internal/integration/scenarios_dr_test.go": {
+    "mtime": 1797966340.8313727,
+    "seen": 1797966567.6104653,
+    "ast_hash": "5598bf49c22c419a055a633c45639ace",
+    "semantic_hash": ""
+  },
+  "internal/integration/scenarios_test.go": {
+    "mtime": 1797966340.8235328,
+    "seen": 1797966567.6104667,
+    "ast_hash": "eeec8e713ca60f849e32bdacdbbbf561",
     "semantic_hash": ""
   }
 }
