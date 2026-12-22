@@ -1417,9 +1417,15 @@ out lighter or heavier (H20); the change is stated in that work order.
   disagreement in a failover; replicas on one bridge share a port budget),
   secret file ownership for Compose, where secrets rest, the seccomp
   gap), per-runtime steps, version floors, reload, upgrade.
-- Human runs: `QUADLET_UNIT_DIRS=deploy/quadlet /usr/libexec/podman/quadlet
-  -dryrun`; `kubectl kustomize deploy/kubernetes`; the seven audit greps of
-  the house container checklist over `deploy/`.
+- Human runs: `QUADLET_UNIT_DIRS="$PWD/deploy/quadlet"
+  /usr/libexec/podman/quadlet -dryrun` (Quadlet takes absolute paths only); `kubectl kustomize deploy/kubernetes`; the seven audit greps of
+  the house container checklist over `deploy/`. Drills on a Podman 5.x host,
+  before the first release: with the quadlet unit the container starts, both secrets
+  are readable, the health check passes and no tmpfs is mounted on `/run`,
+  `/tmp` or `/var/tmp` (`ReadOnlyTmpfs=false`); on a host with more than 2 CPUs
+  the startup summary shows `gomaxprocs=2`; as a rootless user, a start with a
+  broken config shows the error list with the command that
+  `deploy/quadlet/README.md` documents.
 - Gate: standard, plus the commands above.
 
 ---
@@ -1680,7 +1686,7 @@ out lighter or heavier (H20); the change is stated in that work order.
   protection. The shipped transparent
   example configs stay active-passive and carry a commented block that
   shows the `multi-active` form.
-- Human runs: `QUADLET_UNIT_DIRS=deploy/quadlet-transparent
+- Human runs: `QUADLET_UNIT_DIRS="$PWD/deploy/quadlet-transparent"
   /usr/libexec/podman/quadlet -dryrun`; `docker compose -f
   deploy/compose-transparent/compose.yaml config` (with the image variable
   set); `nft -c -f deploy/quadlet-transparent/solace-proxy-tproxy.nft` as

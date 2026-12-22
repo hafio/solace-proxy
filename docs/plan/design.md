@@ -2005,7 +2005,7 @@ below):
 | Capabilities | `cap_drop: [ALL]` | `DropCapability=all` | `capabilities.drop: [ALL]`, no `add` |
 | No new privileges | `security_opt: [no-new-privileges=true]` | `NoNewPrivileges=true` in `[Container]` | `allowPrivilegeEscalation: false` |
 | Identity | `user: "65532:65532"` | `User=65532`, `Group=65532` | `runAsNonRoot: true`, `runAsUser`, `runAsGroup`, `fsGroup` 65532 |
-| Root filesystem | `read_only: true` | `ReadOnly=true` | `readOnlyRootFilesystem: true` |
+| Root filesystem | `read_only: true` | `ReadOnly=true`, `ReadOnlyTmpfs=false` | `readOnlyRootFilesystem: true` |
 | Seccomp | engine default (known gap below) | engine default (known gap below) | `seccompProfile.type: RuntimeDefault` |
 | Network | a named bridge network | a `.network` unit (bridge) | `hostNetwork: false`; no `hostPort` |
 | Secrets | `secrets:` from files, absolute `target` under `/run/secrets` | `Secret=...,type=mount,target=/run/secrets/...,uid=65532,gid=65532,mode=0400` | Secret volume, `defaultMode: 0400`, absolute `mountPath` |
@@ -2031,6 +2031,7 @@ Forbidden, per runtime (matched as described above):
 - Quadlet: `AddCapability=`, `AddDevice=`, `Sysctl=`,
   `SecurityLabelDisable=`, `SeccompProfile=`, `Unmask=`, `Network=host`,
   `Pid=host`, `Ipc=host`, `PodmanArgs=`, `ReadOnly=false`,
+  `ReadOnlyTmpfs=true`,
   `NoNewPrivileges=false`, `User=0`, `:latest`.
 - Kubernetes: `privileged: true`, `capabilities.add` non-empty,
   `allowPrivilegeEscalation: true`, `runAsNonRoot: false`, `runAsUser: 0`,
@@ -2046,7 +2047,9 @@ Where secrets rest: Compose reads the host files directly (Compose ignores
 `uid`, `gid` and `mode` for file secrets, so the host files must be owned
 by 65532 with mode 0400, F-L11; in the transparent Compose set by uid 0,
 because the process is uid 0, U22); quadlet uses the Podman secret store of
-the runtime user (file driver, not encrypted on disk); Kubernetes keeps
+the runtime user (file driver), and Podman copies each secret into the
+container's storage directory while the container exists; neither is
+encrypted on disk; Kubernetes keeps
 them in etcd (enable encryption at rest) and in a tmpfs on the node.
 Secrets never use `environment:`.
 

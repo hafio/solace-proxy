@@ -20,10 +20,10 @@ write (60 s) and idle (60 s) timeouts and a 16 KiB header limit, so a slow
 client is cut. Every response carries `Cache-Control: no-store` and
 `X-Content-Type-Options: nosniff`.
 
-The standard runtime examples never publish the admin port (the Compose
-example is `deploy/compose/`; the others are not in the repository yet), and
-the design has the transparent ones bind it to a loopback or a management
-address. A
+The standard runtime examples never publish the admin port
+(`deploy/compose/`, `deploy/quadlet/` and `deploy/kubernetes/`; how to deploy
+them: `deployment.md`), and the design has the transparent ones bind it to a
+loopback or a management address. A
 wildcard `admin.bind` is refused by the config check while a listener has
 `upstream_source: client`, and only then.
 
@@ -405,7 +405,8 @@ close_spread` plus a few seconds for the pieces to end (2 s for the stopped
 connections and the stops of the loops, the reload, the admin endpoint and the
 probe rounds); otherwise the orchestrator kills the process in the middle of the
 sequence. Kubernetes: `terminationGracePeriodSeconds`; Compose: `stop_grace_period`;
-quadlet: `TimeoutStopSec=`.
+quadlet: `StopTimeout=` in `[Container]` (Podman kills the container when it
+runs out), and `TimeoutStopSec=` in `[Service]` above it.
 
 The conflict lines (R30): an ERROR at the opening of a conflict episode and
 at each return within it, naming the site or VPN, the held target (or "none:
@@ -431,8 +432,8 @@ totals.
 
 `kill -HUP <pid>` reloads the config file without closing an established
 connection, or a listening socket whose bind stays configured (design 7). When
-`reload.watch_interval` is set (the Kubernetes example will set `10s`; it comes
-with a later work order, WO-17) the proxy also polls: it hashes the config
+`reload.watch_interval` is set (the Kubernetes example sets `10s`) the proxy
+also polls: it hashes the config
 file and every file it names (the two credential files and the CA file) and
 reloads when the hash has changed and two polls in a row saw the same new
 value, so a file that is still being written is not read half way. The hash

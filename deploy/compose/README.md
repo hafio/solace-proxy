@@ -54,8 +54,14 @@ secret files need a label the container can read.
 - Reload after editing `config.yaml`:
   `docker compose -f compose.yaml kill -s HUP solace-proxy`. The file is
   mounted by itself, so edit it in place: an editor that replaces the file
-  leaves the container on the old one until it is recreated.
+  leaves the container on the old one until it is recreated. Then check the
+  log for `reload accepted` or `reload rejected`.
+- A new password of the SEMP account in use: new connections are refused while
+  the proxy and the brokers disagree for more than about 18 s, so change the
+  brokers and the secret file close together and reload at once (a rejected
+  login backs off for up to 60 s; a reload ends that).
 - Health: the container runs `solace-proxy healthcheck`, which asks `/readyz`.
-  The admin port is not published.
+  The admin port is not published; `/status` and `/metrics` are read as in
+  "Reaching the admin endpoint" of `../../docs/deployment.md`.
 - The memory limit, `GOMEMLIMIT`, CPU and descriptor figures are provisional
   until the capacity gates replace them.

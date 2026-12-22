@@ -1,0 +1,52 @@
+# solace-proxy config of the Kubernetes example: HA only (mode ha, 1 site, 2
+# nodes). The other shapes are in deploy/examples/.
+#
+# Floor: Kubernetes 1.25 or later.
+#
+# kustomization.yaml turns this file into the ConfigMap that every replica
+# reads. The file is instance-agnostic: wildcard binds and nothing that names
+# one pod. Replace the broker names and group with your own. Every key:
+# docs/configuration.md.
+version: 1
+mode: ha
+group: emea-prod
+
+sites:
+  - name: site-a
+    nodes:
+      - name: a1
+        host: broker-a1.dc1.example.internal
+      - name: a2
+        host: broker-a2.dc1.example.internal
+
+probes:
+  semp:
+    scheme: https
+    username_file: /run/secrets/semp-username
+    password_file: /run/secrets/semp-password
+
+listeners:
+  - name: smf
+    bind: "0.0.0.0:55555"        # the same port in deployment.yaml and service.yaml
+    protocol: tcp
+    backend_port: 55555
+  - name: smf-tls
+    bind: "0.0.0.0:55443"
+    protocol: tcps
+    backend_port: 55443
+
+# terminationGracePeriodSeconds stays above the sum of these three.
+# pre_stop_delay gives the cluster time to take a stopping pod out of the
+# Service while it still accepts.
+shutdown:
+  pre_stop_delay: 5s
+  drain_timeout: 20s
+  close_spread: 5s
+
+admin:
+  bind: "0.0.0.0:9900"           # probes and monitoring; not in the Service
+
+# A changed ConfigMap is picked up without a new pod: the process polls the
+# file and reloads.
+reload:
+  watch_interval: 10s

@@ -1,0 +1,12 @@
+# solace-proxy -- at most one pod down by a voluntary disruption.
+#
+# Floor: Kubernetes 1.25 or later.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: solace-proxy
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: solace-proxy

@@ -1,0 +1,72 @@
+# solace-proxy -- the Podman quadlet example, standard mode
+# (docs/plan/design.md 13).
+#
+# Floor: Podman 5.0 or later.
+#
+# Before the first start (README.md here):
+#   - set Image= to the release image, pinned by tag and digest;
+#   - edit config.yaml (broker names, listeners);
+#   - create the Podman secrets solace-proxy-semp-username and
+#     solace-proxy-semp-password.
+#
+# Posture: user 65532, not privileged, every capability dropped, no new
+# privileges, read-only root, a bridge network, secrets as files, the admin
+# port not published. The seccomp profile is the engine default (a known gap;
+# do not switch it off). deploy/posture_test.go pins each line.
+#
+# The memory, CPU and descriptor figures are provisional until the capacity
+# gates (design 14) replace them.
+[Unit]
+Description=solace-proxy, standard mode
+# Quadlet adds these itself from Podman 5.2.
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+ContainerName=solace-proxy
+Image=ghcr.io/hafio/solace-proxy:REPLACE_TAG@sha256:REPLACE_DIGEST
+User=65532
+Group=65532
+NoNewPrivileges=true
+DropCapability=all
+ReadOnly=true
+# Podman would otherwise mount a writable /run, /tmp and /var/tmp.
+ReadOnlyTmpfs=false
+Network=solace-proxy.network
+# Only the listener ports of config.yaml. The admin port is never published.
+PublishPort=55555:55555
+PublishPort=55443:55443
+# The path is relative to the directory of this unit file.
+Volume=./config.yaml:/etc/solace-proxy/config.yaml:ro,Z
+Secret=solace-proxy-semp-username,type=mount,target=/run/secrets/semp-username,uid=65532,gid=65532,mode=0400
+Secret=solace-proxy-semp-password,type=mount,target=/run/secrets/semp-password,uid=65532,gid=65532,mode=0400
+Environment=TZ=UTC
+Environment=GOMEMLIMIT=900MiB
+# CPUQuota= limits the cgroup of the service, which the process cannot see;
+# keep this equal to CPUQuota= / 100%.
+Environment=GOMAXPROCS=2
+Ulimit=nofile=262144:262144
+Ulimit=core=0:0
+# A JSON array runs the command without a shell, which the image does not
+# have. It must not start with "CMD".
+HealthCmd=["/solace-proxy","healthcheck","--config","/etc/solace-proxy/config.yaml"]
+HealthInterval=10s
+HealthTimeout=6s
+HealthRetries=3
+HealthStartPeriod=30s
+# Seconds; above pre_stop_delay + drain_timeout + close_spread of config.yaml.
+StopTimeout=40
+
+[Service]
+MemoryMax=1536M
+CPUQuota=200%
+ExecReload=/usr/bin/podman kill --signal HUP solace-proxy
+Restart=always
+RestartSec=5
+# The first start may have to pull the image.
+TimeoutStartSec=300
+# Above StopTimeout=, so that systemd does not cut the stop of Podman short.
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target default.target

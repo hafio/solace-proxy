@@ -1,0 +1,21 @@
+# solace-proxy -- kubectl apply -k of this directory (README.md here). The
+# Secret is not listed: the operator creates it.
+#
+# Floor: Kubernetes 1.25 or later.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - deployment.yaml
+  - service.yaml
+  - pdb.yaml
+  - networkpolicy.yaml
+
+# The ConfigMap keeps its name when config.yaml changes, so the pods are not
+# rolled: they reload the file (reload.watch_interval).
+configMapGenerator:
+  - name: solace-proxy-config
+    files:
+      - config.yaml
+generatorOptions:
+  disableNameSuffixHash: true

@@ -1,6 +1,8 @@
 # solace-proxy config of the Compose example: HA only (mode ha, 1 site, 2
 # nodes). The other shapes are in deploy/examples/.
 #
+# Floor: Docker Compose v2 with the long `secrets` syntax.
+#
 # The file is instance-agnostic: wildcard binds and nothing that names one
 # host, so replicas on several hosts read one copy. Replace the broker names
 # and group with your own. Every key: docs/configuration.md.

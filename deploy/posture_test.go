@@ -1,6 +1,5 @@
 // Package deploy holds no product code: its tests pin the posture of the
-// shipped artifacts (docs/plan/design.md 13). The quadlet and Kubernetes
-// rows join with their examples.
+// shipped artifacts (docs/plan/design.md 13).
 package deploy
 
 import (
@@ -29,6 +28,12 @@ const (
 	configTarget = "/etc/solace-proxy/config.yaml"
 	secretsDir   = "/run/secrets/"
 )
+
+const composeFloor = "# Floor: Docker Compose v2 with the long `secrets` syntax."
+
+// exampleNofile is the hard descriptor limit of the Compose and quadlet
+// examples.
+const exampleNofile = 262144
 
 // composeSet is one Compose artifact and the config it runs with. A dev set
 // meets the reduced rows of design 13: no secret ownership, fd limit or image
@@ -123,6 +128,14 @@ var forbiddenText = []*regexp.Regexp{
 	regexp.MustCompile(`(seccomp|apparmor)\s*[=:]\s*unconfined`),
 	regexp.MustCompile(`\buser\s*:\s*["']?(root|0)\b`),
 	regexp.MustCompile(`:latest\b`),
+	regexp.MustCompile(`(?m)(^|[{,])\s*-?\s*["']?add["']?\s*:`),
+	regexp.MustCompile(`allowPrivilegeEscalation["']?\s*:\s*["']?true`),
+	regexp.MustCompile(`runAsNonRoot["']?\s*:\s*["']?false`),
+	regexp.MustCompile(`runAsUser["']?\s*:\s*["']?0\b`),
+	regexp.MustCompile(`readOnlyRootFilesystem["']?\s*:\s*["']?false`),
+	regexp.MustCompile(`hostNetwork["']?\s*:\s*["']?true`),
+	regexp.MustCompile(`\b(hostPID|hostIPC|hostUsers|hostPort)\b`),
+	regexp.MustCompile(`\bUnconfined\b`),
 }
 
 // stripComments removes YAML comments: a # at the start of a line or after a
@@ -186,6 +199,21 @@ func forbiddenKeys(v any) []string {
 			}
 		case "image":
 			bad = strings.Contains(text, ":latest")
+		// The Kubernetes keys.
+		case "capabilities":
+			add := asMap(val)["add"]
+			bad = add != nil && fmt.Sprint(add) != "[]"
+		case "allowPrivilegeEscalation", "hostNetwork":
+			bad = text != "false"
+		case "runAsNonRoot", "readOnlyRootFilesystem":
+			bad = text != "true"
+		case "runAsUser":
+			n, err := strconv.Atoi(text)
+			bad = err != nil || n == 0
+		case "hostPID", "hostIPC", "hostUsers", "hostPort":
+			bad = true
+		case "seccompProfile":
+			bad = asMap(val)["type"] == "Unconfined"
 		}
 		if bad {
 			out = append(out, fmt.Sprintf("forbidden: %s: %s", key, text))
@@ -196,7 +224,12 @@ func forbiddenKeys(v any) []string {
 }
 
 func forbidden(doc map[string]any, raw string) []string {
-	out := forbiddenKeys(doc)
+	return append(forbiddenKeys(doc), forbiddenInText(raw)...)
+}
+
+// forbiddenInText matches the raw YAML text without its comments.
+func forbiddenInText(raw string) []string {
+	var out []string
 	text := stripComments(raw)
 	for _, re := range forbiddenText {
 		if m := re.FindString(text); m != "" {
@@ -372,7 +405,7 @@ func (p *problems) exampleRows(svc map[string]any) {
 	p.exact(name, svc, "mem_limit", "1536m")
 	p.exact(name, svc, "cpus", 2)
 	p.exact(name, asMap(svc["environment"]), "GOMEMLIMIT", "900MiB")
-	p.exact(name, asMap(svc["ulimits"]), "nofile", map[string]any{"soft": 262144, "hard": 262144})
+	p.exact(name, asMap(svc["ulimits"]), "nofile", map[string]any{"soft": exampleNofile, "hard": exampleNofile})
 	if _, ok := svc["build"]; ok {
 		p.add("%s: an example runs the release image and builds nothing", name)
 	}
@@ -432,6 +465,23 @@ func (p *problems) fileRows(set composeSet, doc map[string]any, raw string) {
 			p.add("top-level key %s is not in the list of reviewed keys", key)
 		}
 	}
+	p.documentRows(raw, set.dev)
+}
+
+// plainNodes refuses anchors, aliases and merge keys: kubectl apply -f applies
+// a merge at its position, where this decoder lets the explicit keys win.
+func (p *problems) plainNodes(n *yaml.Node) {
+	if n.Kind == yaml.AliasNode || n.Anchor != "" || (n.Kind == yaml.ScalarNode && n.Value == "<<") {
+		p.add("line %d: anchors, aliases and merge keys are not allowed", n.Line)
+	}
+	for _, child := range n.Content {
+		p.plainNodes(child)
+	}
+}
+
+// documentRows: a YAML artifact holds one document and no local tag, and
+// without anchors no anchor, alias or merge key.
+func (p *problems) documentRows(raw string, anchors bool) {
 	dec := yaml.NewDecoder(strings.NewReader(raw))
 	docs := 0
 	for {
@@ -446,6 +496,9 @@ func (p *problems) fileRows(set composeSet, doc map[string]any, raw string) {
 		}
 		docs++
 		p.tagRows(&n)
+		if !anchors {
+			p.plainNodes(&n)
+		}
 	}
 	if docs != 1 {
 		p.add("the file holds %d YAML documents, want 1", docs)
@@ -457,9 +510,7 @@ func (p *problems) fileRows(set composeSet, doc map[string]any, raw string) {
 func composeProblems(set composeSet, doc map[string]any, raw string, cfg *config.Config) []string {
 	p := problems(forbidden(doc, raw))
 	p.fileRows(set, doc, raw)
-	if !strings.Contains(raw, "# Floor: Docker Compose v2 with the long `secrets` syntax.") {
-		p.add("the floor comment is missing")
-	}
+	p.floorRow(raw, composeFloor)
 	services := asMap(doc["services"])
 	var names []string
 	for name := range services {
@@ -480,7 +531,27 @@ func composeProblems(set composeSet, doc map[string]any, raw string, cfg *config
 	p.proxyRows(set, doc, proxy, cfg)
 	if !set.dev {
 		p.exampleRows(proxy)
+		p.fdRow(cfg)
 	}
+	return p
+}
+
+// fdRow holds the descriptor budget of the self-check (design 8) under the
+// limit of the example, and keeps the check enforced.
+func (p *problems) fdRow(cfg *config.Config) {
+	if need := 6*cfg.Limits.MaxConnections + 1024; need > exampleNofile {
+		p.add("limits.max_connections %d needs %d descriptors, the example grants %d",
+			cfg.Limits.MaxConnections, need, exampleNofile)
+	}
+	if cfg.Limits.FdCheck != "enforce" {
+		p.add("limits.fd_check is %s, want enforce", cfg.Limits.FdCheck)
+	}
+}
+
+// composeConfigProblems are the rows of the text of an example's config.
+func composeConfigProblems(raw string) []string {
+	var p problems
+	p.floorRow(raw, composeFloor)
 	return p
 }
 
@@ -491,11 +562,76 @@ func TestComposePosture(t *testing.T) {
 			for _, problem := range composeProblems(set, parseYAML(t, raw), raw, loadConfig(t, set.config)) {
 				t.Error(problem)
 			}
+			if set.dev {
+				return
+			}
+			for _, problem := range composeConfigProblems(read(t, set.config)) {
+				t.Error(problem)
+			}
 		})
 	}
 }
 
-// A required value that is missing fails as a wrong one does.
+// The floor comment is required in the config too, and at the top.
+func TestComposeFloorFails(t *testing.T) {
+	config := plant(t, read(t, "compose/config.yaml"), "# Floor:", "# Flor:")
+	if len(composeConfigProblems(config)) == 0 {
+		t.Error("a config without the floor comment goes unnoticed")
+	}
+	set := composeSets()[0]
+	raw := read(t, set.file)
+	moved := plant(t, raw, composeFloor+"\n", "") + composeFloor + "\n"
+	if len(composeProblems(set, parseYAML(t, moved), moved, loadConfig(t, set.config))) == 0 {
+		t.Error("a floor comment at the end of the file goes unnoticed")
+	}
+}
+
+// A connection cap above the descriptor limit, or a check that only warns,
+// fails for the Compose and the quadlet example.
+func TestDescriptorBudgetFails(t *testing.T) {
+	compose := composeSets()[0]
+	unitRaw := read(t, "quadlet/"+containerFile)
+	composeRaw := read(t, compose.file)
+	for name, block := range map[string]string{
+		"cap above the limit": "\nlimits:\n  max_connections: 50000\n",
+		"check only warns":    "\nlimits:\n  fd_check: warn\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			parse := func(file string) *config.Config {
+				cfg, err := config.Parse([]byte(read(t, file) + block))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return cfg
+			}
+			cfg := parse(compose.config)
+			if len(composeProblems(compose, parseYAML(t, composeRaw), composeRaw, cfg)) == 0 {
+				t.Error("compose: it goes unnoticed")
+			}
+			if len(containerProblems(unitRaw, parse("quadlet/config.yaml"))) == 0 {
+				t.Error("quadlet: it goes unnoticed")
+			}
+		})
+	}
+}
+
+// A shutdown sum that outgrows the unchanged kill timeout fails.
+func TestShutdownSumAboveTheGraceFails(t *testing.T) {
+	longer := func(file string) *config.Config {
+		cfg, err := config.Parse([]byte(plant(t, read(t, file), "drain_timeout: 20s", "drain_timeout: 60s")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	if len(containerProblems(read(t, "quadlet/"+containerFile), longer("quadlet/config.yaml"))) == 0 {
+		t.Error("quadlet: it goes unnoticed")
+	}
+	if len(kubeProblems("deployment.yaml", read(t, "kubernetes/deployment.yaml"), longer("kubernetes/config.yaml"))) == 0 {
+		t.Error("kubernetes: it goes unnoticed")
+	}
+}
+
 func TestComposeMissingValueFails(t *testing.T) {
 	for _, set := range composeSets() {
 		raw := read(t, set.file)
@@ -555,8 +691,11 @@ func TestComposeWideningTokensAreForbidden(t *testing.T) {
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			changed := plant(t, raw, c[0], c[1])
-			if len(forbidden(parseYAML(t, changed), changed)) == 0 {
-				t.Errorf("%q is not refused", c[1])
+			if len(forbiddenKeys(parseYAML(t, changed))) == 0 {
+				t.Errorf("%q is not refused on the parsed keys", c[1])
+			}
+			if len(forbiddenInText(changed)) == 0 {
+				t.Errorf("%q is not refused on the text", c[1])
 			}
 		})
 	}
@@ -630,7 +769,7 @@ func configFiles(t *testing.T) []string {
 	for _, set := range composeSets() {
 		files = append(files, set.config)
 	}
-	return files
+	return append(files, "quadlet/config.yaml", "kubernetes/config.yaml")
 }
 
 // instanceProblems is the instance-agnostic rule of design 3 for a standard
@@ -663,6 +802,51 @@ func instanceProblems(cfg *config.Config) []string {
 	return p
 }
 
+// optInProblems: a shipped example uses no named opt-in and loads without a
+// warning.
+func optInProblems(cfg *config.Config) []string {
+	var p problems
+	if len(cfg.OptIns) != 0 {
+		p.add("named opt-ins in use: %v", cfg.OptIns)
+	}
+	if len(cfg.Warnings) != 0 {
+		p.add("the load warns: %v", cfg.Warnings)
+	}
+	return p
+}
+
+// probeTLSProblems: the example configs use HTTPS with verification (design
+// 10).
+func probeTLSProblems(cfg *config.Config) []string {
+	var p problems
+	semp := cfg.Probes.Semp
+	if semp.Scheme != "https" || semp.AllowPlaintext || semp.TLS.InsecureSkipVerify {
+		p.add("probes are not HTTPS with verification: scheme %s, allow_plaintext %v, insecure_skip_verify %v",
+			semp.Scheme, semp.AllowPlaintext, semp.TLS.InsecureSkipVerify)
+	}
+	return p
+}
+
+func TestUnverifiedProbesFail(t *testing.T) {
+	for _, file := range []string{"compose/config.yaml", "quadlet/config.yaml", "kubernetes/config.yaml"} {
+		for name, c := range map[string][2]string{
+			"plain http":                 {"    scheme: https\n", "    scheme: http\n    allow_plaintext: true\n"},
+			"no verification":            {"probes:\n", "probes:\n  tls:\n    insecure_skip_verify: true\n"},
+			"no verification after semp": {"\nlisteners:\n", "\n  tls:\n    insecure_skip_verify: true\nlisteners:\n"},
+		} {
+			t.Run(file+": "+name, func(t *testing.T) {
+				cfg, err := config.Parse([]byte(plant(t, read(t, file), c[0], c[1])))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(optInProblems(cfg)) == 0 || len(probeTLSProblems(cfg)) == 0 {
+					t.Errorf("%q goes unnoticed", c[1])
+				}
+			})
+		}
+	}
+}
+
 // Every example config is instance-agnostic and carries probes.semp with
 // both credential files, and the Compose example's secrets hold both.
 func TestConfigsAreInstanceAgnostic(t *testing.T) {
@@ -676,6 +860,12 @@ func TestConfigsAreInstanceAgnostic(t *testing.T) {
 			cfg := loadConfig(t, file)
 			for _, problem := range instanceProblems(cfg) {
 				t.Error(problem)
+			}
+			// The dev stack talks to its fake brokers over plain HTTP.
+			if file != "dev/config.yaml" {
+				for _, problem := range append(optInProblems(cfg), probeTLSProblems(cfg)...) {
+					t.Error(problem)
+				}
 			}
 			for _, f := range credentialFiles(cfg) {
 				if !mounted[f] {
@@ -865,5 +1055,833 @@ func TestSecretFilesAreIgnored(t *testing.T) {
 				t.Errorf("%s does not ignore %s", file, want)
 			}
 		}
+	}
+}
+
+// ---- the files of the quadlet and Kubernetes examples -------------------------
+
+const (
+	placeholderImage = "ghcr.io/hafio/solace-proxy:REPLACE_TAG@sha256:REPLACE_DIGEST"
+	quadletFloor     = "# Floor: Podman 5.0 or later."
+	kubeFloor        = "# Floor: Kubernetes 1.25 or later."
+	containerFile    = "solace-proxy.container"
+	networkFile      = "solace-proxy.network"
+	secretPrefix     = "solace-proxy-"
+)
+
+// artifactFiles are the files of each example directory. Anything else, a
+// drop-in directory included, is a file that nobody has looked at.
+func artifactFiles() map[string][]string {
+	return map[string][]string{
+		".":       {"compose/", "dev/", "examples/", "kubernetes/", "licenses/", "posture_test.go", "quadlet/"},
+		"compose": {"README.md", "compose.yaml", "config.yaml"},
+		"dev":     {"compose.yaml", "config.yaml"},
+		"quadlet": {"README.md", "config.yaml", containerFile, networkFile},
+		"kubernetes": {"README.md", "config.yaml", "deployment.yaml", "kustomization.yaml",
+			"networkpolicy.yaml", "pdb.yaml", "secret.example.yaml", "service.yaml"},
+	}
+}
+
+func directoryProblems(dir string, names []string) []string {
+	var p problems
+	got, want := slices.Clone(names), slices.Clone(artifactFiles()[dir])
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		p.add("%s holds %v, want %v", dir, got, want)
+	}
+	return p
+}
+
+func TestArtifactDirectories(t *testing.T) {
+	for dir, files := range artifactFiles() {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, e := range entries {
+			name := e.Name()
+			if e.IsDir() {
+				name += "/"
+			}
+			// What one installation of a Compose set holds, ignored by git.
+			if (dir == "compose" || dir == "dev") && (name == "secrets/" || name == ".env") {
+				continue
+			}
+			names = append(names, name)
+		}
+		for _, problem := range directoryProblems(dir, names) {
+			t.Error(problem)
+		}
+		for _, extra := range []string{"solace-proxy.container.d/", "container.d/", "extra.yaml",
+			"compose.override.yaml", "quadlet-rootless/"} {
+			if len(directoryProblems(dir, append(slices.Clone(files), extra))) == 0 {
+				t.Errorf("%s: %s goes unnoticed", dir, extra)
+			}
+		}
+	}
+}
+
+// floorRow: the floor comment stands in the comment block at the top.
+func (p *problems) floorRow(raw, floor string) {
+	for _, line := range strings.Split(raw, "\n") {
+		if !strings.HasPrefix(line, "#") {
+			break
+		}
+		if line == floor {
+			return
+		}
+	}
+	p.add("the comment %q is missing at the top", floor)
+}
+
+// ---- quadlet units -----------------------------------------------------------
+
+// unitFile is section -> key -> every value, in the order of the file.
+type unitFile map[string]map[string][]string
+
+// parseUnit reads the INI form of systemd and quadlet. It is stricter than
+// they are: a line continuation and a section written twice are refused, so
+// that no line can mean something else than it says.
+func parseUnit(raw string) (unitFile, []string) {
+	var p problems
+	u := unitFile{}
+	section := ""
+	// systemd also ends a line at a carriage return or a NUL, so a comment
+	// could hide a live key.
+	if i := strings.IndexFunc(raw, func(r rune) bool { return r != '\n' && (r < ' ' || r > '~') }); i >= 0 {
+		p.add("line %d: only printable ASCII and line feeds are allowed", 1+strings.Count(raw[:i], "\n"))
+	}
+	for i, line := range strings.Split(raw, "\n") {
+		text := strings.TrimSpace(line)
+		if strings.HasSuffix(text, `\`) {
+			p.add("line %d: a line continuation is not allowed", i+1)
+		}
+		switch {
+		case text == "" || text[0] == '#':
+		case text[0] == ';':
+			p.add("line %d: a comment starts with #; Podman 5.0 refuses ;", i+1)
+		case strings.HasPrefix(text, "[") && strings.HasSuffix(text, "]"):
+			section = text[1 : len(text)-1]
+			if _, ok := u[section]; ok {
+				p.add("line %d: the section %s is written twice", i+1, section)
+				continue
+			}
+			u[section] = map[string][]string{}
+		default:
+			key, value, ok := strings.Cut(text, "=")
+			if !ok || section == "" {
+				p.add("line %d: %q is not a key of a section", i+1, text)
+				continue
+			}
+			key = strings.TrimSpace(key)
+			u[section][key] = append(u[section][key], strings.TrimSpace(value))
+		}
+	}
+	return u, p
+}
+
+// sameUnit holds a unit to the reviewed one: no section, key or value more or
+// less. A repeated key, an empty assignment and a key in another letter case
+// therefore all fail.
+func (p *problems) sameUnit(got, want unitFile) {
+	for section, keys := range want {
+		if _, ok := got[section]; !ok {
+			p.add("[%s] is missing", section)
+		}
+		for key, values := range keys {
+			if !slices.Equal(got[section][key], values) {
+				p.add("[%s] %s is %q, want %q", section, key, got[section][key], values)
+			}
+		}
+	}
+	for section, keys := range got {
+		if _, ok := want[section]; !ok {
+			p.add("section %s is not in the list of reviewed sections", section)
+			continue
+		}
+		for key := range keys {
+			if _, ok := want[section][key]; !ok {
+				p.add("[%s] %s is not in the list of reviewed keys", section, key)
+			}
+		}
+	}
+}
+
+var forbiddenUnit = []*regexp.Regexp{
+	regexp.MustCompile(`(?im)^\s*(AddCapability|AddDevice|Sysctl|SecurityLabelDisable|SeccompProfile|Unmask|PodmanArgs)\s*=`),
+	regexp.MustCompile(`(?im)^\s*Network\s*=\s*["']?host`),
+	regexp.MustCompile(`(?im)^\s*(Pid|Ipc)\s*=\s*["']?host`),
+	regexp.MustCompile(`(?im)^\s*(ReadOnly|NoNewPrivileges)\s*=\s*["']?(false|no|off|0)\b`),
+	regexp.MustCompile(`(?im)^\s*User\s*=\s*["']?(root|0)\b`),
+	regexp.MustCompile(`(?im)^\s*ReadOnlyTmpfs\s*=\s*["']?(true|yes|on|1)\b`),
+	regexp.MustCompile(`:latest\b`),
+}
+
+// forbiddenInUnit matches the raw text without its comment lines.
+func forbiddenInUnit(raw string) []string {
+	var kept []string
+	for _, line := range strings.Split(raw, "\n") {
+		if text := strings.TrimSpace(line); text != "" && text[0] != '#' && text[0] != ';' {
+			kept = append(kept, line)
+		}
+	}
+	text := strings.Join(kept, "\n")
+	var out []string
+	for _, re := range forbiddenUnit {
+		if m := re.FindString(text); m != "" {
+			out = append(out, fmt.Sprintf("forbidden text: %q", m))
+		}
+	}
+	return out
+}
+
+// bindPort is the port of a bind address of a parsed config; 0 is no port.
+func bindPort(bind string) int {
+	ap, err := netip.ParseAddrPort(bind)
+	if err != nil {
+		return 0
+	}
+	return int(ap.Port())
+}
+
+// forbiddenUnitKeys is the same list on the parsed keys, in any letter case.
+func forbiddenUnitKeys(u unitFile) []string {
+	var out []string
+	for _, keys := range u {
+		for key, values := range keys {
+			for _, value := range values {
+				v := strings.ToLower(strings.Trim(value, `"'`))
+				off := v == "false" || v == "no" || v == "off" || v == "0"
+				on := v == "true" || v == "yes" || v == "on" || v == "1"
+				bad := false
+				switch strings.ToLower(key) {
+				case "addcapability", "adddevice", "sysctl", "securitylabeldisable", "seccompprofile", "unmask", "podmanargs":
+					bad = true
+				case "network", "pid", "ipc":
+					bad = strings.HasPrefix(v, "host")
+				case "readonly", "nonewprivileges":
+					bad = off
+				case "readonlytmpfs":
+					bad = on
+				case "user":
+					uid, _, _ := strings.Cut(v, ":")
+					bad = uid == "root" || uid == "0"
+				case "image":
+					bad = strings.Contains(v, ":latest")
+				}
+				if bad {
+					out = append(out, fmt.Sprintf("forbidden: %s=%s", key, value))
+				}
+			}
+		}
+	}
+	return out
+}
+
+// containerUnit is the reviewed unit for a config: each row of design 13.
+func containerUnit(cfg *config.Config) unitFile {
+	uid, gid, _ := strings.Cut(runtimeUser, ":")
+	var ports, secrets []string
+	for _, l := range cfg.Listeners {
+		port := strconv.Itoa(bindPort(l.Bind))
+		ports = append(ports, port+":"+port)
+	}
+	for _, f := range credentialFiles(cfg) {
+		secrets = append(secrets, secretPrefix+strings.TrimPrefix(f, secretsDir)+
+			",type=mount,target="+f+",uid="+uid+",gid="+gid+",mode=0400")
+	}
+	one := func(v string) []string { return []string{v} }
+	return unitFile{
+		"Unit": {
+			"Description": one("solace-proxy, standard mode"),
+			"Wants":       one("network-online.target"),
+			"After":       one("network-online.target"),
+		},
+		"Container": {
+			"ContainerName":     one(proxyService),
+			"Image":             one(placeholderImage),
+			"User":              one(uid),
+			"Group":             one(gid),
+			"NoNewPrivileges":   one("true"),
+			"DropCapability":    one("all"),
+			"ReadOnly":          one("true"),
+			"ReadOnlyTmpfs":     one("false"),
+			"Network":           one(networkFile),
+			"PublishPort":       ports,
+			"Volume":            one("./config.yaml:" + configTarget + ":ro,Z"),
+			"Secret":            secrets,
+			"Environment":       {"TZ=UTC", "GOMEMLIMIT=900MiB", "GOMAXPROCS=2"},
+			"Ulimit":            {fmt.Sprintf("nofile=%d:%d", exampleNofile, exampleNofile), "core=0:0"},
+			"HealthCmd":         one(`["/solace-proxy","healthcheck","--config","` + configTarget + `"]`),
+			"HealthInterval":    one("10s"),
+			"HealthTimeout":     one("6s"),
+			"HealthRetries":     one("3"),
+			"HealthStartPeriod": one("30s"),
+			"StopTimeout":       one("40"),
+		},
+		"Service": {
+			"MemoryMax":       one("1536M"),
+			"CPUQuota":        one("200%"),
+			"ExecReload":      one("/usr/bin/podman kill --signal HUP " + proxyService),
+			"Restart":         one("always"),
+			"RestartSec":      one("5"),
+			"TimeoutStartSec": one("300"),
+			"TimeoutStopSec":  one("60"),
+		},
+		"Install": {"WantedBy": one("multi-user.target default.target")},
+	}
+}
+
+func shutdownSum(cfg *config.Config) time.Duration {
+	return cfg.Shutdown.PreStopDelay + cfg.Shutdown.DrainTimeout + cfg.Shutdown.CloseSpread
+}
+
+func containerProblems(raw string, cfg *config.Config) []string {
+	p := problems(forbiddenInUnit(raw))
+	p.floorRow(raw, quadletFloor)
+	got, bad := parseUnit(raw)
+	p = append(p, bad...)
+	p = append(p, forbiddenUnitKeys(got)...)
+	p.sameUnit(got, containerUnit(cfg))
+	p.fdRow(cfg)
+
+	// The quota is on the service cgroup, which the Go runtime does not see.
+	procs := 0
+	for _, v := range got["Container"]["Environment"] {
+		if value, ok := strings.CutPrefix(v, "GOMAXPROCS="); ok {
+			procs, _ = strconv.Atoi(value)
+		}
+	}
+	quota := strings.Join(got["Service"]["CPUQuota"], " ")
+	if quota != strconv.Itoa(procs*100)+"%" {
+		p.add("GOMAXPROCS %d does not equal CPUQuota %q", procs, quota)
+	}
+
+	seconds := func(section, key string) time.Duration {
+		values := got[section][key]
+		if len(values) != 1 {
+			return 0
+		}
+		n, _ := strconv.Atoi(values[0])
+		return time.Duration(n) * time.Second
+	}
+	stop, kill := seconds("Container", "StopTimeout"), seconds("Service", "TimeoutStopSec")
+	if sum := shutdownSum(cfg); stop <= sum || kill <= stop {
+		p.add("StopTimeout %s must be above the shutdown sum %s and TimeoutStopSec %s above it", stop, sum, kill)
+	}
+	return p
+}
+
+func networkProblems(raw string) []string {
+	p := problems(forbiddenInUnit(raw))
+	p.floorRow(raw, quadletFloor)
+	got, bad := parseUnit(raw)
+	p = append(p, bad...)
+	p = append(p, forbiddenUnitKeys(got)...)
+	p.sameUnit(got, unitFile{"Network": {"Driver": {"bridge"}}})
+	return p
+}
+
+// ---- Kubernetes manifests ----------------------------------------------------
+
+// same holds a decoded document to the reviewed one: no key or list item more
+// or less, and every value of the same type.
+func (p *problems) same(where string, got, want any) {
+	switch w := want.(type) {
+	case map[string]any:
+		g, ok := got.(map[string]any)
+		if !ok {
+			p.add("%s is %#v, want a mapping", where, got)
+			return
+		}
+		for key, value := range w {
+			if _, ok := g[key]; !ok {
+				p.add("%s.%s is missing", where, key)
+				continue
+			}
+			p.same(where+"."+key, g[key], value)
+		}
+		for key := range g {
+			if _, ok := w[key]; !ok {
+				p.add("%s.%s is not in the list of reviewed keys", where, key)
+			}
+		}
+	case []any:
+		g, ok := got.([]any)
+		if !ok || len(g) != len(w) {
+			p.add("%s is %#v, want %d items", where, got, len(w))
+			return
+		}
+		for i, value := range w {
+			p.same(fmt.Sprintf("%s[%d]", where, i), g[i], value)
+		}
+	default:
+		if !reflect.DeepEqual(got, want) {
+			p.add("%s is %#v, want %#v", where, got, want)
+		}
+	}
+}
+
+// kubeManifests are the reviewed documents for a config: each row of design 13.
+func kubeManifests(cfg *config.Config) map[string]map[string]any {
+	type m = map[string]any
+	type l = []any
+	var containerPorts, servicePorts, policyPorts l
+	for _, ln := range cfg.Listeners {
+		n := bindPort(ln.Bind)
+		containerPorts = append(containerPorts, m{"name": string(ln.Name), "containerPort": n, "protocol": "TCP"})
+		servicePorts = append(servicePorts, m{"name": string(ln.Name), "port": n, "targetPort": n, "protocol": "TCP"})
+		policyPorts = append(policyPorts, m{"port": n, "protocol": "TCP"})
+	}
+	admin := bindPort(cfg.Admin.Bind)
+	containerPorts = append(containerPorts, m{"name": "admin", "containerPort": admin, "protocol": "TCP"})
+	credentials := m{}
+	for _, f := range credentialFiles(cfg) {
+		name := strings.TrimPrefix(f, secretsDir)
+		credentials[name] = "REPLACE_" + strings.ToUpper(strings.TrimPrefix(name, "semp-"))
+	}
+	probe := func(path string, period, failures int) m {
+		return m{"httpGet": m{"path": path, "port": "admin"},
+			"periodSeconds": period, "timeoutSeconds": 6, "failureThreshold": failures}
+	}
+	labels := m{"app.kubernetes.io/name": proxyService}
+	selector := m{"matchLabels": labels}
+	size := m{"cpu": "2", "memory": "1536Mi"}
+
+	pod := m{
+		"automountServiceAccountToken":  false,
+		"enableServiceLinks":            false,
+		"hostNetwork":                   false,
+		"terminationGracePeriodSeconds": 45,
+		"affinity": m{"podAntiAffinity": m{"requiredDuringSchedulingIgnoredDuringExecution": l{
+			m{"labelSelector": selector, "topologyKey": "kubernetes.io/hostname"},
+		}}},
+		"securityContext": m{"runAsNonRoot": true, "runAsUser": 65532, "runAsGroup": 65532, "fsGroup": 65532,
+			"seccompProfile": m{"type": "RuntimeDefault"}},
+		"containers": l{m{
+			"name":  proxyService,
+			"image": placeholderImage,
+			"securityContext": m{"privileged": false, "allowPrivilegeEscalation": false,
+				"readOnlyRootFilesystem": true, "capabilities": m{"drop": l{"ALL"}}},
+			"env": l{m{"name": "TZ", "value": "UTC"}, m{"name": "GOMEMLIMIT", "value": "900MiB"}},
+
+			"ports":          containerPorts,
+			"resources":      m{"requests": size, "limits": size},
+			"startupProbe":   probe("/healthz", 5, 12),
+			"readinessProbe": probe("/readyz", 10, 3),
+			"livenessProbe":  probe("/healthz", 10, 3),
+			"volumeMounts": l{
+				m{"name": "config", "mountPath": "/etc/solace-proxy", "readOnly": true},
+				m{"name": "semp", "mountPath": strings.TrimSuffix(secretsDir, "/"), "readOnly": true},
+			},
+		}},
+		"volumes": l{
+			m{"name": "config", "configMap": m{"name": "solace-proxy-config"}},
+			m{"name": "semp", "secret": m{"secretName": "solace-proxy-semp", "defaultMode": 0o400}},
+		},
+	}
+
+	return map[string]map[string]any{
+		"deployment.yaml": {
+			"apiVersion": "apps/v1",
+			"kind":       "Deployment",
+			"metadata":   m{"name": proxyService, "labels": labels},
+			"spec": m{
+				"replicas": 3,
+				"selector": selector,
+				"strategy": m{"type": "RollingUpdate", "rollingUpdate": m{"maxSurge": 0, "maxUnavailable": 1}},
+				"template": m{"metadata": m{"labels": labels}, "spec": pod},
+			},
+		},
+		"service.yaml": {
+			"apiVersion": "v1",
+			"kind":       "Service",
+			"metadata":   m{"name": proxyService, "labels": labels},
+			"spec":       m{"type": "ClusterIP", "selector": labels, "ports": servicePorts},
+		},
+		"pdb.yaml": {
+			"apiVersion": "policy/v1",
+			"kind":       "PodDisruptionBudget",
+			"metadata":   m{"name": proxyService},
+			"spec":       m{"maxUnavailable": 1, "selector": selector},
+		},
+		"networkpolicy.yaml": {
+			"apiVersion": "networking.k8s.io/v1",
+			"kind":       "NetworkPolicy",
+			"metadata":   m{"name": proxyService},
+			"spec": m{"podSelector": selector, "policyTypes": l{"Ingress"}, "ingress": l{
+				m{"ports": policyPorts},
+				m{
+					"from":  l{m{"namespaceSelector": m{"matchLabels": m{"kubernetes.io/metadata.name": "monitoring"}}}},
+					"ports": l{m{"port": admin, "protocol": "TCP"}},
+				},
+			}},
+		},
+		"secret.example.yaml": {
+			"apiVersion": "v1",
+			"kind":       "Secret",
+			"metadata":   m{"name": "REPLACE_NAME"},
+			"type":       "Opaque",
+			"stringData": credentials,
+		},
+		"kustomization.yaml": {
+			"apiVersion":         "kustomize.config.k8s.io/v1beta1",
+			"kind":               "Kustomization",
+			"resources":          l{"deployment.yaml", "service.yaml", "pdb.yaml", "networkpolicy.yaml"},
+			"configMapGenerator": l{m{"name": "solace-proxy-config", "files": l{"config.yaml"}}},
+			"generatorOptions":   m{"disableNameSuffixHash": true},
+		},
+	}
+}
+
+// kubeProblems is every rule of one manifest against the config of the set.
+func kubeProblems(file, raw string, cfg *config.Config) []string {
+	var doc map[string]any
+	if err := yaml.Unmarshal([]byte(raw), &doc); err != nil {
+		return []string{fmt.Sprintf("%s: parse: %v", file, err)}
+	}
+	p := problems(forbidden(doc, raw))
+	p.floorRow(raw, kubeFloor)
+	p.documentRows(raw, false)
+	want, ok := kubeManifests(cfg)[file]
+	if !ok {
+		p.add("%s is not a reviewed manifest", file)
+		return p
+	}
+	p.same(file, doc, want)
+
+	if file == "deployment.yaml" {
+		spec := asMap(asMap(asMap(doc["spec"])["template"])["spec"])
+		grace, _ := spec["terminationGracePeriodSeconds"].(int)
+		if sum := shutdownSum(cfg); time.Duration(grace)*time.Second <= sum {
+			p.add("terminationGracePeriodSeconds %d must be above the shutdown sum %s", grace, sum)
+		}
+	}
+	return p
+}
+
+// kubeConfigProblems are the rows of the config that the ConfigMap holds.
+func kubeConfigProblems(raw string, cfg *config.Config) []string {
+	p := problems(forbidden(map[string]any{}, raw))
+	p.floorRow(raw, kubeFloor)
+	p.documentRows(raw, false)
+	if cfg.Reload.WatchInterval != 10*time.Second {
+		p.add("reload.watch_interval is %s, want 10s", cfg.Reload.WatchInterval)
+	}
+	if cfg.Shutdown.PreStopDelay != 5*time.Second {
+		p.add("shutdown.pre_stop_delay is %s, want 5s", cfg.Shutdown.PreStopDelay)
+	}
+	return p
+}
+
+func kubeFiles() []string {
+	var files []string
+	for _, f := range artifactFiles()["kubernetes"] {
+		if f != "config.yaml" && f != "README.md" {
+			files = append(files, f)
+		}
+	}
+	return files
+}
+
+func TestQuadletPosture(t *testing.T) {
+	cfg := loadConfig(t, "quadlet/config.yaml")
+	found := problems(containerProblems(read(t, "quadlet/"+containerFile), cfg))
+	found = append(found, networkProblems(read(t, "quadlet/"+networkFile))...)
+	found.floorRow(read(t, "quadlet/config.yaml"), quadletFloor)
+	for _, problem := range found {
+		t.Error(problem)
+	}
+}
+
+func TestKubernetesPosture(t *testing.T) {
+	cfg := loadConfig(t, "kubernetes/config.yaml")
+	for _, problem := range kubeConfigProblems(read(t, "kubernetes/config.yaml"), cfg) {
+		t.Error(problem)
+	}
+	for _, file := range kubeFiles() {
+		t.Run(file, func(t *testing.T) {
+			for _, problem := range kubeProblems(file, read(t, "kubernetes/"+file), cfg) {
+				t.Error(problem)
+			}
+		})
+	}
+}
+
+// Every line of a unit that holds a key is required.
+func TestQuadletMissingLineFails(t *testing.T) {
+	cfg := loadConfig(t, "quadlet/config.yaml")
+	for file, check := range map[string]func(string) []string{
+		containerFile: func(raw string) []string { return containerProblems(raw, cfg) },
+		networkFile:   networkProblems,
+	} {
+		lines := strings.Split(read(t, "quadlet/"+file), "\n")
+		for i, line := range lines {
+			if strings.HasPrefix(line, "#") || !strings.Contains(line, "=") {
+				continue
+			}
+			changed := strings.Join(slices.Delete(slices.Clone(lines), i, i+1), "\n")
+			if len(check(changed)) == 0 {
+				t.Errorf("%s: removing %q goes unnoticed", file, line)
+			}
+		}
+	}
+}
+
+// Every key of a manifest, at any depth, is required.
+func TestKubernetesMissingKeyFails(t *testing.T) {
+	cfg := loadConfig(t, "kubernetes/config.yaml")
+	for _, file := range kubeFiles() {
+		doc := parseYAML(t, read(t, "kubernetes/"+file))
+		check := func() []string {
+			out, err := yaml.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return kubeProblems(file, kubeFloor+"\n"+string(out), cfg)
+		}
+		if got := check(); len(got) != 0 {
+			t.Fatalf("%s: written out again it fails: %v", file, got)
+		}
+		var walk func(v any)
+		walk = func(v any) {
+			for _, item := range asList(v) {
+				walk(item)
+			}
+			m := asMap(v)
+			var keys []string
+			for key := range m {
+				keys = append(keys, key)
+			}
+			for _, key := range keys {
+				value := m[key]
+				delete(m, key)
+				if len(check()) == 0 {
+					t.Errorf("%s: removing %s goes unnoticed", file, key)
+				}
+				m[key] = value
+				walk(value)
+			}
+		}
+		walk(doc)
+	}
+}
+
+// The forbidden lists refuse each token by themselves, without the help of the
+// list of reviewed keys.
+func TestQuadletWideningTokensAreForbidden(t *testing.T) {
+	raw := read(t, "quadlet/"+containerFile)
+	const at = "ReadOnly=true\n"
+	cases := map[string][2]string{
+		"added capability":   {at, at + "AddCapability=NET_ADMIN\n"},
+		"device":             {at, at + "AddDevice=/dev/net/tun\n"},
+		"sysctl":             {at, at + "Sysctl=net.ipv4.ip_forward=1\n"},
+		"label off":          {at, at + "SecurityLabelDisable=true\n"},
+		"seccomp":            {at, at + "SeccompProfile=unconfined\n"},
+		"unmask":             {at, at + "Unmask=ALL\n"},
+		"podman arguments":   {at, at + "PodmanArgs=--privileged\n"},
+		"host network":       {"Network=solace-proxy.network\n", "Network=host\n"},
+		"host pid":           {at, at + "Pid=host\n"},
+		"host ipc":           {at, at + "Ipc=host\n"},
+		"writable root":      {at, "ReadOnly=false\n"},
+		"writable root as 0": {at, "ReadOnly = 0\n"},
+		"writable tmpfs":     {at, at + "ReadOnlyTmpfs=true\n"},
+		"new privileges":     {"NoNewPrivileges=true\n", "NoNewPrivileges=false\n"},
+		"uid 0":              {"User=65532\n", "User=0\n"},
+		"uid 0 with group":   {"User=65532\n", "User=0:0\n"},
+		"root by name":       {"User=65532\n", "User=root\n"},
+		"latest":             {placeholderImage, "ghcr.io/hafio/solace-proxy:latest"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			changed := plant(t, raw, c[0], c[1])
+			u, _ := parseUnit(changed)
+			if len(forbiddenUnitKeys(u)) == 0 {
+				t.Errorf("%q is not refused on the parsed keys", c[1])
+			}
+			if len(forbiddenInUnit(changed)) == 0 {
+				t.Errorf("%q is not refused on the text", c[1])
+			}
+		})
+	}
+	commented := raw + "# AddCapability=NET_ADMIN\n; PodmanArgs=--privileged\n"
+	if got := forbiddenInUnit(commented); len(got) != 0 {
+		t.Errorf("a comment is refused: %v", got)
+	}
+}
+
+func TestKubernetesWideningTokensAreForbidden(t *testing.T) {
+	raw := read(t, "kubernetes/deployment.yaml")
+	const at = "            privileged: false\n"
+	const drop = "              drop:\n                - ALL\n"
+	const spec = "      hostNetwork: false\n"
+	const pod = "        fsGroup: 65532\n"
+	cases := map[string][2]string{
+		"privileged":            {at, "            privileged: true\n"},
+		"added capability":      {drop, drop + "              add: [NET_ADMIN]\n"},
+		"added in flow style":   {"            capabilities:\n" + drop, "            capabilities: {drop: [ALL], add: [NET_RAW]}\n"},
+		"privilege escalation":  {"allowPrivilegeEscalation: false", "allowPrivilegeEscalation: true"},
+		"root allowed":          {"runAsNonRoot: true", "runAsNonRoot: false"},
+		"uid 0":                 {"runAsUser: 65532", "runAsUser: 0"},
+		"writable root":         {"readOnlyRootFilesystem: true", "readOnlyRootFilesystem: false"},
+		"host network":          {spec, "      hostNetwork: true\n"},
+		"host pid":              {spec, spec + "      hostPID: true\n"},
+		"host ipc":              {spec, spec + "      hostIPC: true\n"},
+		"host users":            {spec, spec + "      hostUsers: true\n"},
+		"host port":             {"containerPort: 55555\n", "containerPort: 55555\n              hostPort: 55555\n"},
+		"sysctls":               {pod, pod + "        sysctls: [{name: net.core.somaxconn, value: \"1\"}]\n"},
+		"seccomp off":           {"type: RuntimeDefault", "type: Unconfined"},
+		"device":                {at, at + "            devices: [/dev/net/tun]\n"},
+		"latest":                {placeholderImage, "ghcr.io/hafio/solace-proxy:latest"},
+		"in an init container":  {spec, spec + "      initContainers: [{name: x, securityContext: {privileged: true}}]\n"},
+		"in a second container": {spec, spec + "      ephemeralContainers: [{name: x, securityContext: {runAsUser: 0}}]\n"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			changed := plant(t, raw, c[0], c[1])
+			if len(forbiddenKeys(parseYAML(t, changed))) == 0 {
+				t.Errorf("%q is not refused on the parsed keys", c[1])
+			}
+			if len(forbiddenInText(changed)) == 0 {
+				t.Errorf("%q is not refused on the text", c[1])
+			}
+		})
+	}
+}
+
+func TestQuadletWrongValueFails(t *testing.T) {
+	cfg := loadConfig(t, "quadlet/config.yaml")
+	raw := read(t, "quadlet/"+containerFile)
+	const at = "ReadOnly=true\n"
+	const port = "PublishPort=55443:55443\n"
+	const user = "User=65532\n"
+	const health = "HealthStartPeriod=30s\n"
+	cases := map[string][2]string{
+		"another image":                 {placeholderImage, "ghcr.io/hafio/solace-proxy:1.2.3"},
+		"admin port published":          {port, port + "PublishPort=9900:9900\n"},
+		"listener not published":        {port, ""},
+		"container network":             {"Network=solace-proxy.network\n", "Network=container:other\n"},
+		"second network":                {"Network=solace-proxy.network\n", "Network=solace-proxy.network\nNetwork=podman\n"},
+		"second user wins":              {user, user + "User=1000\n"},
+		"empty assignment":              {at, at + "DropCapability=\n"},
+		"other letter case":             {at, at + "readonly=false\n"},
+		"health check none":             {health, health + "HealthCmd=none\n"},
+		"health interval off":           {"HealthInterval=10s", "HealthInterval=disable"},
+		"health timeout short":          {"HealthTimeout=6s", "HealthTimeout=5s"},
+		"health through a shell":        {`HealthCmd=["/solace-proxy",`, `HealthCmd=["CMD","/solace-proxy",`},
+		"kill on unhealthy":             {health, health + "HealthOnFailure=kill\n"},
+		"environment secret":            {",type=mount,target=/run/secrets/semp-password,", ",type=env,target=SEMP_PASSWORD,"},
+		"relative secret target":        {"target=/run/secrets/semp-password", "target=semp-password"},
+		"secret mode":                   {"target=/run/secrets/semp-password,uid=65532,gid=65532,mode=0400", "target=/run/secrets/semp-password,uid=65532,gid=65532,mode=0444"},
+		"environment file":              {at, at + "EnvironmentFile=.env\n"},
+		"writable config":               {":ro,Z", ":Z"},
+		"second mount":                  {at, at + "Volume=/:/host\n"},
+		"grace below the sum":           {"StopTimeout=40", "StopTimeout=25"},
+		"systemd kills first":           {"TimeoutStopSec=60", "TimeoutStopSec=30"},
+		"restart off":                   {"Restart=always", "Restart=no"},
+		"memory unlimited":              {"MemoryMax=1536M", "MemoryMax=infinity"},
+		"host user for podman":          {"RestartSec=5\n", "RestartSec=5\nUser=1000\n"},
+		"command replaced":              {"RestartSec=5\n", "RestartSec=5\nExecStartPre=/bin/true\n"},
+		"line continuation":             {"RestartSec=5\n", "RestartSec=5 \\\n"},
+		"section twice":                 {"[Install]\n", "[Container]\n[Install]\n"},
+		"comment hiding a continuation": {at, "# note \\\n" + at},
+		"floor comment absent":          {"# Floor:", "# Flor:"},
+		"quota above GOMAXPROCS":        {"CPUQuota=200%", "CPUQuota=400%"},
+		"GOMAXPROCS above quota":        {"GOMAXPROCS=2", "GOMAXPROCS=8"},
+		"semicolon comment":             {at, at + "; note\n"},
+		"key behind a carriage return":  {"# The first start may have to pull the image.\n", "# The first start may have to pull the image.\rExecStartPre=/bin/true\n"},
+		"key behind a NUL":              {"# The first start may have to pull the image.\n", "# The first start may have to pull the image.\x00ExecStartPre=/bin/true\n"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			if len(containerProblems(plant(t, raw, c[0], c[1]), cfg)) == 0 {
+				t.Errorf("replacing %q by %q goes unnoticed", c[0], c[1])
+			}
+		})
+	}
+
+	network := read(t, "quadlet/"+networkFile)
+	for name, c := range map[string][2]string{
+		"another driver":       {"Driver=bridge", "Driver=macvlan"},
+		"podman arguments":     {"Driver=bridge\n", "Driver=bridge\nPodmanArgs=--opt x=y\n"},
+		"floor comment absent": {"# Floor:", "# Flor:"},
+	} {
+		t.Run("network: "+name, func(t *testing.T) {
+			if len(networkProblems(plant(t, network, c[0], c[1]))) == 0 {
+				t.Errorf("replacing %q by %q goes unnoticed", c[0], c[1])
+			}
+		})
+	}
+}
+
+func TestKubernetesWrongValueFails(t *testing.T) {
+	cfg := loadConfig(t, "kubernetes/config.yaml")
+	const spec = "      hostNetwork: false\n"
+	const volume = "            defaultMode: 0400\n"
+	cases := []struct{ name, file, old, replacement string }{
+		{"second document", "deployment.yaml", volume, volume + "---\nkind: Pod\n"},
+		{"local tag", "deployment.yaml", "replicas: 3", "replicas: !x 3"},
+		{"repeated key", "deployment.yaml", spec, spec + "      hostNetwork: false\n"},
+		{"unreviewed pod key", "deployment.yaml", spec, spec + "      shareProcessNamespace: true\n"},
+		{"init container", "deployment.yaml", spec, spec + "      initContainers: [{name: x, image: busybox}]\n"},
+		{"second container", "deployment.yaml", "      volumes:\n", "        - name: side\n          image: busybox\n      volumes:\n"},
+		{"unreviewed container key", "deployment.yaml", "          env:\n", "          command: [/x]\n          env:\n"},
+		{"env from a secret", "deployment.yaml", "          env:\n", "          envFrom: [{secretRef: {name: x}}]\n          env:\n"},
+		{"token mounted", "deployment.yaml", "automountServiceAccountToken: false", "automountServiceAccountToken: true"},
+		{"one replica", "deployment.yaml", "replicas: 3", "replicas: 1"},
+		{"surge", "deployment.yaml", "maxSurge: 0", "maxSurge: 1"},
+		{"soft anti-affinity", "deployment.yaml", "requiredDuringScheduling", "preferredDuringScheduling"},
+		{"grace below the sum", "deployment.yaml", "terminationGracePeriodSeconds: 45", "terminationGracePeriodSeconds: 30"},
+		{"secret mode", "deployment.yaml", volume, "            defaultMode: 0444\n"},
+		{"relative mount path", "deployment.yaml", "mountPath: /run/secrets", "mountPath: run/secrets"},
+		{"sub path", "deployment.yaml", "mountPath: /etc/solace-proxy\n", "mountPath: /etc/solace-proxy/config.yaml\n              subPath: config.yaml\n"},
+		{"readiness on liveness", "deployment.yaml", "path: /readyz", "path: /healthz"},
+		{"probe switched off", "deployment.yaml", "          livenessProbe:\n            httpGet:\n              path: /healthz\n" +
+			"              port: admin\n            periodSeconds: 10\n            timeoutSeconds: 6\n            failureThreshold: 3\n",
+			"          livenessProbe: null\n"},
+		{"memory limit", "deployment.yaml", "limits:\n              cpu: \"2\"\n              memory: 1536Mi", "limits:\n              cpu: \"2\"\n              memory: 512Mi"},
+		{"floor comment absent", "deployment.yaml", "# Floor:", "# Flor:"},
+		{"node port", "service.yaml", "type: ClusterIP", "type: NodePort"},
+		{"admin in the service", "service.yaml", "  ports:\n", "  ports:\n    - {name: admin, port: 9900, targetPort: 9900, protocol: TCP}\n"},
+		{"wrong target port", "service.yaml", "targetPort: 55443", "targetPort: 55555"},
+		{"admin open to all", "networkpolicy.yaml", "        - port: 55443\n          protocol: TCP\n", "        - port: 55443\n          protocol: TCP\n        - port: 9900\n          protocol: TCP\n"},
+		{"every namespace", "networkpolicy.yaml", "        - namespaceSelector:\n            matchLabels:\n              kubernetes.io/metadata.name: monitoring\n", "        - namespaceSelector: {}\n"},
+		{"egress shut silently", "networkpolicy.yaml", "    - Ingress\n", "    - Ingress\n    - Egress\n"},
+		{"no disruption bound", "pdb.yaml", "maxUnavailable: 1", "maxUnavailable: 3"},
+		{"name hash", "kustomization.yaml", "disableNameSuffixHash: true", "disableNameSuffixHash: false"},
+		{"example secret applied", "kustomization.yaml", "  - pdb.yaml\n", "  - pdb.yaml\n  - secret.example.yaml\n"},
+		{"patch", "kustomization.yaml", "resources:\n", "patches: [{path: x.yaml}]\nresources:\n"},
+		{"real value", "secret.example.yaml", "REPLACE_PASSWORD", "hunter2"},
+		{"example with the live name", "secret.example.yaml", "name: REPLACE_NAME", "name: solace-proxy-semp"},
+		{"merge key", "deployment.yaml", "            readOnlyRootFilesystem: true\n", "            readOnlyRootFilesystem: true\n            <<: {privileged: True}\n"},
+		{"one credential", "secret.example.yaml", "  semp-password: REPLACE_PASSWORD\n", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			changed := plant(t, read(t, "kubernetes/"+c.file), c.old, c.replacement)
+			if len(kubeProblems(c.file, changed, cfg)) == 0 {
+				t.Errorf("%s: replacing %q by %q goes unnoticed", c.file, c.old, c.replacement)
+			}
+		})
+	}
+
+	raw := read(t, "kubernetes/config.yaml")
+	for name, c := range map[string][2]string{
+		"no watcher":           {"watch_interval: 10s", "watch_interval: 0s"},
+		"no pre-stop delay":    {"pre_stop_delay: 5s", "pre_stop_delay: 0s"},
+		"floor comment absent": {"# Floor:", "# Flor:"},
+	} {
+		t.Run("config: "+name, func(t *testing.T) {
+			changed := plant(t, raw, c[0], c[1])
+			parsed, err := config.Parse([]byte(changed))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(kubeConfigProblems(changed, parsed)) == 0 {
+				t.Errorf("replacing %q by %q goes unnoticed", c[0], c[1])
+			}
+		})
 	}
 }

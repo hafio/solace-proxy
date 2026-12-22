@@ -5,13 +5,14 @@ one group of brokers, finds the node that is currently serving, and sends
 every new TCP connection there. It never terminates TLS.
 
 Status: in development, not released. The proxy runs in standard mode
-(routing, reload, shutdown, status and metrics); transparent mode, the
-capacity gates and the remaining deployment examples are still open work
-orders.
+(routing, reload, shutdown, status and metrics); transparent mode and the
+capacity gates are still open work orders.
 
 - Try it: `./scripts/dev.sh up` starts the proxy with four fake brokers
-  (`deploy/dev/compose.yaml` says what it needs first); a Compose example is in
-  `deploy/compose/`
+  (`deploy/dev/compose.yaml` says what it needs first)
+- Deploy: `docs/deployment.md`; examples for Compose, Podman quadlet and
+  Kubernetes are in `deploy/compose/`, `deploy/quadlet/` and
+  `deploy/kubernetes/`
 - Build, test and scan: `./scripts/dev.sh <task>...` (`dev.ps1` on Windows);
   `./scripts/dev.sh help` lists the tasks. The gate before a commit is
   `./scripts/dev.sh all cov scan`; logs land in `scripts/logs/`.

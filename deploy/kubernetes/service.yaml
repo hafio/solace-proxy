@@ -1,0 +1,23 @@
+# solace-proxy -- the Service of the Kubernetes example: the listener ports of
+# config.yaml and nothing else. The admin port is not in it.
+#
+# Floor: Kubernetes 1.25 or later.
+apiVersion: v1
+kind: Service
+metadata:
+  name: solace-proxy
+  labels:
+    app.kubernetes.io/name: solace-proxy
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: solace-proxy
+  ports:
+    - name: smf
+      port: 55555
+      targetPort: 55555
+      protocol: TCP
+    - name: smf-tls
+      port: 55443
+      targetPort: 55443
+      protocol: TCP

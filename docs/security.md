@@ -1,8 +1,8 @@
 # Security
 
 The controls of design section 10, as they stand in the code. This file
-grows with each work order; it holds the admin endpoint, the logs and the
-metrics so far. The threat table itself is `docs/plan/design.md` section 10.
+grows with each work order; it holds the admin endpoint, the logs, the metrics
+and a pointer for secrets at rest so far. The threat table itself is `docs/plan/design.md` section 10.
 
 ## Admin surface (`internal/admin`)
 
@@ -10,12 +10,13 @@ metrics so far. The threat table itself is `docs/plan/design.md` section 10.
   with `Allow: GET, HEAD`. There is no write endpoint and no control channel.
 - Its own listener. The design (13) has the standard runtime examples never
   publish it, the transparent set bind it to a loopback or a named management
-  address, and the Kubernetes example add a NetworkPolicy. The Compose
-  example (`deploy/compose/`) is in the repository and `deploy/posture_test.go`
-  pins that it does not publish the port (the dev stack publishes it on
-  `127.0.0.1` only); the other examples are not there yet. The configs in
-  `deploy/examples` and `deploy/compose` bind `0.0.0.0:9900`, which is safe
-  only inside a container that does not publish the port. The config check refuses a wildcard `admin.bind` only while a
+  address, and the Kubernetes example add a NetworkPolicy. The Compose,
+  quadlet and Kubernetes examples are in the repository and
+  `deploy/posture_test.go` pins that none of them publishes the port (the dev
+  stack publishes it on `127.0.0.1` only); the transparent sets are not there
+  yet. The configs in `deploy/examples` and of the three examples bind
+  `0.0.0.0:9900`, which is safe only inside a container that does not publish
+  the port. The config check refuses a wildcard `admin.bind` only while a
   listener has `upstream_source: client`. A named management address is
   exposure the operator owns.
 - Server timeouts and limits: read-header 5 s, read 10 s, write 60 s, idle
@@ -76,3 +77,11 @@ metrics so far. The threat table itself is `docs/plan/design.md` section 10.
   rejects or panics cannot flood the log.
 - The startup summary is written at every level through its own handler and
   carries `instance`, so the first line of a log names the process.
+
+## Secrets at rest and container posture
+
+Where the SEMP credentials rest with each runtime (host files, the Podman
+secret store, etcd and a tmpfs; none of them encrypted by the examples) is in
+`deployment.md`, section Secrets; the seccomp gap is in its section Seccomp.
+The posture lines of the examples are in design 13, and
+`deploy/posture_test.go` pins them.

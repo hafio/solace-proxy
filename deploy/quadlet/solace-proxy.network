@@ -1,0 +1,5 @@
+# solace-proxy -- the bridge network of the quadlet example.
+#
+# Floor: Podman 5.0 or later.
+[Network]
+Driver=bridge

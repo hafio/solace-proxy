@@ -236,7 +236,10 @@ stay as verified reference.
 - F-G12 `signal.NotifyContext` is one-shot: right for shutdown, wrong for
   SIGHUP. SIGHUP is never delivered on Windows.
 - F-G13 Go does not read the cgroup memory limit; `GOMEMLIMIT` must be set.
-  `GOMAXPROCS` follows the cgroup CPU quota since Go 1.25.
+  `GOMAXPROCS` follows the cgroup CPU quota since Go 1.25. Exception: only the
+  quota of the process's own cgroup is read; a quadlet unit's `CPUQuota=` sits
+  on the parent (service) cgroup, so the unit sets `GOMAXPROCS` (read in the
+  Go and Podman sources, not run).
 - F-G14 Go raises the soft `RLIMIT_NOFILE` to the hard limit at start on
   Unix. The hard limit must come from the runtime.
 - F-G15 Initial goroutine stack: 2 KiB on Linux, 8 KiB on Windows, adaptive.
