@@ -20,9 +20,10 @@ write (60 s) and idle (60 s) timeouts and a 16 KiB header limit, so a slow
 client is cut. Every response carries `Cache-Control: no-store` and
 `X-Content-Type-Options: nosniff`.
 
-The design has the standard runtime examples never publish the admin port and
-the transparent ones bind it to a loopback or a management address; those
-examples come with a later work order and are not in the repository yet. A
+The standard runtime examples never publish the admin port (the Compose
+example is `deploy/compose/`; the others are not in the repository yet), and
+the design has the transparent ones bind it to a loopback or a management
+address. A
 wildcard `admin.bind` is refused by the config check while a listener has
 `upstream_source: client`, and only then.
 

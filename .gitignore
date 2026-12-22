@@ -13,5 +13,11 @@ graphify-out/cache
 graphify-out/.graphify_*
 graphify-out/graph.html
 
+# secret files of the Compose sets, created on the host and never committed
+deploy/*/secrets/
+
+# the image reference of one installation of a Compose set
+deploy/*/.env
+
 # agent worktrees of a Claude Code session (scratch checkouts)
 .claude/worktrees/

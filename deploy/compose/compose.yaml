@@ -1,0 +1,81 @@
+# solace-proxy -- the Compose example, standard mode (docs/plan/design.md 13).
+#
+# Floor: Docker Compose v2 with the long `secrets` syntax.
+#
+# Before the first start (README.md here):
+#   - edit config.yaml (broker names, listeners);
+#   - create the directory secrets/, owned by root, and in it semp-username
+#     and semp-password, owned by 65532 with mode 0400 (Compose ignores uid,
+#     gid and mode for file secrets);
+#   - set SOLACE_PROXY_IMAGE in .env beside this file to the release image,
+#     pinned by tag and digest (every compose command needs it).
+#
+# Reload after editing config.yaml in place:
+#   docker compose -f compose.yaml kill -s HUP solace-proxy
+#
+# Posture: user 65532, privileged off, every capability dropped, no new
+# privileges, read-only root, a named bridge network, secrets as files, the
+# admin port not published. The seccomp profile is the engine default (a known
+# gap; do not switch it off). deploy/posture_test.go pins each line.
+#
+# The memory figures and limits are provisional until the capacity gates
+# (design 14) replace them.
+name: solace-proxy
+services:
+  solace-proxy:
+    image: "${SOLACE_PROXY_IMAGE:?set it to ghcr.io/hafio/solace-proxy:<tag>@sha256:<digest>}"
+    user: "65532:65532"
+    privileged: false
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges=true
+    networks:
+      - proxy
+    # Only the listener ports of config.yaml. The admin port is never
+    # published.
+    ports:
+      - "55555:55555"
+      - "55443:55443"
+    volumes:
+      - type: bind
+        source: ./config.yaml
+        target: /etc/solace-proxy/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+    secrets:
+      - source: semp-username
+        target: /run/secrets/semp-username
+      - source: semp-password
+        target: /run/secrets/semp-password
+    environment:
+      TZ: UTC
+      GOMEMLIMIT: 900MiB
+    mem_limit: 1536m
+    cpus: 2
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+      core: 0
+    healthcheck:
+      test: ["CMD", "/solace-proxy", "healthcheck", "--config", "/etc/solace-proxy/config.yaml"]
+      interval: 10s
+      timeout: 6s
+      retries: 3
+      start_period: 30s
+    # Above pre_stop_delay + drain_timeout + close_spread of config.yaml.
+    stop_grace_period: 40s
+    restart: unless-stopped
+
+networks:
+  proxy:
+    driver: bridge
+
+secrets:
+  semp-username:
+    file: ./secrets/semp-username
+  semp-password:
+    file: ./secrets/semp-password

@@ -1,0 +1,138 @@
+# solace-proxy dev stack (`./scripts/dev.sh up`, `down`): four fake brokers
+# and the proxy, both built from the Dockerfile here. A development aid, not a
+# shipped example (docs/plan/design.md 13).
+#
+# Floor: Docker Compose v2 with the long `secrets` syntax.
+#
+# Where it differs from the Compose example, on purpose:
+#   - images are built locally, so there is no pinned image reference;
+#   - no fd limit; the secret files hold made-up values that the fake brokers
+#     do not check, so their owner and mode do not matter beyond "readable by
+#     uid 65532";
+#   - the fake brokers answer SEMP over plain HTTP (config.yaml:
+#     allow_plaintext);
+#   - the listener ports and the admin port are published on 127.0.0.1 only
+#     (the admin port is never published by the example);
+#   - the fake brokers have no health check: the image has no shell and the
+#     program has no such command.
+#
+# Before the first `up`, create the two files (README.md of deploy/compose
+# does not apply here):
+#   mkdir -p deploy/dev/secrets
+#   echo dev-user > deploy/dev/secrets/semp-username
+#   echo dev-password > deploy/dev/secrets/semp-password
+#   chmod 0644 deploy/dev/secrets/semp-username deploy/dev/secrets/semp-password
+#
+# Reload: docker compose -f deploy/dev/compose.yaml kill -s HUP solace-proxy
+name: solace-proxy-dev
+
+# What every fake broker shares. Each one is a container of its own because
+# the proxy probes every node on the one port probes.semp.port. The control
+# endpoint is loopback only, inside its container.
+x-fake: &fake
+  build:
+    context: ../..
+    target: fakebroker
+  user: "65532:65532"
+  privileged: false
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges=true
+  networks:
+    - stack
+  environment:
+    TZ: UTC
+    GOMEMLIMIT: 100MiB
+  mem_limit: 128m
+  ulimits:
+    core: 0
+  stop_grace_period: 10s
+  restart: unless-stopped
+
+services:
+  fake-a1:
+    <<: *fake
+    command:
+      - -control=127.0.0.1:9100
+      - -node=a1=0.0.0.0:8080,role=Primary,vpn=orders:Up
+      - -backend=a1=0.0.0.0:55555,mode=announce
+
+  fake-a2:
+    <<: *fake
+    command:
+      - -control=127.0.0.1:9100
+      - -node=a2=0.0.0.0:8080,role=Backup,activity=Mate Active,vpn=orders:Up
+      - -backend=a2=0.0.0.0:55555,mode=announce
+
+  fake-b1:
+    <<: *fake
+    command:
+      - -control=127.0.0.1:9100
+      - -node=b1=0.0.0.0:8080,role=Primary,vpn=orders:Standby
+      - -backend=b1=0.0.0.0:55555,mode=announce
+
+  fake-b2:
+    <<: *fake
+    command:
+      - -control=127.0.0.1:9100
+      - -node=b2=0.0.0.0:8080,role=Backup,activity=Mate Active,vpn=orders:Standby
+      - -backend=b2=0.0.0.0:55555,mode=announce
+
+  solace-proxy:
+    build:
+      context: ../..
+    depends_on:
+      - fake-a1
+      - fake-a2
+      - fake-b1
+      - fake-b2
+    user: "65532:65532"
+    privileged: false
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges=true
+    networks:
+      - stack
+    ports:
+      - "127.0.0.1:55555:55555"
+      - "127.0.0.1:9900:9900"
+    volumes:
+      - type: bind
+        source: ./config.yaml
+        target: /etc/solace-proxy/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+    secrets:
+      - source: semp-username
+        target: /run/secrets/semp-username
+      - source: semp-password
+        target: /run/secrets/semp-password
+    environment:
+      TZ: UTC
+      GOMEMLIMIT: 200MiB
+    mem_limit: 256m
+    ulimits:
+      core: 0
+    healthcheck:
+      test: ["CMD", "/solace-proxy", "healthcheck", "--config", "/etc/solace-proxy/config.yaml"]
+      interval: 10s
+      timeout: 6s
+      retries: 3
+      start_period: 30s
+    stop_grace_period: 40s
+    restart: unless-stopped
+
+networks:
+  stack:
+    driver: bridge
+
+secrets:
+  semp-username:
+    file: ./secrets/semp-username
+  semp-password:
+    file: ./secrets/semp-password

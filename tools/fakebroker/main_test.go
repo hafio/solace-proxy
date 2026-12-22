@@ -71,6 +71,13 @@ func TestParseFlags(t *testing.T) {
 		{"tls with value", with("-node", "b2=127.0.0.1:8082,tls=1", "-tls-self-signed"), "tls takes no value"},
 		{"repeated option", with("-node", "b2=127.0.0.1:8082,tls,tls", "-tls-self-signed"), "given twice"},
 		{"bad role", with("-node", "b2=127.0.0.1:8082,role=Boss"), "-node[b2].role"},
+		{"activity and two vpns", with("-node", "b2=127.0.0.1:8082,role=Backup,activity=Mate Active,vpn=orders:Up,vpn=a:b:Standby"), ""},
+		{"bad activity", with("-node", "b2=127.0.0.1:8082,activity=Busy"), "-node[b2].activity"},
+		{"activity without a messaging role", with("-node", "b2=127.0.0.1:8082,activity=Shutdown,role=Monitor"), "needs role Primary or Backup"},
+		{"vpn without status", with("-node", "b2=127.0.0.1:8082,vpn=orders"), "vpn=NAME:STATUS"},
+		{"vpn bad name", with("-node", "b2=127.0.0.1:8082,vpn=a*:Up"), "-node[b2].vpn"},
+		{"vpn bad status", with("-node", "b2=127.0.0.1:8082,vpn=orders:Fine"), "vpn.status"},
+		{"vpn twice", with("-node", "b2=127.0.0.1:8082,vpn=orders:Up,vpn=orders:Down"), "given twice"},
 		{"tls without certificate", with("-node", "b2=127.0.0.1:8082,tls"), "-tls-self-signed"},
 		{"cert without key", with("-tls-cert", "/etc/c.pem"), "go together"},
 		{"cert and self-signed", with("-tls-cert", "/etc/c.pem", "-tls-key", "/etc/k.pem", "-tls-self-signed"), "alternatives"},
@@ -126,6 +133,24 @@ func TestParseFlagsValues(t *testing.T) {
 	}
 	if got := (&multiFlag{"a", "b"}).String(); got != "a b" {
 		t.Errorf("multiFlag.String = %q", got)
+	}
+}
+
+func TestNodeStartStateFromFlags(t *testing.T) {
+	cfg, err := parseFlags([]string{
+		"-control", "127.0.0.1:9100",
+		"-node", "a2=127.0.0.1:8081,role=Backup,activity=Mate Active,vpn=orders:Standby",
+	}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := stackFor(t, cfg)
+	sc := s.nodes["a2"].Script()
+	if sc.Redundancy.BackupActivity != "Mate Active" || sc.Redundancy.PrimaryActivity != "Shutdown" {
+		t.Errorf("activities = %+v", sc.Redundancy)
+	}
+	if want := []fakebroker.VPN{fakebroker.NewVPN("orders", "Standby")}; !reflect.DeepEqual(sc.VPNs, want) {
+		t.Errorf("VPNs = %+v, want %+v", sc.VPNs, want)
 	}
 }
 

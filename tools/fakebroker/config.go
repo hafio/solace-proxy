@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/hafio/solace-proxy/internal/fakebroker"
+	"github.com/hafio/solace-proxy/internal/model"
 	"github.com/hafio/solace-proxy/internal/validate"
 )
 
@@ -25,6 +26,16 @@ type nodeSpec struct {
 	addr netip.AddrPort
 	tls  bool
 	role string
+
+	// activity is the activity of the node's own-role virtual router at the
+	// start; empty keeps what the role gives. vpns are its VPN entries.
+	activity string
+	vpns     []vpnSpec
+}
+
+type vpnSpec struct {
+	name   string
+	status model.LocalStatus
 }
 
 type backendSpec struct {
@@ -59,7 +70,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	)
 	fs := flag.NewFlagSet("fakebroker", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.Var(&nodes, "node", "NAME=ADDR[,tls][,role=ROLE]: a fake SEMP node (repeatable)")
+	fs.Var(&nodes, "node", "NAME=ADDR[,tls][,role=ROLE][,activity=TEXT][,vpn=NAME:STATUS]: a fake SEMP node (repeatable)")
 	fs.Var(&backends, "backend", "NAME=ADDR[,mode=echo|sink|announce]: a TCP backend (repeatable)")
 	fs.StringVar(&control, "control", "", "loopback ADDR:PORT of the control endpoint (required)")
 	fs.StringVar(&cfg.user, "user", "", "Basic auth user name for every node (with -password-file)")
@@ -193,7 +204,7 @@ func parseNode(v string) (nodeSpec, error) {
 	seen := map[string]bool{}
 	for _, o := range opts {
 		key, val, _ := strings.Cut(o, "=")
-		if seen[key] {
+		if seen[key] && key != "vpn" { // vpn repeats, once per VPN
 			return nodeSpec{}, fmt.Errorf("-node %s: option %q is given twice", name, key)
 		}
 		seen[key] = true
@@ -208,11 +219,46 @@ func parseNode(v string) (nodeSpec, error) {
 				return nodeSpec{}, err
 			}
 			n.role = val
+		case "activity":
+			if err := validate.Enum("-node["+name+"].activity", val, texts(model.AllActivities())...); err != nil {
+				return nodeSpec{}, err
+			}
+			n.activity = val
+		case "vpn":
+			v, err := parseVPN(name, val)
+			if err != nil {
+				return nodeSpec{}, err
+			}
+			for _, have := range n.vpns {
+				if have.name == v.name {
+					return nodeSpec{}, fmt.Errorf("-node %s: VPN %q is given twice", name, v.name)
+				}
+			}
+			n.vpns = append(n.vpns, v)
 		default:
-			return nodeSpec{}, fmt.Errorf("-node %s: unknown option (use tls or role=ROLE)", name)
+			return nodeSpec{}, fmt.Errorf("-node %s: unknown option (use tls, role=ROLE, activity=TEXT or vpn=NAME:STATUS)", name)
 		}
 	}
+	if n.activity != "" && n.role != "Primary" && n.role != "Backup" {
+		return nodeSpec{}, fmt.Errorf("-node %s: activity needs role Primary or Backup, not %s", name, n.role)
+	}
 	return n, nil
+}
+
+// parseVPN reads "NAME:STATUS"; the last colon splits, since a VPN name may
+// hold one and a status never does.
+func parseVPN(node, v string) (vpnSpec, error) {
+	i := strings.LastIndexByte(v, ':')
+	if i < 0 {
+		return vpnSpec{}, fmt.Errorf("-node %s: want vpn=NAME:STATUS, got %q", node, v)
+	}
+	if err := validate.VPNName("-node["+node+"].vpn", v[:i]); err != nil {
+		return vpnSpec{}, err
+	}
+	if err := validate.Enum("-node["+node+"].vpn.status", v[i+1:], texts(model.AllLocalStatuses())...); err != nil {
+		return vpnSpec{}, err
+	}
+	return vpnSpec{name: v[:i], status: model.LocalStatus(v[i+1:])}, nil
 }
 
 func parseBackend(v string) (backendSpec, error) {

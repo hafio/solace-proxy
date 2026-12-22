@@ -1,0 +1,53 @@
+# solace-proxy config of the dev stack (compose.yaml here): HA with DR (mode
+# dr, 2 sites, 2 nodes each) against four fake brokers. a1 is HA-active and
+# its site holds the VPN orders Up, so port 55555 reaches fake-a1.
+#
+# Dev-stack exception, never for a real broker: the fake brokers answer SEMP
+# over plain HTTP, so this file uses scheme http with the named opt-in
+# allow_plaintext. The proxy warns about it at every load.
+version: 1
+mode: dr
+group: dev
+
+sites:
+  - name: site-a
+    nodes:
+      - name: a1
+        host: fake-a1
+      - name: a2
+        host: fake-a2
+  - name: site-b
+    nodes:
+      - name: b1
+        host: fake-b1
+      - name: b2
+        host: fake-b2
+
+probes:
+  semp:
+    scheme: http
+    allow_plaintext: true        # dev stack only
+    username_file: /run/secrets/semp-username
+    password_file: /run/secrets/semp-password
+
+vpns:
+  - name: orders
+
+listeners:
+  - name: smf
+    bind: "0.0.0.0:55555"
+    protocol: tcp
+    backend_port: 55555
+    vpn: orders
+
+# Small, so the descriptor self-check passes on the engine's default limit.
+limits:
+  max_connections: 100
+
+shutdown:
+  pre_stop_delay: 0s
+  drain_timeout: 20s
+  close_spread: 5s
+
+admin:
+  bind: "0.0.0.0:9900"           # published on 127.0.0.1 only

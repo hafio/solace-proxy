@@ -1,0 +1,42 @@
+# solace-proxy config of the Compose example: HA only (mode ha, 1 site, 2
+# nodes). The other shapes are in deploy/examples/.
+#
+# The file is instance-agnostic: wildcard binds and nothing that names one
+# host, so replicas on several hosts read one copy. Replace the broker names
+# and group with your own. Every key: docs/configuration.md.
+version: 1
+mode: ha
+group: emea-prod
+
+sites:
+  - name: site-a
+    nodes:
+      - name: a1
+        host: broker-a1.dc1.example.internal
+      - name: a2
+        host: broker-a2.dc1.example.internal
+
+probes:
+  semp:
+    scheme: https
+    username_file: /run/secrets/semp-username
+    password_file: /run/secrets/semp-password
+
+listeners:
+  - name: smf
+    bind: "0.0.0.0:55555"        # publish the same port in compose.yaml
+    protocol: tcp
+    backend_port: 55555
+  - name: smf-tls
+    bind: "0.0.0.0:55443"
+    protocol: tcps
+    backend_port: 55443
+
+# compose.yaml's stop_grace_period stays above the sum of these three.
+shutdown:
+  pre_stop_delay: 0s
+  drain_timeout: 20s
+  close_spread: 5s
+
+admin:
+  bind: "0.0.0.0:9900"           # inside the container; not published

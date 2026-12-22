@@ -7,7 +7,10 @@
 //
 // Flags (every repeatable flag may be given more than once):
 //
-//	-node NAME=ADDR[,tls][,role=ROLE]       a fake SEMP node on ADDR
+//	-node NAME=ADDR[,option...]             a fake SEMP node on ADDR; the options
+//	                                        are tls, role=ROLE, activity=TEXT (of
+//	                                        the own-role virtual router) and, once
+//	                                        per VPN, vpn=NAME:STATUS
 //	-backend NAME=ADDR[,mode=MODE]          a TCP backend; MODE echo, sink or announce
 //	-control ADDR                           the control endpoint; loopback only (required)
 //	-user NAME -password-file PATH          Basic auth on every node (both or neither)

@@ -10,10 +10,12 @@ metrics so far. The threat table itself is `docs/plan/design.md` section 10.
   with `Allow: GET, HEAD`. There is no write endpoint and no control channel.
 - Its own listener. The design (13) has the standard runtime examples never
   publish it, the transparent set bind it to a loopback or a named management
-  address, and the Kubernetes example add a NetworkPolicy; those examples are
-  not in the repository yet. The configs in `deploy/examples` bind
-  `0.0.0.0:9900`, which is safe only inside a container that does not publish
-  the port. The config check refuses a wildcard `admin.bind` only while a
+  address, and the Kubernetes example add a NetworkPolicy. The Compose
+  example (`deploy/compose/`) is in the repository and `deploy/posture_test.go`
+  pins that it does not publish the port (the dev stack publishes it on
+  `127.0.0.1` only); the other examples are not there yet. The configs in
+  `deploy/examples` and `deploy/compose` bind `0.0.0.0:9900`, which is safe
+  only inside a container that does not publish the port. The config check refuses a wildcard `admin.bind` only while a
   listener has `upstream_source: client`. A named management address is
   exposure the operator owns.
 - Server timeouts and limits: read-header 5 s, read 10 s, write 60 s, idle

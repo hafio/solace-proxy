@@ -1960,7 +1960,8 @@ the digest; `../msg-utility/docker/Dockerfile` shows the pattern),
 main.commit=$COMMIT"`; final stage `FROM scratch` with the CA bundle, the
 binary and `/licenses` (the project licence, the solace-proxy Non-Production License 1.0
 (`LicenseRef-solace-proxy-NonProduction-1.0`, H36, `licence.md`), and the
-licence and notice files of every linked module); `USER 65532:65532`; `ENTRYPOINT
+licence and notice files of every linked module, and the notice of the CA
+bundle, which is under the MPL 2.0); `USER 65532:65532`; `ENTRYPOINT
 ["/solace-proxy"]`, `CMD ["run", "--config",
 "/etc/solace-proxy/config.yaml"]`. `ARG VERSION` and `ARG COMMIT` are
 declared (the tag workflow and the dev scripts pass them). No shell, no
@@ -2051,9 +2052,15 @@ Secrets never use `environment:`.
 
 `deploy/dev/` (the `up` and `down` stack: four fake brokers from the
 `fakebroker` stage and the proxy, both built locally) is a development aid,
-not a shipped example. It meets the same rows except secrets, fd limit and
-image reference, and it publishes the admin port on `127.0.0.1` only; the
-test checks it with that reduced set.
+not a shipped example. It meets the same rows except fd limit and image
+reference; its secrets are files at the same targets, but with made-up
+values, so their owner and mode do not matter; the health row holds for the
+proxy only, since the fake broker's image has neither a shell nor a health
+command. It publishes the admin port on `127.0.0.1` only; the test checks it
+with that reduced set. The fake brokers get their activity and their VPNs
+from the `-node` options `activity=` and `vpn=`; the state is fixed while
+the stack runs, because the control endpoint listens on the loopback of its
+own container.
 
 Version floors: Podman 5.0 or later (F-L10); Docker Compose v2 with the long
 `secrets` syntax; Kubernetes 1.25 or later. Rootless Podman is supported

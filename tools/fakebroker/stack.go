@@ -81,6 +81,13 @@ func start(cfg config, stdout io.Writer) (*stack, error) {
 		node.Update(func(sc *fakebroker.Script) {
 			sc.Redundancy = fakebroker.NewRedundancy(n.role)
 			sc.Auth = auth
+			if n.activity != "" {
+				_, other := ownOther(sc.Redundancy)
+				sc.Redundancy.SetActivities(n.activity, other)
+			}
+			for _, v := range n.vpns {
+				sc.VPNs = append(sc.VPNs, fakebroker.NewVPN(v.name, v.status))
+			}
 		})
 		_ = node.Start(nodeL[i]) // fails only on a closed node; this one is new
 		s.nodes[n.name] = node

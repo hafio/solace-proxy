@@ -4,3 +4,7 @@ docs/
 scripts/logs/
 graphify-out/
 .claude/
+# Secret files of the Compose sets stay out of the build context.
+deploy/*/secrets/
+# The image reference of one installation stays out too.
+deploy/*/.env
