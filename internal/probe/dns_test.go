@@ -50,6 +50,9 @@ func TestDNSTaskKeepsLastGood(t *testing.T) {
 	ns := e.p.nodeStates()[0]
 	until(t, "the first lookup", ns.addrs.resolved)
 	e.res.set("broker-a1.example.internal") // the name now answers with no address
+	// The DNS task's refresh timer: the count alone can be met by the timer of
+	// the lookup that is just ending. Then ticker, DNS timer, watchdog timer.
+	e.timerMade(6 * time.Second)
 	e.settle(3)
 	e.clock.Advance(6 * time.Second)
 	until(t, "the WARN of the failed lookup", func() bool { return len(e.logs.lines("level=WARN", "dns lookup failed")) == 1 })

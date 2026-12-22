@@ -206,6 +206,7 @@ type env struct {
 	p      *Prober
 	runner *countBeat
 	dog    *countBeat
+	arms   armLog
 	// manual stops the env from publishing round results into the snapshot
 	// source, as the state store does; the watchdog tests set it.
 	manual atomic.Bool
@@ -227,7 +228,7 @@ func newEnv(t *testing.T) *env {
 	e.dog = &countBeat{name: "probe-watchdog", clock: clock}
 	logger := slog.New(slog.NewTextHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	p, err := New(Deps{
-		Clock: clock, Recorder: e.rec, Logger: logger,
+		Clock: e.noting(clock), Recorder: e.rec, Logger: logger,
 		Limiter: model.NewLogLimiter(clock, 0), Resolver: e.res, Snapshots: e.snaps,
 		RunnerBeat: e.runner, WatchdogBeat: e.dog, Sink: e.publish,
 	})
@@ -381,7 +382,78 @@ func (c heldTimerClock) NewTimer(time.Duration) model.Timer { return c.FakeClock
 
 // holdRequestTimers puts the prober on a heldTimerClock. Call it before the
 // prober, or a runner driven by hand, is started.
-func (e *env) holdRequestTimers() { e.p.d.Clock = heldTimerClock{e.clock} }
+func (e *env) holdRequestTimers() { e.p.d.Clock = e.noting(heldTimerClock{e.clock}) }
+
+// armLog is what a notingClock has seen armed.
+type armLog struct {
+	mu      sync.Mutex
+	closeAt time.Time             // the time the round close timer was last armed to
+	made    map[time.Duration]int // the timers made, by the duration asked for
+}
+
+// notingClock notes the timers that are armed, for the states that the count
+// of the fake clock cannot tell apart (see settle).
+type notingClock struct {
+	model.Clock
+	log *armLog
+}
+
+// noting puts a notingClock on c. It goes outside a heldTimerClock, so that it
+// sees the duration that was asked for.
+func (e *env) noting(c model.Clock) model.Clock { return notingClock{Clock: c, log: &e.arms} }
+
+func (c notingClock) NewTimer(d time.Duration) model.Timer {
+	t := c.Clock.NewTimer(d)
+	c.log.mu.Lock()
+	defer c.log.mu.Unlock()
+	if c.log.made == nil {
+		c.log.made = map[time.Duration]int{}
+	}
+	c.log.made[d]++
+	if d == time.Hour { // the runner's close timer, made stopped (newRunner)
+		return closeTimer{Timer: t, c: c}
+	}
+	return t
+}
+
+// closeTimer is the runner's close timer on a notingClock.
+type closeTimer struct {
+	model.Timer
+	c notingClock
+}
+
+func (t closeTimer) Reset(d time.Duration) bool {
+	at := t.c.Now().Add(d)
+	was := t.Timer.Reset(d)
+	t.c.log.mu.Lock()
+	defer t.c.log.mu.Unlock()
+	t.c.log.closeAt = at
+	return was
+}
+
+// closeArmed waits, without sleeping, until the runner has armed its close
+// timer to at. The runner reads the clock and arms the timer after everything
+// a test can see of the round's start (the beat, the requests, the result of
+// the round before), so a test that advanced the clock in between would arm
+// it too late by the advance.
+func (e *env) closeArmed(at time.Time) {
+	e.t.Helper()
+	until(e.t, "the close timer armed to "+at.Format("15:04:05.000"), func() bool {
+		e.arms.mu.Lock()
+		defer e.arms.mu.Unlock()
+		return e.arms.closeAt.Equal(at)
+	})
+}
+
+// timerMade waits, without sleeping, until a timer of d has been armed.
+func (e *env) timerMade(d time.Duration) {
+	e.t.Helper()
+	until(e.t, "a timer of "+d.String(), func() bool {
+		e.arms.mu.Lock()
+		defer e.arms.mu.Unlock()
+		return e.arms.made[d] > 0
+	})
+}
 
 // takeReport takes the next report of an ended request off the event queue
 // and does not hand it to the runner. A test that drives the runner by hand

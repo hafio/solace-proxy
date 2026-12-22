@@ -56,12 +56,20 @@ func TestR28Watchdog(t *testing.T) {
 	e.settle(3)    // ticker, DNS timer, watchdog timer
 	e.clock.Advance(8 * time.Second)
 	e.sink.noSynthetic(t)
+	// The request of the tick at 8 s has ended: its timer cannot stand in for
+	// the watchdog's in the count of ticker, DNS timer and watchdog timer.
+	ended := func(n int) {
+		t.Helper()
+		until(t, "the request of the last tick to end", func() bool { return len(e.durations("a1", model.ProbeRedundancy)) == n })
+	}
+	ended(2)
 	e.settle(3)
 	e.clock.Advance(time.Second) // 9 s since the last publication
 	s1 := e.sink.nextSynthetic(t)
 	if s1.Number != 5 || !s1.Tick.Equal(t0.Add(3*time.Second)) || len(s1.Nodes) != 0 {
 		t.Fatalf("first mark %+v", s1)
 	}
+	ended(3)    // the request of the tick at 9 s
 	e.settle(3) // ticker, DNS timer, and the watchdog timer for its repeat
 	e.clock.Advance(3 * time.Second)
 	s2 := e.sink.nextSynthetic(t)
@@ -70,7 +78,8 @@ func TestR28Watchdog(t *testing.T) {
 	}
 	// real rounds resume: a publication now ends the marks
 	e.snaps.setRound(model.Round{Number: 30, Tick: e.clock.Now(), Published: e.clock.Now()})
-	e.settle(3) // the watchdog has looked again and armed its timer
+	ended(4)    // the request of the tick at 12 s
+	e.settle(3) // ticker, DNS timer, watchdog timer: it has armed its timer
 	e.clock.Advance(3 * time.Second)
 	e.sink.noSynthetic(t)
 	if e.dog.count() == 0 || e.runner.count() == 0 {

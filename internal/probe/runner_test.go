@@ -263,6 +263,7 @@ func TestR10EveryRequestTimesOut(t *testing.T) {
 	for n := 1; n <= rounds; n++ {
 		tick := t0.Add(time.Duration(n-1) * 3 * time.Second)
 		until(t, "the request of this tick at the broker", func() bool { return node.Counts().Redundancy == n })
+		e.closeArmed(tick.Add(2 * time.Second))
 		e.clock.Advance(2 * time.Second) // the round close, tick + 2 s
 		r := e.sink.next(t)
 		p1 := r.Nodes[0].P1
@@ -324,6 +325,7 @@ func TestR3TimeoutAboveIntervalAlternates(t *testing.T) {
 		tick := t0.Add(time.Duration(n-1) * 3 * time.Second)
 		requests := (n + 1) / 2
 		until(t, "the request of this tick at the broker", func() bool { return node.Counts().Redundancy == requests })
+		e.closeArmed(tick.Add(2 * time.Second))
 		e.clock.Advance(2 * time.Second) // the close of the round that started the request
 		if r := e.sink.next(t); r.Number != uint64(n) || r.Nodes[0].P1.Result != model.ResultPending {
 			t.Fatalf("round %d: number %d %+v, want pending", n, r.Number, r.Nodes[0].P1)
@@ -773,7 +775,8 @@ func TestE38ReloadKeepsTheLimitOfARequestInFlight(t *testing.T) {
 	if r1 := e.sink.next(t); r1.Number != 1 || r1.Nodes[0].P1.Result != model.ResultPending {
 		t.Fatalf("round 1: number %d %+v, want pending", r1.Number, r1.Nodes[0].P1)
 	}
-	e.clock.Advance(2 * time.Second) // 3 s: the limit request 1 was started with, and the close of round 2
+	e.closeArmed(t0.Add(3 * time.Second)) // the result of round 1 comes before round 2 is open
+	e.clock.Advance(2 * time.Second)      // 3 s: the limit request 1 was started with, and the close of round 2
 	r2 := e.sink.next(t)
 	p1 := r2.Nodes[0].P1
 	if r2.Number != 2 || !r2.Tick.Equal(t0.Add(time.Second)) || p1.Result != model.ResultTimeout ||
@@ -782,13 +785,13 @@ func TestE38ReloadKeepsTheLimitOfARequestInFlight(t *testing.T) {
 	}
 	e.clock.Advance(time.Second) // 4 s: the tick after the commit starts request 2, limit 4 s + 5 s
 	until(t, "request 2 at the broker", func() bool { return node.Counts().Redundancy == 2 })
+	e.closeArmed(t0.Add(6 * time.Second))
 	e.clock.Advance(2 * time.Second) // 6 s: the close of round 3
 	if r3 := e.sink.next(t); r3.Number != 3 || r3.Nodes[0].P1.Result != model.ResultPending {
 		t.Fatalf("round 3: number %d %+v, want pending", r3.Number, r3.Nodes[0].P1)
 	}
-	beats := e.runner.count()
 	e.clock.Advance(time.Second) // 7 s: the tick; request 2 still runs under the new timeout
-	e.waitBeat(beats + 1)
+	e.closeArmed(t0.Add(9 * time.Second))
 	e.clock.Advance(2 * time.Second) // 9 s: the limit of request 2, and the close of round 4
 	r4 := e.sink.next(t)
 	p1 = r4.Nodes[0].P1
