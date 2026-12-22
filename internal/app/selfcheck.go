@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/hafio/solace-proxy/internal/admin"
+	"github.com/hafio/solace-proxy/internal/config"
 	"github.com/hafio/solace-proxy/internal/model"
 )
 
@@ -38,14 +39,14 @@ func (a *instance) announce() error {
 	// The summary comes first, so that `instance` is in the first line of the
 	// log. It carries the header facts of /status; readiness is not one of
 	// them, and the state that it reads does not exist yet.
-	names := make([]model.ListenerName, len(a.cfg.Listeners))
-	for i, l := range a.cfg.Listeners {
+	names := make([]model.ListenerName, len(a.conf().Listeners))
+	for i, l := range a.conf().Listeners {
 		names[i] = l.Name
 	}
-	header := model.StatusHeader{Build: a.p.Build, Instance: host, Mode: a.cfg.Mode, Group: a.cfg.Group, ConfigHash: a.hash}
+	header := model.StatusHeader{Build: a.p.Build, Instance: host, Mode: a.conf().Mode, Group: a.conf().Group, ConfigHash: a.confHash()}
 	a.logging.LogStartup(admin.Startup{
-		Header: header, AdminBind: a.cfg.Admin.Bind, Pprof: a.cfg.Admin.Pprof, Listeners: names,
-		OptIns: a.cfg.OptIns, Checks: a.checks,
+		Header: header, AdminBind: a.conf().Admin.Bind, Pprof: a.conf().Admin.Pprof, Listeners: names,
+		OptIns: a.conf().OptIns, Checks: a.checks,
 	})
 	if hostErr != nil {
 		log.Warn("the host name cannot be read, so the instance shows as unknown; metrics and the startup line do not depend on it", "err", hostErr)
@@ -53,16 +54,25 @@ func (a *instance) announce() error {
 	a.queued.replay(a.logging.Logger("selfcheck"))
 
 	a.rec.Set(model.GaugeBuildInfo, 1, a.p.Build.Version, a.p.Build.Commit)
+	a.loadWarnings(a.conf())
+	return nil
+}
+
+// loadWarnings is what every load of a config reports: the time of the load,
+// the opt-in gauges and one WARN for each opt-in and each config warning
+// (design 9). The start calls it for the config it loaded and an accepted
+// reload for the one it commits.
+func (a *instance) loadWarnings(cfg *config.Config) {
+	log := a.logging.Logger("startup")
 	a.rec.Set(model.GaugeConfigLastReloadSuccess, float64(a.p.Clock.Now().Unix()))
-	a.rec.Set(model.GaugeTLSVerifyDisabled, boolGauge(a.cfg.Probes.Semp.TLS.InsecureSkipVerify))
-	a.rec.Set(model.GaugeSempPlaintext, boolGauge(a.cfg.Probes.Semp.AllowPlaintext))
-	for _, name := range a.cfg.OptIns {
+	a.rec.Set(model.GaugeTLSVerifyDisabled, boolGauge(cfg.Probes.Semp.TLS.InsecureSkipVerify))
+	a.rec.Set(model.GaugeSempPlaintext, boolGauge(cfg.Probes.Semp.AllowPlaintext))
+	for _, name := range cfg.OptIns {
 		log.Warn("named opt-in in use: the SEMP probe path can be spoofed, which can send clients to the wrong node (design 10); turn it off outside a lab", "opt_in", name)
 	}
-	for _, w := range a.cfg.Warnings {
+	for _, w := range cfg.Warnings {
 		log.Warn("config warning", "warning", w)
 	}
-	return nil
 }
 
 // lineLogger is the part of *slog.Logger that the self-checks write with.
@@ -102,14 +112,25 @@ func boolGauge(b bool) float64 {
 // the file descriptor limit with fd_check enforce can stop the start; the rest
 // warn. A check that cannot read its figure warns and goes on.
 func (a *instance) selfChecks() error {
-	a.queued = &queue{}
-	if err := a.checkFds(a.queued); err != nil {
-		return err
+	var err error
+	a.checks, a.queued, err = a.runChecks(a.conf())
+	return err
+}
+
+// runChecks runs the self-checks against cfg: the start runs them on the
+// config it loaded, a reload on the candidate, before any commit (design 7
+// step 1). It returns the figures and the queued lines; the error is the file
+// descriptor limit with fd_check enforce.
+func (a *instance) runChecks(cfg *config.Config) (admin.SelfChecks, *queue, error) {
+	var res admin.SelfChecks
+	q := &queue{}
+	if err := a.checkFds(cfg, q, &res); err != nil {
+		return res, q, err
 	}
-	a.checkPortRange(a.queued)
-	a.checkPipe(a.queued)
-	a.logRuntime(a.queued)
-	return nil
+	a.checkPortRange(cfg, q, &res)
+	a.checkPipe(cfg, q, &res)
+	a.logRuntime(q, &res)
+	return res, q, nil
 }
 
 // fdNeed is the descriptor budget for max_connections.
@@ -121,24 +142,24 @@ func fdNeed(maxConnections int) uint64 {
 // the error itself is in the warning line.
 const unreadable = "unreadable"
 
-func (a *instance) checkFds(log lineLogger) error {
-	need := fdNeed(a.cfg.Limits.MaxConnections)
-	a.checks.FdNeed = strconv.FormatUint(need, 10)
+func (a *instance) checkFds(cfg *config.Config, log lineLogger, res *admin.SelfChecks) error {
+	need := fdNeed(cfg.Limits.MaxConnections)
+	res.FdNeed = strconv.FormatUint(need, 10)
 	lim, err := a.p.Sys.FdLimit()
 	if err != nil {
-		a.checks.FdHard = unreadable
+		res.FdHard = unreadable
 		log.Warn("the file descriptor limit cannot be read, so it is not checked; make sure the hard limit is at least 6 * limits.max_connections + 1024", "err", err, "need", need)
 		return nil
 	}
-	a.checks.FdHard = strconv.FormatUint(lim.Hard, 10)
+	res.FdHard = strconv.FormatUint(lim.Hard, 10)
 	if lim.Hard >= need {
 		log.Info("file descriptor limit ok", "hard", lim.Hard, "soft", lim.Soft, "need", need)
 		return nil
 	}
 	msg := fmt.Sprintf("the hard file descriptor limit (RLIMIT_NOFILE) is %d, below 6 * limits.max_connections + 1024 = %d for max_connections %d; "+
 		"raise it: Compose `ulimits: nofile`, quadlet `Ulimit=nofile=`, or the node runtime's limit for Kubernetes; "+
-		"or lower limits.max_connections", lim.Hard, need, a.cfg.Limits.MaxConnections)
-	if a.cfg.Limits.FdCheck == model.FdCheckEnforce {
+		"or lower limits.max_connections", lim.Hard, need, cfg.Limits.MaxConnections)
+	if cfg.Limits.FdCheck == model.FdCheckEnforce {
 		return fmt.Errorf("app: limits.fd_check is enforce and %s; or set limits.fd_check to warn to start anyway", msg)
 	}
 	log.Warn(msg, "hard", lim.Hard, "soft", lim.Soft, "need", need)
@@ -174,15 +195,15 @@ func reachable(limits model.LimitsSpec, listeners []model.ListenerSpec) int {
 	}
 }
 
-func (a *instance) checkPortRange(log lineLogger) {
+func (a *instance) checkPortRange(cfg *config.Config, log lineLogger, res *admin.SelfChecks) {
 	r, err := a.p.Sys.PortRange()
 	if err != nil {
-		a.checks.PortRange = unreadable
+		res.PortRange = unreadable
 		log.Warn("the ephemeral port range cannot be read, so it is not checked; make sure net.ipv4.ip_local_port_range holds more than max_connections / 0.75 ports", "err", err)
 		return
 	}
-	a.checks.PortRange = fmt.Sprintf("%d-%d", r.Low, r.High)
-	conns := reachable(a.cfg.Limits, a.cfg.Listeners)
+	res.PortRange = fmt.Sprintf("%d-%d", r.Low, r.High)
+	conns := reachable(cfg.Limits, cfg.Listeners)
 	if conns*100 > r.Size()*portRangePercent {
 		log.Warn(fmt.Sprintf("the connections that can reach standard listeners (%d) are more than %d percent of the ephemeral port range (%d ports, %d to %d); "+
 			"dials to one node can run out of local ports (port-exhausted) and TIME_WAIT sockets count against the range; "+
@@ -197,32 +218,32 @@ func (a *instance) checkPortRange(log lineLogger) {
 // each direction copies through a 32 KiB buffer.
 const bufferedCopyBytes = 64 << 10
 
-func (a *instance) checkPipe(log lineLogger) {
+func (a *instance) checkPipe(cfg *config.Config, log lineLogger, res *admin.SelfChecks) {
 	p, err := a.p.Sys.Pipe()
-	extra := uint64(a.cfg.Limits.MaxConnections) * bufferedCopyBytes / (1 << 20)
+	extra := uint64(cfg.Limits.MaxConnections) * bufferedCopyBytes / (1 << 20)
 	switch {
 	case err != nil:
-		a.checks.Pipe = "probe-failed"
+		res.Pipe = "probe-failed"
 		log.Warn(fmt.Sprintf("the pipe probe failed: splice may fall back to buffered copy, which holds 64 KiB per connection "+
-			"(%d MiB more at limits.max_connections %d); check the pipe limits of the host", extra, a.cfg.Limits.MaxConnections), "err", err)
+			"(%d MiB more at limits.max_connections %d); check the pipe limits of the host", extra, cfg.Limits.MaxConnections), "err", err)
 	case p.HardPages != 0:
-		a.checks.Pipe = "hard-limit-set"
+		res.Pipe = "hard-limit-set"
 		log.Warn(fmt.Sprintf("fs.pipe-user-pages-hard is set: splice may fall back to buffered copy once this user's pipes pass the limit, "+
-			"which holds 64 KiB per connection (%d MiB more at limits.max_connections %d); set it to 0 or raise it", extra, a.cfg.Limits.MaxConnections),
+			"which holds 64 KiB per connection (%d MiB more at limits.max_connections %d); set it to 0 or raise it", extra, cfg.Limits.MaxConnections),
 			"soft_pages", p.SoftPages, "hard_pages", p.HardPages)
 	default:
-		a.checks.Pipe = "ok"
+		res.Pipe = "ok"
 		log.Info("pipe probe ok", "soft_pages", p.SoftPages, "hard_pages", p.HardPages)
 	}
 }
 
 // logRuntime logs somaxconn, GOMEMLIMIT and GOMAXPROCS (design 8).
-func (a *instance) logRuntime(log lineLogger) {
+func (a *instance) logRuntime(log lineLogger, res *admin.SelfChecks) {
 	if n, err := a.p.Sys.Somaxconn(); err != nil {
-		a.checks.Somaxconn = unreadable
+		res.Somaxconn = unreadable
 		log.Warn("somaxconn cannot be read; the listen backlog is the namespace's value", "err", err)
 	} else {
-		a.checks.Somaxconn = strconv.Itoa(n)
+		res.Somaxconn = strconv.Itoa(n)
 		log.Info("somaxconn", "value", n)
 	}
 	rt := a.p.Sys.Runtime()
@@ -230,6 +251,6 @@ func (a *instance) logRuntime(log lineLogger) {
 	if rt.MemLimit != math.MaxInt64 {
 		limit = strconv.FormatInt(rt.MemLimit, 10)
 	}
-	a.checks.MemLimit, a.checks.MaxProcs = limit, strconv.Itoa(rt.MaxProcs)
+	res.MemLimit, res.MaxProcs = limit, strconv.Itoa(rt.MaxProcs)
 	log.Info("go runtime", "gomemlimit_bytes", limit, "gomaxprocs", rt.MaxProcs)
 }

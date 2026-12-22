@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -353,5 +354,59 @@ func TestTLSNodeConnectRefused(t *testing.T) {
 	res := e.run(e.client(e.specFor("a", "a1", addr, model.SchemeHTTPS)), model.ProbeRedundancy)
 	if res.result != model.ResultConnect {
 		t.Errorf("%v %v", res.result, res.fail)
+	}
+}
+
+// TestPrepareLoadsEverythingAndApplyLoadsNothing: a set that cannot be
+// prepared (a credential file that cannot be read) leaves the running set in
+// force and gives an error; a prepared set is applied by Apply, which reads no
+// file: it keeps the set that Prepare loaded.
+func TestPrepareLoadsEverythingAndApplyLoadsNothing(t *testing.T) {
+	e := newEnv(t)
+	_, spec := e.startNode("a", "a1")
+	e.start(model.ModeHA, nil, spec)
+	e.sink.next(t)
+	e.settle(3)
+
+	bad := e.probes()
+	bad.Semp.UsernameFile = filepath.Join(t.TempDir(), "gone")
+	if _, err := e.p.Prepare(Settings{Mode: model.ModeHA, Nodes: []model.NodeSpec{spec}, Probes: bad}); err == nil ||
+		!strings.Contains(err.Error(), "the running probe set stays") {
+		t.Fatalf("Prepare with an unreadable credential file = %v, want a refusal that keeps the running set", err)
+	}
+
+	next := e.probes()
+	next.Semp.Timeout = 2 * time.Second
+	pr, err := e.p.Prepare(Settings{Mode: model.ModeHA, Nodes: []model.NodeSpec{spec}, Probes: next})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.writeCreds("rotated-user", "rotated-pass") // after Prepare: Apply keeps what Prepare read
+	if err := e.p.Apply(pr); err != nil {
+		t.Fatalf("Apply = %v, want nil", err)
+	}
+	if got := e.p.current().s.Probes.Semp.Timeout; got != 2*time.Second {
+		t.Errorf("the probe set in force has timeout %v, want the applied 2s", got)
+	}
+}
+
+// TestReloadWakesTheWatchdog: the watchdog slept for the interval that was in
+// force; a reload that lowers it wakes the watchdog, which beats at once and
+// sizes its next wait by the new interval.
+func TestReloadWakesTheWatchdog(t *testing.T) {
+	e := newEnv(t)
+	_, spec := e.startNode("a", "a1")
+	e.startWith(func(p *model.ProbeSpec) { p.Interval = 30 * time.Second; p.Semp.Timeout = 3 * time.Second }, spec)
+	e.settle(3) // ticker, DNS timer, watchdog timer
+	before := e.dog.count()
+	if err := e.p.Reload(Settings{Mode: model.ModeHA, Nodes: []model.NodeSpec{spec}, Probes: e.probes()}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(testkit.Wait)
+	for e.dog.count() <= before {
+		if time.Now().After(deadline) {
+			t.Fatalf("the watchdog did not beat after the reload (%d beats)", e.dog.count())
+		}
+		runtime.Gosched()
 	}
 }

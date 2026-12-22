@@ -20,9 +20,12 @@ import (
 func OSProcess(info model.BuildInfo, configPath string) (Process, func()) {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
-	// Until the reload is built (WO-14) a SIGHUP is ignored: the default
-	// action would end the process at once, with every connection cut.
-	signal.Ignore(syscall.SIGHUP)
+	// A SIGHUP is a reload trigger. It is caught, never left to its default
+	// action, which would end the process at once with every connection cut.
+	// The channel holds one: a second SIGHUP while one waits is the same
+	// trigger.
+	reloads := make(chan os.Signal, 1)
+	signal.Notify(reloads, syscall.SIGHUP)
 	var p Process
 	p.Build = info
 	p.ConfigPath = configPath
@@ -31,13 +34,14 @@ func OSProcess(info model.BuildInfo, configPath string) (Process, func()) {
 	p.Hostname = os.Hostname
 	p.Listen = osListen
 	p.Signals = signals
+	p.Reload = reloads
 	p.Clock = model.NewSystemClock()
 	p.WallClock = model.NewSystemClock()
 	p.LogWriter = os.Stderr
 	p.Dialer = proxy.NewDialer()
 	p.Resolver = net.DefaultResolver
 	p.Sys = sysinfo.OS()
-	return p, func() { signal.Stop(signals); signal.Reset(syscall.SIGHUP) }
+	return p, func() { signal.Stop(signals); signal.Stop(reloads) }
 }
 
 // osListen is Process.Listen on the real network.

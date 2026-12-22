@@ -612,6 +612,10 @@ func (r *runner) reload(rq reloadReq) {
 	case r.p.dnsKick <- struct{}{}:
 	default: // uncovered: a kick is already pending, which depends on the DNS task being busy
 	}
+	select {
+	case r.p.wdKick <- struct{}{}:
+	default: // a wake is already pending
+	}
 	op, np := old.s.Probes, rq.cfg.s.Probes
 	if op.Interval != np.Interval || op.Rise != np.Rise || op.Fall != np.Fall || op.Semp.Timeout != np.Semp.Timeout {
 		// The ticker restarts at the commit, its first tick at the commit as

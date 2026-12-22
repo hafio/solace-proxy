@@ -42,8 +42,9 @@ type readinessDoc struct {
 }
 
 type reloadDoc struct {
-	Result string `json:"result,omitempty"`
-	At     string `json:"at,omitempty"`
+	Result     string `json:"result,omitempty"`
+	At         string `json:"at,omitempty"`
+	ConfigHash string `json:"config_hash,omitempty"`
 }
 
 type roundDoc struct {
@@ -263,7 +264,7 @@ func buildStatus(h model.StatusHeader, snap *model.Snapshot, ls []model.Listener
 	doc.Group = model.BrokerText(h.Group)
 	doc.Readiness = readinessDoc{ListenersBound: ready.ListenersBound, WarmingUp: ready.WarmingUp, Draining: ready.Draining}
 	doc.ConfigHash = h.ConfigHash
-	doc.Reload = reloadDoc{Result: h.Reload.Result.String(), At: fmtTime(h.Reload.At)}
+	doc.Reload = reloadDoc{Result: h.Reload.Result.String(), At: fmtTime(h.Reload.At), ConfigHash: h.Reload.ConfigHash}
 	doc.Round = roundDoc{Number: rd.Number, Tick: fmtTime(rd.Tick), Synthetic: rd.Synthetic}
 	doc.Round.Published, doc.Round.ValidUntil = fmtTime(rd.Published), fmtTime(rd.ValidUntil)
 	doc.SempOutage.Classes = []outageClassDoc{}

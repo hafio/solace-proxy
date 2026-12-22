@@ -2,6 +2,7 @@ package config
 
 import (
 	"maps"
+	"net/netip"
 	"reflect"
 	"slices"
 
@@ -66,6 +67,21 @@ func Diff(old, next *Config) Delta {
 		}
 	}
 	return d
+}
+
+// SocketsConflict reports whether two bind addresses cannot be open at once:
+// the same socket (0.0.0.0 and [::] open one dual-stack wildcard socket, and
+// an IPv4-mapped address is its IPv4 address) or a wildcard and another
+// address on the same port. A reload that adds one of them while it removes
+// the other cannot bind the new one while the old is open (design 7); the
+// reload is rejected and a restart applies it. Both must be canonical binds.
+func SocketsConflict(a, b string) bool {
+	ap, _ := netip.ParseAddrPort(a) // a canonical bind is the String of a validated AddrPort
+	bp, _ := netip.ParseAddrPort(b)
+	if ap.Port() != bp.Port() {
+		return false
+	}
+	return ap.Addr().Unmap().IsUnspecified() || bp.Addr().Unmap().IsUnspecified() || socketKey(a) == socketKey(b)
 }
 
 func byBind(ls []model.ListenerSpec) map[string]model.ListenerSpec {

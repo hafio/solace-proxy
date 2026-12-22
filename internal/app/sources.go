@@ -26,8 +26,9 @@ func (r *readiness) Readiness() model.Readiness {
 }
 
 // beats is the model.HeartbeatSource of design 8: the heartbeats /healthz
-// watches now. WO-14 replaces the list at a reload, which is why it is behind
-// a lock and Heartbeats returns a copy.
+// watches now. A reload replaces the list (a removed listener's loop leaves
+// it, a new one joins), which is why it is behind a lock and Heartbeats
+// returns a copy.
 type beats struct {
 	mu   sync.Mutex
 	list []model.Heartbeat

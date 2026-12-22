@@ -52,6 +52,11 @@ type ReloadStatus struct {
 	// At is the time the reload ended. The zero time means no reload has run
 	// since start; Result is then empty.
 	At time.Time
+	// ConfigHash is config.Hash of the config file that the reload read
+	// (the rejected file, for a rejected reload): the bytes of the config
+	// file only, never the watcher's digest and never a content (E67). Empty
+	// when no reload has run.
+	ConfigHash string
 }
 
 // StatusHeader is the top of /status (design 9): version, instance, mode,

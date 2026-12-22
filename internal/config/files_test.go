@@ -338,3 +338,20 @@ func TestReadFileOnTheRealFileSystem(t *testing.T) {
 		t.Fatalf("a file over 1 MiB: %v", err)
 	}
 }
+
+func TestReferencedFilesListsTheCredentialFilesAndTheCAWhenSet(t *testing.T) {
+	cfg := mustParse(t, baseHA)
+	got := ReferencedFiles(cfg)
+	want := []NamedFile{
+		{"probes.semp.username_file", "/run/secrets/semp-username"},
+		{"probes.semp.password_file", "/run/secrets/semp-password"},
+	}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("ReferencedFiles = %v, want %v", got, want)
+	}
+	withCA := mustParse(t, withProbes(t, baseHA, "tls:", "  ca_file: /etc/ca.pem"))
+	got = ReferencedFiles(withCA)
+	if len(got) != 3 || got[2] != (NamedFile{"probes.tls.ca_file", "/etc/ca.pem"}) {
+		t.Fatalf("ReferencedFiles with a CA = %v, want the CA file last", got)
+	}
+}

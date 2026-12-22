@@ -68,6 +68,11 @@ type ListenerOptions struct {
 	// accept loop sets it as the listener deadline, so that Accept returns at
 	// least once per interval (design 8).
 	Interval time.Duration
+	// IntervalFunc, when not nil, gives the interval in force and is read
+	// before every accept, so that a reload that lowers probes.interval
+	// reaches a loop that has been started with the old one (design 7, 8);
+	// Interval is then not used. Wake makes the loop read it at once.
+	IntervalFunc func() time.Duration
 	// Handle runs the connection path of one accepted connection, on a
 	// goroutine of its own: Handler.Handle.
 	Handle func(conn *net.TCPConn, bind string)
@@ -81,7 +86,7 @@ type Listener struct {
 	log      *slog.Logger
 	limiter  model.LogLimiter
 	hb       model.Heartbeat
-	interval time.Duration
+	interval func() time.Duration
 	handle   func(conn *net.TCPConn, bind string)
 
 	// done is closed by Close; it ends a backoff wait and the loop.
@@ -101,6 +106,20 @@ type Listener struct {
 // its own (design 7 step 3) and returns its handle. Close ends the loop and
 // Wait joins the connections it started.
 func StartListener(o ListenerOptions) (*Listener, error) {
+	l, err := NewListener(o)
+	if err != nil {
+		return nil, err
+	}
+	l.Start()
+	return l, nil
+}
+
+// NewListener checks the options and returns a Listener whose loop has not
+// started: a reload builds the listeners of its new sockets in its prepare
+// step, where an error is still a rejected reload, and starts them with Start
+// at the commit, which cannot fail. Close and Wait are for a started
+// Listener only.
+func NewListener(o ListenerOptions) (*Listener, error) {
 	switch {
 	case o.Socket == nil:
 		return nil, errors.New("proxy: listener: no socket given; pass the result of Listen")
@@ -114,7 +133,7 @@ func StartListener(o ListenerOptions) (*Listener, error) {
 		return nil, errors.New("proxy: listener: no log limiter given; pass model.NewLogLimiter")
 	case o.Heartbeat == nil:
 		return nil, errors.New("proxy: listener: no heartbeat given; pass model.NewHeartbeat")
-	case o.Interval <= 0:
+	case o.IntervalFunc == nil && o.Interval <= 0:
 		return nil, fmt.Errorf("proxy: listener: heartbeat interval %v is not positive; "+
 			"pass probes.interval", o.Interval)
 	case o.Handle == nil:
@@ -127,13 +146,28 @@ func StartListener(o ListenerOptions) (*Listener, error) {
 		log:      o.Logger.With(slog.String("component", logComponent)),
 		limiter:  o.Limiter,
 		hb:       o.Heartbeat,
-		interval: o.Interval,
+		interval: o.IntervalFunc,
 		handle:   o.Handle,
 		done:     make(chan struct{}),
 		loop:     make(chan struct{}),
 	}
-	go l.run()
+	if l.interval == nil {
+		fixed := o.Interval
+		l.interval = func() time.Duration { return fixed }
+	}
 	return l, nil
+}
+
+// Start starts the accept loop, once.
+func (l *Listener) Start() { go l.run() }
+
+// Wake ends the accept in progress, if any, so that the loop beats and sets
+// its next deadline from the interval in force. A reload calls it after it
+// has published a new interval. It does not end the loop and does not touch a
+// connection.
+func (l *Listener) Wake() {
+	// The socket may be closed already; then the loop is ending anyway.
+	_ = l.sock.SetDeadline(l.clock.Now())
 }
 
 // Bind returns the bind address of the socket.
@@ -222,7 +256,7 @@ func (l *Listener) run() {
 
 // accept sets the listener deadline and accepts one connection.
 func (l *Listener) accept() (net.Conn, error) {
-	if err := l.sock.SetDeadline(l.clock.Now().Add(l.interval)); err != nil {
+	if err := l.sock.SetDeadline(l.clock.Now().Add(l.interval())); err != nil {
 		return nil, fmt.Errorf("set the accept deadline: %w", err)
 	}
 	return l.sock.Accept()

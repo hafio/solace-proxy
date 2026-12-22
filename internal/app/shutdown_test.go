@@ -2,11 +2,14 @@ package app
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -149,23 +152,12 @@ func TestShutdownStillAcceptsDuringPreStopDelayAndClosesListenersAfterIt(t *test
 	notDone(t, done, "the delay had not passed")
 	l.r.clock.Advance(testPreStop)
 	l.r.clock.awaitTimer(t, testDrain) // step 3 is over: the drain waits
-	// Listeners closed: the OS refuses, and the accept loops have ended.
+	// Listeners closed: the OS refuses. That step 3 waits for the accept loops
+	// is pinned by TestShutdownWaitsForTheAcceptLoopsToEnd.
 	addr := testkit.Addr(l.r.sock("127.0.0.1:55555"))
 	if c, err := net.DialTimeout("tcp", addr, testkit.Wait); err == nil {
 		_ = c.Close()
 		t.Fatalf("a connect after step 3 succeeded")
-	}
-	ended := make(chan struct{})
-	go func() {
-		for _, lp := range l.a.loops {
-			_ = lp.Close()
-		}
-		close(ended)
-	}()
-	select {
-	case <-ended:
-	case <-time.After(testkit.Wait):
-		t.Fatalf("an accept loop has not ended")
 	}
 	// The open connection keeps relaying through the drain.
 	relays(t, client, upstream)
@@ -200,6 +192,16 @@ func TestShutdownDrainEndsExactlyAtDrainTimeout(t *testing.T) {
 	l.r.clock.awaitTimer(t, testDrain)
 	l.r.clock.Advance(testDrain - time.Second)
 	notDone(t, done, "the drain had a second to run")
+	// Over the socket, not the handler: the endpoint is served in the drain.
+	hc := &http.Client{Timeout: testkit.Wait}
+	resp, err := hc.Get("http://" + testkit.Addr(l.r.sock(adminBind)) + "/readyz")
+	if err != nil {
+		t.Fatalf("GET /readyz during the drain: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("/readyz during the drain = %d, want 503", resp.StatusCode)
+	}
 	relays(t, client, upstream)
 	l.r.clock.Advance(time.Second)
 	expectFIN(t, client)
@@ -265,6 +267,10 @@ func TestShutdownRemainderIsAWarningAndExitCodeZero(t *testing.T) {
 	if entry == nil {
 		t.Fatalf("Admit refused: %v", reason)
 	}
+	// awaitTimer tells timers apart by their duration only, and a request that
+	// starts at the tick after the drain gets one of finalBound too (its limit
+	// is 2 s away). With the prober closed the only timers are the stop's.
+	a.prober.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	done := runWait(a, ctx, nil)
@@ -281,8 +287,8 @@ func TestShutdownRemainderIsAWarningAndExitCodeZero(t *testing.T) {
 	if got := r.log.lines("msg=\"shutdown: the rest closed\"", "closed=1", "open_at_end=1"); len(got) != 1 {
 		t.Errorf("rest line:\n%s", r.log.String())
 	}
-	// Only the lines of the shutdown: the prober, on a clock that moved 42 s,
-	// has its own ERROR (its resolver never answers in the rig).
+	// Only the lines of the shutdown: another component has its own ERROR
+	// lines.
 	if got := r.log.lines("level=ERROR", "component=app"); len(got) != 0 {
 		t.Errorf("an ERROR line for the remainder: %v", got)
 	}
@@ -365,5 +371,213 @@ func TestHealthzStaysOKThroughADrainLongerThanTheStalenessLimit(t *testing.T) {
 	_ = upstream.Close()
 	if err := await(t, done); err != nil {
 		t.Fatalf("stop = %v", err)
+	}
+}
+
+// heldSocket is a listening socket whose Accept and SetDeadline do not report
+// the close until the test releases them, so the accept loop does not end.
+type heldSocket struct {
+	*net.TCPListener
+	entered chan struct{}
+	once    *sync.Once
+	release chan struct{}
+}
+
+func (h heldSocket) Accept() (net.Conn, error) {
+	h.once.Do(func() { close(h.entered) })
+	c, err := h.TCPListener.Accept()
+	if errors.Is(err, net.ErrClosed) {
+		<-h.release
+	}
+	return c, err
+}
+
+func (h heldSocket) SetDeadline(d time.Time) error {
+	err := h.TCPListener.SetDeadline(d)
+	if errors.Is(err, net.ErrClosed) {
+		<-h.release
+	}
+	return err
+}
+
+// startHeld is an instance whose smf listener has a heldSocket, with the accept
+// loop inside Accept, and the function that releases it.
+func startHeld(t *testing.T) (*rig, *instance, func()) {
+	t.Helper()
+	r := newRig(t, defaultShutdown)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	free := func() { once.Do(func() { close(release) }) }
+	r.listen = func(bind string) (proxy.Socket, error) {
+		s := testkit.Listen(t)
+		r.socks[bind] = s
+		if bind == "127.0.0.1:55555" {
+			return heldSocket{TCPListener: s, entered: entered, once: new(sync.Once), release: release}, nil
+		}
+		return s, nil
+	}
+	a := r.up()
+	t.Cleanup(free) // before the stop of the rig, which joins the loop
+	select {
+	case <-entered:
+	case <-time.After(testkit.Wait):
+		t.Fatal("the accept loop did not start")
+	}
+	return r, a, free
+}
+
+// Step 3 returns when the accept loops have ended, not when the sockets are
+// closed.
+func TestShutdownWaitsForTheAcceptLoopsToEnd(t *testing.T) {
+	r, a, free := startHeld(t)
+	done := stopAsync(a)
+	r.clock.awaitTimer(t, testPreStop)
+	r.clock.Advance(testPreStop)
+	r.clock.awaitTimer(t, stopBound) // step 3 waits, bounded
+	if got := r.log.lines(`msg="shutdown: listening sockets closed"`); len(got) != 0 {
+		t.Fatal("step 3 went on while an accept loop was running")
+	}
+	notDone(t, done, "an accept loop had not ended")
+	free()
+	r.clock.awaitTimer(t, testDrain)
+	if err := await(t, done); err != nil {
+		t.Fatalf("stop = %v", err)
+	}
+}
+
+// An accept loop that does not end is an ERROR and exit code 1.
+func TestShutdownAStuckAcceptLoopIsAnError(t *testing.T) {
+	r, a, _ := startHeld(t)
+	r.stopFails = true
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	done := runWait(a, ctx, nil)
+	r.clock.awaitTimer(t, testPreStop)
+	r.clock.Advance(testPreStop)
+	r.clock.awaitTimer(t, stopBound) // step 3
+	r.clock.Advance(stopBound)
+	r.clock.awaitTimer(t, stopBound) // the reload triggers, which end
+	r.clock.awaitTimer(t, stopBound) // the teardown of the accept loops
+	r.clock.Advance(stopBound)
+	err := await(t, done)
+	if err == nil || !strings.Contains(err.Error(), "the end of the accept loops did not end within 10s") {
+		t.Fatalf("wait = %v, want the error that names the accept loops", err)
+	}
+	if got := r.log.lines("level=ERROR", "component=app", `msg="stop did not complete"`); len(got) != 1 {
+		t.Errorf("ERROR line:\n%s", r.log.String())
+	}
+}
+
+// A connection that is admitted after the first count of the drain (accepted
+// just before step 3) must not make the figure negative.
+func TestShutdownDrainLineNeverCountsBelowZeroEnded(t *testing.T) {
+	l := startLive(t, shutdownConfig("0s", "40s", "0s"))
+	l.open()
+	done := stopAsync(l.a)
+	l.r.clock.awaitTimer(t, testDrain)
+	for _, client := range []string{"192.0.2.1:4000", "192.0.2.2:4000"} {
+		var entry *proxy.Entry
+		entry, reason := l.a.registry.Admit(proxy.Admission{
+			Listener: "smf", Client: netip.MustParseAddrPort(client),
+			Close: func() { entry.Release() }, MaxConnections: 10,
+		})
+		if entry == nil {
+			t.Fatalf("Admit refused: %v", reason)
+		}
+	}
+	l.r.clock.Advance(testDrain)
+	if err := await(t, done); err != nil {
+		t.Fatalf("stop = %v", err)
+	}
+	if got := l.r.log.lines(`msg="shutdown: drain over"`, "open_at_start=1", "ended=0", "open_at_end=3"); len(got) != 1 {
+		t.Errorf("drain line:\n%s", l.r.log.String())
+	}
+}
+
+// gatedSocket is an admin socket whose Accept fails when the test says so.
+type gatedSocket struct {
+	fail   chan error
+	closed chan struct{}
+	once   *sync.Once
+}
+
+func (g gatedSocket) Accept() (net.Conn, error) {
+	select {
+	case err := <-g.fail:
+		return nil, err
+	case <-g.closed:
+		return nil, net.ErrClosed
+	}
+}
+func (g gatedSocket) SetDeadline(time.Time) error { return nil }
+func (g gatedSocket) Close() error {
+	g.once.Do(func() { close(g.closed) })
+	return nil
+}
+func (g gatedSocket) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9900} }
+
+// An admin endpoint that fails while the shutdown runs is logged when it
+// happens and makes the run fail.
+func TestAdminEndpointFailureDuringTheShutdownIsLoggedAndReturned(t *testing.T) {
+	r := newRig(t, defaultShutdown)
+	admin := gatedSocket{fail: make(chan error, 1), closed: make(chan struct{}), once: new(sync.Once)}
+	r.listen = func(bind string) (proxy.Socket, error) {
+		if bind == adminBind {
+			return admin, nil
+		}
+		s := testkit.Listen(t)
+		r.socks[bind] = s
+		return s, nil
+	}
+	a := r.up()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	done := runWait(a, ctx, nil)
+	r.clock.awaitTimer(t, testPreStop)
+	admin.fail <- errors.New("accept broke")
+	eventually(t, "the ERROR line", func() bool {
+		return len(r.log.lines("level=ERROR", "the admin endpoint failed", "accept broke")) == 1
+	})
+	r.clock.Advance(testPreStop)
+	if err := await(t, done); err == nil || !strings.Contains(err.Error(), "accept broke") {
+		t.Fatalf("wait = %v, want the admin endpoint's error", err)
+	}
+}
+
+// The step of an ignored signal names a step also before the sequence has
+// stored its first one, and says teardown while the pieces come down.
+func TestIgnoredSignalNamesAStepAtBothEnds(t *testing.T) {
+	r := newRig(t, defaultShutdown)
+	a := r.up()
+	hold, inTeardown := make(chan struct{}), make(chan struct{})
+	a.onStop(func() error {
+		close(inTeardown)
+		<-hold
+		return nil
+	})
+	sig := make(chan os.Signal, 4)
+	sig <- syscall.SIGTERM
+	sig <- syscall.SIGTERM // read while the stop begins
+	done := runWait(a, context.Background(), sig)
+	eventually(t, "the second signal's line", func() bool {
+		return len(r.log.lines("the signal is ignored")) == 1
+	})
+	r.clock.awaitTimer(t, testPreStop)
+	r.clock.Advance(testPreStop)
+	select {
+	case <-inTeardown:
+	case <-time.After(testkit.Wait):
+		t.Fatal("the teardown did not start")
+	}
+	sig <- syscall.SIGINT
+	eventually(t, "the line during the teardown", func() bool {
+		return len(r.log.lines("the signal is ignored", "signal=interrupt", "step=teardown")) == 1
+	})
+	close(hold)
+	if err := await(t, done); err != nil {
+		t.Fatalf("wait = %v", err)
+	}
+	if got := r.log.lines("the signal is ignored", "<nil>"); len(got) != 0 {
+		t.Errorf("a line without a step: %v", got)
 	}
 }

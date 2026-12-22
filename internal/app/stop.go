@@ -17,7 +17,7 @@ const stopBound = 10 * time.Second
 
 // finalBound is how long the shutdown waits, after the close of the rest
 // (step 5), for the stopped connections to end. What is still open then is
-// the remainder of design 8: a direction blocked on a peer that does not read.
+// the remainder of design 8: most likely a peer reads slowly or not at all.
 const finalBound = 2 * time.Second
 
 // The steps of the shutdown, as the log names them.
@@ -28,6 +28,7 @@ const (
 	stepDrain         = "drain"
 	stepCloseRest     = "close-rest"
 	stepFinalWait     = "final-wait"
+	stepTeardown      = "teardown"
 )
 
 // onStop registers the teardown of a piece that start has brought up.
@@ -50,27 +51,31 @@ func (a *instance) unwind() error {
 // every piece comes down in the reverse of the start order -- the accept
 // loops, the admin endpoint, the probe rounds, the sockets. The admin
 // endpoint and the probe rounds therefore run through the whole sequence.
-// A second call does nothing.
+// The sequence runs once: a second call, also one made while the first runs,
+// waits for it and returns its result.
 func (a *instance) stop() error {
-	if a.drained {
-		return nil
-	}
-	err := a.shutdown()
-	a.drained = true
-	return errors.Join(err, a.unwind())
+	a.stopOnce.Do(func() {
+		err := a.shutdown()
+		a.drained = true
+		a.step.Store(stepTeardown)
+		a.stopErr = errors.Join(err, a.unwind())
+	})
+	return a.stopErr
 }
 
 // shutdown is design 8's shutdown on the control clock. A setting of 0s skips
 // its wait without a timer. The only error is a piece of the process itself
-// that did not end; connections still open at the end are the remainder and
-// only a WARN.
+// that did not end, a reload in flight among them; connections still open at
+// the end are the remainder and only a WARN.
 func (a *instance) shutdown() error {
-	sd := a.cfg.Shutdown
-
 	// 1. Not ready. This is also the fact that shutdown has started, which a
-	// reload trigger will test (WO-14).
+	// reload attempt tests under its lock: a reload in flight finishes first,
+	// and every trigger after it is a logged no-op (design 7).
 	a.step.Store(stepNotReady)
 	a.ready.draining.Store(true)
+	reloadErr := a.rl.quiesce()
+	// Read after the wait: a reload that was in flight may have changed them.
+	sd := a.conf().Shutdown
 	a.log.Info("shutdown: not ready", "step", stepNotReady, "pre_stop_delay", sd.PreStopDelay,
 		"drain_timeout", sd.DrainTimeout, "close_spread", sd.CloseSpread)
 
@@ -83,9 +88,9 @@ func (a *instance) shutdown() error {
 	// 3. Close the listening sockets; the loops that ended on purpose are no
 	// longer watched by /healthz, or a long drain would turn it stale.
 	a.step.Store(stepCloseListener)
-	err := a.bounded("the end of the accept loops", a.closeSockets)
+	err := errors.Join(reloadErr, a.bounded("the end of the accept loops", a.closeSockets))
 	a.beats.set([]model.Heartbeat{a.runnerBeat, a.watchdogBeat})
-	a.log.Info("shutdown: listening sockets closed", "step", stepCloseListener, "listeners", len(a.loops))
+	a.log.Info("shutdown: listening sockets closed", "step", stepCloseListener, "listeners", len(a.activeLoops()))
 
 	// 4. Wait for the connections to end.
 	a.step.Store(stepDrain)
@@ -93,7 +98,9 @@ func (a *instance) shutdown() error {
 	a.awaitIdle(sd.DrainTimeout)
 	openAtEnd := a.registry.OpenTotal()
 	a.log.Info("shutdown: drain over", "step", stepDrain, "drain_timeout", sd.DrainTimeout,
-		"open_at_start", openAtStart, "ended", openAtStart-openAtEnd, "open_at_end", openAtEnd)
+		// A connection accepted just before step 3 may be admitted after the
+		// first count (design 8), so the difference can be below 0.
+		"open_at_start", openAtStart, "ended", max(openAtStart-openAtEnd, 0), "open_at_end", openAtEnd)
 
 	// 5. Close the rest, spread over close_spread, then wait for them.
 	a.step.Store(stepCloseRest)
@@ -104,7 +111,7 @@ func (a *instance) shutdown() error {
 	a.log.Info("shutdown: the rest closed", "step", stepCloseRest, "close_spread", sd.CloseSpread,
 		"closed", closed, "open_at_end", left)
 	if left > 0 {
-		a.log.Warn("shutdown: connections are still open after the close; a direction is blocked on a peer that does not read, so the process ends anyway",
+		a.log.Warn("shutdown: connections are still open after the close; most likely a peer reads slowly or not at all; the process ends anyway and what they had not taken yet may be lost",
 			"open", left, "waited", finalBound)
 	}
 	return err
@@ -114,7 +121,7 @@ func (a *instance) shutdown() error {
 // loops have ended. Established connections go on.
 func (a *instance) closeSockets(context.Context) error {
 	var errs []error
-	for _, l := range a.loops {
+	for _, l := range a.allLoops() {
 		errs = append(errs, l.Close())
 	}
 	return errors.Join(errs...)
@@ -174,7 +181,7 @@ func (a *instance) closeLoops() error {
 }
 
 func (a *instance) waitLoops(context.Context) error {
-	for _, l := range a.loops {
+	for _, l := range a.allLoops() {
 		l.Wait()
 	}
 	return nil

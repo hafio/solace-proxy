@@ -44,7 +44,7 @@ func TestStatusEveryFieldOfDesign9(t *testing.T) {
 	h := &r.status.h
 	h.Build, h.Instance, h.Mode, h.Group = model.BuildInfo{Version: "1.2.3", Commit: "abc1234"}, "host-1", model.ModeDR, "grp"
 	h.Readiness, h.ConfigHash = model.Readiness{ListenersBound: true, WarmingUp: true}, "ff00"
-	h.Reload = model.ReloadStatus{Result: model.ReloadResultRejected, At: now.Add(-10 * time.Second)}
+	h.Reload = model.ReloadStatus{Result: model.ReloadResultRejected, At: now.Add(-10 * time.Second), ConfigHash: "ee11"}
 	w := r.get("/status")
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET /status = %d", w.Code)
@@ -54,7 +54,7 @@ func TestStatusEveryFieldOfDesign9(t *testing.T) {
 		// header
 		{"schema", "1"}, {"version", "1.2.3"}, {"commit", "abc1234"}, {"instance", "host-1"}, {"mode", "dr"}, {"group", "grp"},
 		{"ready", "true"}, {"readiness.listeners_bound", "true"}, {"readiness.warming_up", "false"}, {"readiness.draining", "false"},
-		{"config_hash", "ff00"}, {"reload.result", "rejected"}, {"reload.at", tm(-10 * time.Second)},
+		{"config_hash", "ff00"}, {"reload.result", "rejected"}, {"reload.at", tm(-10 * time.Second)}, {"reload.config_hash", "ee11"},
 		// the last round and the semp-outage flag
 		{"round.number", "42"}, {"round.tick", tm(-5 * time.Second)}, {"round.synthetic", "true"},
 		{"round.published", tm(-4 * time.Second)}, {"round.valid_until", tm(8 * time.Second)},

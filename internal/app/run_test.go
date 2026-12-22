@@ -121,6 +121,7 @@ func TestBoundedGivesUpAtStopBoundAndSaysWhatWasRunning(t *testing.T) {
 func TestWaitReportsAStopThatDidNotComplete(t *testing.T) {
 	r := newRig(t, baseConfig)
 	a := r.up()
+	r.stopFails = true
 	a.onStop(func() error { return errors.New("a piece did not end") })
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -229,8 +230,8 @@ func TestSocketDeadlinesRunOnTheWallClockAndRoutesCarryTheSettings(t *testing.T)
 	}
 	// The reason is the route's, not "cap-global": the route tables carry the
 	// settings of the config (a table without them admits nothing).
-	if got := a.tableStore.Load().Settings().Limits.MaxConnections; got != a.cfg.Limits.MaxConnections || got == 0 {
-		t.Errorf("route tables carry max_connections %d, want %d", got, a.cfg.Limits.MaxConnections)
+	if got := a.tableStore.Load().Settings().Limits.MaxConnections; got != a.conf().Limits.MaxConnections || got == 0 {
+		t.Errorf("route tables carry max_connections %d, want %d", got, a.conf().Limits.MaxConnections)
 	}
 }
 
@@ -254,7 +255,7 @@ func TestConnectionsAreDecidedOnTheControlClock(t *testing.T) {
 	// Past valid_until = publish time + (fall + 2) * interval: no round, no
 	// watchdog (the prober is closed, so nothing publishes), only the clock.
 	a.prober.Close()
-	r.clock.Advance(time.Duration(a.cfg.Probes.Fall+2)*a.cfg.Probes.Interval + time.Second)
+	r.clock.Advance(time.Duration(a.conf().Probes.Fall+2)*a.conf().Probes.Interval + time.Second)
 	expectReset(t, testkit.Addr(r.sock("127.0.0.1:55555")))
 	if n := len(dialer.dials()); n != 1 {
 		t.Errorf("%d dials in all, want the one before the expiry only", n)
@@ -344,8 +345,8 @@ func TestEachBindGetsTheClientKeepaliveLeg(t *testing.T) {
 	r := newRig(t, cfg)
 	a := r.up()
 	want := model.KeepaliveLeg{Idle: 21 * time.Second, Interval: 7 * time.Second, Count: 5}
-	if a.cfg.Keepalive.Client != want || a.cfg.Keepalive.Upstream == want {
-		t.Fatalf("the config holds client %+v and upstream %+v, want the distinct client leg %+v", a.cfg.Keepalive.Client, a.cfg.Keepalive.Upstream, want)
+	if a.conf().Keepalive.Client != want || a.conf().Keepalive.Upstream == want {
+		t.Fatalf("the config holds client %+v and upstream %+v, want the distinct client leg %+v", a.conf().Keepalive.Client, a.conf().Keepalive.Upstream, want)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()

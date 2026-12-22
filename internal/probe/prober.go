@@ -38,6 +38,9 @@ type Prober struct {
 	events  chan endEvent
 	reloads chan reloadReq
 	dnsKick chan struct{}
+	// wdKick wakes the watchdog when a reload has been applied: its wait was
+	// sized by the interval that was in force.
+	wdKick chan struct{}
 
 	mu      sync.Mutex
 	cfg     *config      // the probe set in force, read by the DNS task and the watchdog
@@ -64,6 +67,7 @@ func New(d Deps) (*Prober, error) {
 		events:  make(chan endEvent, 64),
 		reloads: make(chan reloadReq),
 		dnsKick: make(chan struct{}, 1),
+		wdKick:  make(chan struct{}, 1),
 		root:    root, cancel: cancel,
 	}, nil
 }
@@ -167,17 +171,43 @@ func (p *Prober) Start(s Settings) error {
 // dropped; every auth backoff ends (R6). It returns when the runner has
 // applied the set.
 func (p *Prober) Reload(s Settings) error {
+	pr, err := p.Prepare(s)
+	if err != nil {
+		return err
+	}
+	return p.Apply(pr)
+}
+
+// Prepared is a probe set that Prepare has loaded: every file is read and
+// every setting checked, so that Apply, the commit of a reload, loads nothing.
+type Prepared struct {
+	cfg *config
+}
+
+// Prepare loads a probe set for Apply (design 7 step 2): it reads the
+// credential files and the CA file and checks the settings, and touches
+// nothing that is running. A bad file returns an error and the running set
+// stays.
+func (p *Prober) Prepare(s Settings) (*Prepared, error) {
 	p.mu.Lock()
 	ok := p.started && !p.closed
 	p.mu.Unlock()
 	if !ok {
-		return errors.New("probe: Reload called before Start or after Close")
+		return nil, errors.New("probe: Reload called before Start or after Close")
 	}
 	cfg, err := p.buildConfig(s)
 	if err != nil {
-		return fmt.Errorf("probe: reload rejected, the running probe set stays: %w", err)
+		return nil, fmt.Errorf("probe: reload rejected, the running probe set stays: %w", err)
 	}
-	rq := reloadReq{cfg: cfg, done: make(chan struct{})}
+	return &Prepared{cfg: cfg}, nil
+}
+
+// Apply hands a prepared set to the round runner (design 7 step 3) and
+// returns when the runner has applied it. It reads no file, so the only error
+// is a prober that is shutting down; the other semantics are those of Reload.
+// The watchdog is woken, so that it measures against the interval in force.
+func (p *Prober) Apply(pr *Prepared) error {
+	rq := reloadReq{cfg: pr.cfg, done: make(chan struct{})}
 	select {
 	case p.reloads <- rq:
 	case <-p.root.Done():

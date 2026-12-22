@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -200,8 +201,20 @@ type rig struct {
 	proc  Process
 	clock *notifyClock
 	log   *syncBuffer
-	// config is what ReadFile returns.
+	// config is what ReadFile returns; setConfig changes it while the
+	// instance runs. files holds the content of the credential and CA files
+	// (putFile); a file that is not in it reads as the default of the rig.
+	// cfgMu guards both.
 	config string
+	cfgMu  sync.Mutex
+	files  map[string][]byte
+	// onRead, when set, runs before every read of the config file: a test
+	// holds a reload at its first read with it.
+	onRead func()
+	// stopFails is set by a test whose stop is meant to return an error.
+	stopFails bool
+	// hup is Process.Reload: a test sends the SIGHUP.
+	hup chan os.Signal
 
 	mu      sync.Mutex
 	socks   map[string]*net.TCPListener
@@ -226,20 +239,40 @@ func goodSys() sysinfo.Reader {
 
 func newRig(t *testing.T, cfg string) *rig {
 	t.Helper()
-	r := &rig{t: t, clock: newNotifyClock(), log: &syncBuffer{}, config: cfg, socks: map[string]*net.TCPListener{}, legs: map[string]model.KeepaliveLeg{}}
+	r := &rig{t: t, clock: newNotifyClock(), log: &syncBuffer{}, config: cfg, socks: map[string]*net.TCPListener{}, legs: map[string]model.KeepaliveLeg{},
+		files: map[string][]byte{}, hup: make(chan os.Signal, 16)}
 	p := &r.proc
 	p.Build = model.BuildInfo{Version: "v1.2.3", Commit: "abc1234"}
 	p.ConfigPath = "/etc/solace-proxy/config.yaml"
-	p.ReadFile = func(string) ([]byte, error) { return []byte(r.config), nil }
+	p.ReadFile = func(string) ([]byte, error) {
+		r.cfgMu.Lock()
+		hook := r.onRead
+		r.cfgMu.Unlock()
+		if hook != nil {
+			hook()
+		}
+		r.cfgMu.Lock()
+		defer r.cfgMu.Unlock()
+		return []byte(r.config), nil
+	}
 	p.Files.Secret = func(path string) (secret.Secret, error) {
 		if r.secretFail != nil {
 			if err := r.secretFail(r.secrets.Add(1)); err != nil {
 				return secret.Secret{}, err
 			}
 		}
+		if b, ok := r.file(path); ok {
+			return secret.New(string(b)), nil
+		}
 		return secret.New("file-content-of-" + path), nil
 	}
-	p.Files.File = func(string) ([]byte, error) { return nil, errors.New("no CA file in this test") }
+	p.Files.File = func(path string) ([]byte, error) {
+		if b, ok := r.file(path); ok {
+			return b, nil
+		}
+		return nil, errors.New("no CA file in this test")
+	}
+	p.Reload = r.hup
 	p.Hostname = func() (string, error) { return "host-1", nil }
 	p.Listen = r.listenFunc
 	p.Clock = r.clock
@@ -249,6 +282,40 @@ func newRig(t *testing.T, cfg string) *rig {
 	p.Resolver = fakeResolver{}
 	p.Sys = goodSys()
 	return r
+}
+
+// setConfig changes the config file that the next read sees.
+func (r *rig) setConfig(cfg string) {
+	r.cfgMu.Lock()
+	defer r.cfgMu.Unlock()
+	r.config = cfg
+}
+
+func (r *rig) setReadHook(f func()) {
+	r.cfgMu.Lock()
+	defer r.cfgMu.Unlock()
+	r.onRead = f
+}
+
+// putFile sets the content of a credential or CA file; removeFile makes it
+// unreadable again.
+func (r *rig) putFile(path, content string) {
+	r.cfgMu.Lock()
+	defer r.cfgMu.Unlock()
+	r.files[path] = []byte(content)
+}
+
+func (r *rig) removeFile(path string) {
+	r.cfgMu.Lock()
+	defer r.cfgMu.Unlock()
+	delete(r.files, path)
+}
+
+func (r *rig) file(path string) ([]byte, bool) {
+	r.cfgMu.Lock()
+	defer r.cfgMu.Unlock()
+	b, ok := r.files[path]
+	return b, ok
 }
 
 // listenFunc is Process.Listen: a loopback socket on a free port for every
@@ -287,9 +354,21 @@ func (r *rig) up() *instance {
 	}
 	r.t.Cleanup(func() {
 		// A test that leaves a connection open must not wait out the
-		// shutdown settings on a clock that stands still.
-		a.cfg.Shutdown = config.ShutdownSpec{}
-		_ = a.stop()
+		// shutdown settings on a clock that stands still. A stop that has
+		// begun has read them already.
+		if a.step.Load() == nil {
+			a.conf().Shutdown = config.ShutdownSpec{}
+		}
+		done := make(chan error, 1)
+		go func() { done <- a.stop() }()
+		select {
+		case err := <-done:
+			if err != nil && !r.stopFails {
+				r.t.Errorf("stop at the end of the test: %v", err)
+			}
+		case <-time.After(testkit.Wait):
+			r.t.Errorf("the stop at the end of the test did not return within %v", testkit.Wait)
+		}
 	})
 	return a
 }
@@ -309,7 +388,7 @@ func get(t *testing.T, a *instance, path string) (int, string) {
 // round feeds one round result into the instance as the prober would: the
 // state of each node is A (active), N (not active) or U (the request failed).
 func round(a *instance, n uint64, a1, a2 string) {
-	tick := testkit.DefaultStart().Add(time.Duration(n) * a.cfg.Probes.Interval)
+	tick := testkit.DefaultStart().Add(time.Duration(n) * a.conf().Probes.Interval)
 	a.sink(model.RoundResult{Number: n, Tick: tick, Nodes: []model.NodeResult{
 		nodeResult("a1", a1, tick),
 		nodeResult("a2", a2, tick),

@@ -104,6 +104,9 @@ type shard struct {
 type listenerCount struct {
 	name string
 	open atomic.Int64
+	// removed is set while no listener of the configuration has this name: its
+	// gauge is forgotten once the count is 0 (design 7).
+	removed atomic.Bool
 	// mu orders the gauge updates, see publish.
 	mu sync.Mutex
 }
@@ -115,7 +118,12 @@ type listenerCount struct {
 func (l *listenerCount) publish(rec model.Recorder) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	rec.Set(model.GaugeConnectionsOpen, float64(l.open.Load()), l.name)
+	n := l.open.Load()
+	if n == 0 && l.removed.Load() {
+		rec.Forget(model.GaugeConnectionsOpen, l.name)
+		return
+	}
+	rec.Set(model.GaugeConnectionsOpen, float64(n), l.name)
 }
 
 // Entry is the registry's handle of one admitted connection.
@@ -249,6 +257,24 @@ func reserve(n *atomic.Int64, limit int64) bool {
 			return true
 		}
 	}
+}
+
+// SetListeners tells the registry which listener names the configuration in
+// force has, at a reload commit (design 7). The connections_open series of a
+// listener that is gone is removed as soon as its count is 0 -- at once when
+// it is already 0 -- and comes back if the name returns. The counters and the
+// histogram keep their series until a restart.
+func (r *Registry) SetListeners(names []model.ListenerName) {
+	keep := make(map[model.ListenerName]bool, len(names))
+	for _, n := range names {
+		keep[n] = true
+	}
+	r.listeners.Range(func(k, v any) bool {
+		lc := v.(*listenerCount)
+		lc.removed.Store(!keep[k.(model.ListenerName)])
+		lc.publish(r.rec)
+		return true
+	})
 }
 
 // listener returns the count of a listener and creates it on first use.
@@ -396,16 +422,10 @@ func (r *Registry) Conns() []ConnInfo {
 // has not reached Admit yet is not seen, so Wait can return while one is
 // still on its way.
 func (r *Registry) Wait(ctx context.Context) error {
-	r.waitMu.Lock()
-	if r.open.Load() == 0 {
-		r.waitMu.Unlock()
+	idle := r.idleSignal()
+	if idle == nil {
 		return nil
 	}
-	if r.idle == nil {
-		r.idle = make(chan struct{})
-	}
-	idle := r.idle
-	r.waitMu.Unlock()
 	select {
 	case <-idle:
 		return nil
@@ -419,8 +439,9 @@ func (r *Registry) Wait(ctx context.Context) error {
 // in the order they were admitted, spread evenly over spread: connection i
 // of n closes at i * spread / n, the first at once, so that the reconnects
 // do not hit the remaining instances in one burst (design 8 step 5). It
-// returns when the last one is stopped, with the number of close functions
-// it called. A connection that ends on its own before its turn is skipped.
+// returns when the last one is stopped, or when no connection is open any
+// more, with the number of close functions it called. A connection that ends
+// on its own before its turn is skipped.
 // From the moment CloseAll begins, a connection that is admitted later is
 // stopped by Admit at once, for the rest of the process. The stop is
 // graceful: the close function is the Stop of the connection's Stopper,
@@ -456,13 +477,33 @@ func (r *Registry) CloseAll(spread time.Duration) int {
 	tk := r.clock.NewTicker(step)
 	defer tk.Stop()
 	closeDue(0)
-	for next < n {
-		<-tk.C()
-		// The clock is read on every tick, so a tick that came late or was
-		// dropped closes everything that is due by now.
-		closeDue(r.clock.Now().Sub(start))
+	// The wait for the next due time ends at once when no connection is left,
+	// as the drain does: a connection that ended on its own has no turn.
+	for idle := r.idleSignal(); next < n && idle != nil; {
+		select {
+		case <-tk.C():
+			// The clock is read on every tick, so a tick that came late or was
+			// dropped closes everything that is due by now.
+			closeDue(r.clock.Now().Sub(start))
+		case <-idle:
+			idle = nil
+		}
 	}
 	return closed
+}
+
+// idleSignal returns the channel that is closed when the last open connection
+// ends, or nil when none is open.
+func (r *Registry) idleSignal() <-chan struct{} {
+	r.waitMu.Lock()
+	defer r.waitMu.Unlock()
+	if r.open.Load() == 0 {
+		return nil
+	}
+	if r.idle == nil {
+		r.idle = make(chan struct{})
+	}
+	return r.idle
 }
 
 // dueAt returns i * spread / n without overflow; 0 for a spread of 0 or less.

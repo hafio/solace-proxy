@@ -11,12 +11,13 @@
 // internal/sysinfo. The package keeps no package-level state, so a test fails
 // each of them in turn.
 //
-// WO-13a is the start and a stop that ends every goroutine, listener and
-// connection in bounded time (stop.go). WO-13b replaces the body of stop with
+// The start (build.go) brings the pieces up in order; the stop (stop.go) runs
 // the shutdown sequence of design 8 (pre_stop_delay, drain_timeout,
-// close_spread); WO-14 adds the reload triggers next to the signal channel and
-// feeds the pieces that now start once (the route tables, the heartbeats, the
-// probe settings, the status header) from a reload.
+// close_spread) and then ends every goroutine, listener and connection in
+// bounded time. The reload (reload.go) is design 7: SIGHUP and the file
+// watcher are its triggers, it validates, prepares and commits one new
+// configuration, and it feeds the pieces that start once (the route tables,
+// the accept loops, the heartbeats, the probe settings, the status header).
 package app
 
 import (
@@ -34,7 +35,7 @@ import (
 )
 
 // Process is everything that Run takes from the operating system. Every field
-// but Signals is required: Run refuses to start without it and names the
+// but Signals and Reload is required: Run refuses to start without it and names the
 // field. main passes the real ones (OSProcess); tests pass fakes.
 type Process struct {
 	// Build is the version and commit stamped into the binary.
@@ -55,6 +56,10 @@ type Process struct {
 	// delivers, which is what a test that stops by cancelling the context
 	// passes.
 	Signals <-chan os.Signal
+	// Reload delivers SIGHUP, each a reload attempt (design 7). A nil channel
+	// never delivers. Triggers that arrive while a reload runs are coalesced
+	// into one further attempt.
+	Reload <-chan os.Signal
 	// Clock is the clock of the control plane: the log time, the probe
 	// rounds, the state store, the heartbeats, the admin endpoint, the
 	// registry's close spread, the bound of the stop, and the time at which
@@ -138,6 +143,7 @@ func (a *instance) wait(ctx context.Context, signals <-chan os.Signal) error {
 		cause = "admin endpoint failed"
 	}
 	a.log.Info("stopping", "cause", cause)
+	a.step.Store(stepNotReady) // before the loop below can read it
 	stopped := make(chan error, 1)
 	go func() { stopped <- a.stop() }()
 	var err error
@@ -148,6 +154,14 @@ func (a *instance) wait(ctx context.Context, signals <-chan os.Signal) error {
 		case s := <-signals:
 			// A further signal does not shorten the sequence (design 7 and 8).
 			a.log.Info("shutdown is running; the signal is ignored", "signal", s.String(), "step", a.step.Load())
+		}
+	}
+	if failed == nil {
+		// The endpoint may have failed after the stop began, or together with
+		// its cause. The stop has joined Serve, so a failure is in the channel.
+		select {
+		case failed = <-a.adminErr:
+		default:
 		}
 	}
 	if err != nil {

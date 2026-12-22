@@ -224,8 +224,20 @@ What exists so far, and what each package must not do:
   teardowns run in reverse start order, so the admin endpoint and the probe
   rounds run through it; the accept loops' heartbeats leave `/healthz` once
   the loops have ended on purpose; a further signal is a logged no-op (E70).
-  WO-14 adds the reload triggers; the pieces that start once (route tables, heartbeats,
-  the probe settings, the status header) are the ones it will feed.
+  `reload.go` is the hot reload of design 7: one goroutine takes SIGHUP
+  (`Process.Reload`) and the file watcher (a ticker on the control clock, a
+  SHA-256 over the config file and the files it names, kept in memory), so
+  reloads are serialized and waiting triggers coalesce. An attempt validates
+  (`loadCandidate`), prepares (`prepareReload`: route tables, probe set, new
+  sockets and their unstarted accept loops) and commits (`commitReload`),
+  which calls only what prepare has checked: `state.Store.Reload`,
+  `probe.Prober.Apply` (from `Prepare`) and `admin.Logging.Apply`. The config
+  and its hash are one atomic pointer (`instance.cur`); the route tables carry
+  their settings and are another, which is all the connection path reads. The
+  accept loops read the interval in force and are woken by `Listener.Wake`;
+  the registry forgets the `connections_open` series of a removed listener
+  (`Registry.SetListeners`). Shutdown step 1 takes the reload lock once, so a
+  reload in flight ends first (E71).
   `healthcheck` (`health.go`) reads only `admin.bind` from the config
   (`config.AdminBind`) and asks `/readyz`. Two clocks: the control clock also
   decides a connection's route (valid_until and the holds are stamped on it,

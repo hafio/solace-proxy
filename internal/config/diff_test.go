@@ -123,3 +123,26 @@ func TestDiffRespellingABindIsARemovalAndAnAddition(t *testing.T) {
 		t.Fatalf("delta = %+v, want %+v", d, want)
 	}
 }
+
+func TestSocketsConflict(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want bool
+		why  string
+	}{
+		{"127.0.0.1:8000", "127.0.0.2:8000", false, "two specific addresses on one port are two sockets"},
+		{"127.0.0.1:8000", "127.0.0.1:8001", false, "another port"},
+		{"0.0.0.0:8000", "[::]:8000", true, "both spellings of the one wildcard socket"},
+		{"0.0.0.0:8000", "127.0.0.1:8000", true, "a wildcard and a specific address on one port"},
+		{"127.0.0.1:8000", "[::]:8000", true, "a specific address and the dual-stack wildcard"},
+		{"[::ffff:127.0.0.1]:8000", "127.0.0.1:8000", true, "an IPv4-mapped address is its IPv4 address"},
+		{"[::]:8000", "[::]:9000", false, "a wildcard on another port"},
+	} {
+		if got := SocketsConflict(tc.a, tc.b); got != tc.want {
+			t.Errorf("SocketsConflict(%q, %q) = %v, want %v: %s", tc.a, tc.b, got, tc.want, tc.why)
+		}
+		if got := SocketsConflict(tc.b, tc.a); got != tc.want {
+			t.Errorf("SocketsConflict(%q, %q) = %v, want %v (swapped): %s", tc.b, tc.a, got, tc.want, tc.why)
+		}
+	}
+}

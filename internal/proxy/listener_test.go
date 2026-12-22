@@ -286,10 +286,11 @@ func TestListenerClosesAConnectionThatIsNotTCP(t *testing.T) {
 	l := startTestListener(t, listenerOptions(sock, clock, log, got.handle))
 	near, far := net.Pipe()
 	t.Cleanup(func() { _ = near.Close() })
-	sock.results <- acceptResult{conn: far}
+	// Before the hand-over: a pipe whose far end is closed takes no deadline.
 	if err := near.SetReadDeadline(time.Now().Add(testkit.Wait)); err != nil {
 		t.Fatalf("set read deadline: %v", err)
 	}
+	sock.results <- acceptResult{conn: far}
 	if _, err := near.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
 		t.Fatalf("read from the peer of the refused connection: %v, want EOF", err)
 	}
@@ -679,5 +680,58 @@ func TestPanicStormOnOneListenerDoesNotSilenceAnother(t *testing.T) {
 	awaitLog(t, bufB, "bind=127.0.0.1:55002")
 	if strings.Contains(bufB.String(), "suppressed=") {
 		t.Errorf("the first line of listener b carries a suppressed count: %q", bufB.String())
+	}
+}
+
+// TestWakeMakesTheLoopReadTheIntervalInForce: a loop that was started with a
+// long interval beats at once after Wake, and then at the new interval, which
+// it reads from IntervalFunc before every accept (design 7, 8).
+func TestWakeMakesTheLoopReadTheIntervalInForce(t *testing.T) {
+	sock, err := Listen(context.Background(), "127.0.0.1:0", model.KeepaliveLeg{Idle: 15 * time.Second, Interval: 5 * time.Second, Count: 3})
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	log, _ := newTestLog(slog.LevelDebug)
+	hb := newBeatSignal()
+	var interval atomic.Int64
+	interval.Store(int64(time.Hour))
+	o := listenerOptions(sock, model.NewSystemClock(), log, newServed().handle)
+	o.Heartbeat = hb
+	o.Interval = 0
+	o.IntervalFunc = func() time.Duration { return time.Duration(interval.Load()) }
+	l := startTestListener(t, o)
+	interval.Store(int64(10 * time.Millisecond))
+	l.Wake()
+	for i := 0; i < 3; i++ { // the first beat is the wake, the others the new interval
+		select {
+		case <-hb.beats:
+		case <-time.After(testkit.Wait):
+			t.Fatalf("beat %d did not come within %v after the wake", i+1, testkit.Wait)
+		}
+	}
+}
+
+// TestNewListenerStartsOnlyAtStart: NewListener checks the options and keeps
+// the socket; the loop runs from Start, which a reload calls at its commit.
+func TestNewListenerStartsOnlyAtStart(t *testing.T) {
+	sock, err := Listen(context.Background(), "127.0.0.1:0", model.KeepaliveLeg{Idle: 15 * time.Second, Interval: 5 * time.Second, Count: 3})
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	log, _ := newTestLog(slog.LevelDebug)
+	got := newServed()
+	l, err := NewListener(listenerOptions(sock, model.NewSystemClock(), log, got.handle))
+	if err != nil {
+		t.Fatalf("NewListener: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = l.Close()
+		l.Wait()
+	})
+	l.Start()
+	c := testkit.Dial(t, l.Addr().String(), testkit.Wait)
+	pc := got.next(t)
+	if pc.RemoteAddr().String() != c.LocalAddr().String() {
+		t.Fatalf("accepted %s, want %s", pc.RemoteAddr(), c.LocalAddr())
 	}
 }

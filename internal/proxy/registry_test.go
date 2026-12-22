@@ -917,3 +917,59 @@ func TestRegistryCloseAllOf20000ConnectionsFinishesAtTheSpread(t *testing.T) {
 		t.Errorf("CloseAll finished at %v, want %v", now, spread)
 	}
 }
+
+// A listener that a reload removed keeps its connections_open series until its
+// count reaches 0, then the series goes; a name that returns gets it back
+// (design 7, WO-14 carried item).
+func TestSetListenersForgetsTheGaugeOfARemovedListenerAtZero(t *testing.T) {
+	r, rec, _ := newTestRegistry(t)
+	e1 := admit(t, r, ask("old", "192.0.2.1:4000"))
+	e2 := admit(t, r, ask("old", "192.0.2.2:4000"))
+	idle := admit(t, r, ask("idle", "192.0.2.3:4000"))
+	idle.Release() // idle is at 0 and stays in the configuration
+	r.SetListeners([]model.ListenerName{"idle", "kept"})
+	if got := openGauge(t, rec, "old"); got != 2 {
+		t.Fatalf("connections_open of a removed listener with 2 open = %v, want 2 until it reaches 0", got)
+	}
+	e1.Release()
+	if got := openGauge(t, rec, "old"); got != 1 {
+		t.Fatalf("connections_open after one end = %v, want 1", got)
+	}
+	e2.Release()
+	if _, ok := rec.Gauge(model.GaugeConnectionsOpen, "old"); ok {
+		t.Errorf("the series of the removed listener is still there at 0")
+	}
+	if got := openGauge(t, rec, "idle"); got != 0 {
+		t.Errorf("connections_open of a kept listener at 0 = %v, want the series at 0", got)
+	}
+	// A removed listener that is already at 0 loses its series at the reload.
+	gone := admit(t, r, ask("gone", "192.0.2.4:4000"))
+	gone.Release()
+	r.SetListeners([]model.ListenerName{"idle", "kept"})
+	if _, ok := rec.Gauge(model.GaugeConnectionsOpen, "gone"); ok {
+		t.Errorf("the series of a removed listener that was at 0 stays")
+	}
+	// The name returns: it counts and publishes again.
+	r.SetListeners([]model.ListenerName{"idle", "old"})
+	admit(t, r, ask("old", "192.0.2.5:4000"))
+	if got := openGauge(t, rec, "old"); got != 1 {
+		t.Errorf("connections_open of a returned listener = %v, want 1", got)
+	}
+	noViolations(t, rec)
+}
+
+// The spread has nothing to wait for once the last connection has ended on its
+// own: CloseAll returns with no advance of the clock.
+func TestRegistryCloseAllEndsAtOnceWhenNoConnectionIsLeft(t *testing.T) {
+	r, _, clock := newTestRegistry(t)
+	log := &closeLog{clock: clock}
+	entries := log.fill(t, r, 2)
+	done := startCloseAll(r, 5*time.Minute)
+	awaitArmed(t, clock)
+	log.next(t, 1)
+	entries[0].Release()
+	entries[1].Release() // ends by itself before its turn at 150 s
+	if n := closedCount(t, done); n != 1 {
+		t.Errorf("CloseAll closed %d connections, want 1", n)
+	}
+}

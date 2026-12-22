@@ -49,6 +49,9 @@ func (p *Prober) watchdogLoop(ctx context.Context, startedAt time.Time) {
 				t.Stop()
 				return
 			case <-t.C():
+			case <-p.wdKick:
+				// A reload may have lowered the interval: size the wait again.
+				t.Stop()
 			}
 			continue // look again: a round may have been published meanwhile
 		}

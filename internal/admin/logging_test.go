@@ -301,3 +301,12 @@ func TestPackagesThatAddTheirOwnComponentGetOneAttributePerLine(t *testing.T) {
 		}
 	}
 }
+
+func TestLogConfigValidateIsWhatApplyChecks(t *testing.T) {
+	if err := (LogConfig{Connections: model.LogConnectionsErrors}).Validate(); err != nil {
+		t.Errorf("Validate of a known policy = %v", err)
+	}
+	if err := (LogConfig{Connections: "sometimes"}).Validate(); err == nil || !strings.Contains(err.Error(), "off, errors or all") {
+		t.Errorf("Validate of an unknown policy = %v, want the list of policies", err)
+	}
+}

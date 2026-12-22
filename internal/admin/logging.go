@@ -69,6 +69,10 @@ func NewLogging(w io.Writer, clock model.Clock, cfg LogConfig) (*Logging, error)
 	return l, nil
 }
 
+// Validate reports whether Apply would take the value: a reload checks it in
+// its prepare step, so that the commit cannot fail.
+func (c LogConfig) Validate() error { return checkConnections(c.Connections) }
+
 func checkConnections(c model.LogConnections) error {
 	if !slices.Contains(model.AllLogConnections(), c) {
 		return fmt.Errorf("admin: log.connections %q is not one of %v; use off, errors or all", string(c), model.AllLogConnections())
@@ -79,7 +83,7 @@ func checkConnections(c model.LogConnections) error {
 // Apply changes the level and `log.connections` at a reload (design 7); the
 // limiter and the writer stay. An invalid value changes nothing.
 func (l *Logging) Apply(cfg LogConfig) error {
-	if err := checkConnections(cfg.Connections); err != nil {
+	if err := cfg.Validate(); err != nil {
 		return err
 	}
 	l.level.Set(cfg.Level)

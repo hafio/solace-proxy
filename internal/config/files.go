@@ -79,6 +79,28 @@ func readBounded(ops fileOps, path string) ([]byte, error) {
 
 var errTooLarge = errors.New("is larger than 1 MiB; check that the path names the right file")
 
+// NamedFile is a file that a config references: the key that names it, which
+// is what a log line says, and the path.
+type NamedFile struct {
+	Key  string
+	Path string
+}
+
+// ReferencedFiles lists the files the config references besides itself, in a
+// fixed order: the SEMP user name file, the password file and, when set, the
+// CA file. The reload watcher hashes them with the config file (design 7).
+func ReferencedFiles(cfg *Config) []NamedFile {
+	semp := cfg.Probes.Semp
+	out := []NamedFile{
+		{"probes.semp.username_file", semp.UsernameFile},
+		{"probes.semp.password_file", semp.PasswordFile},
+	}
+	if ca := semp.TLS.CAFile; ca != "" {
+		out = append(out, NamedFile{"probes.tls.ca_file", ca})
+	}
+	return out
+}
+
 // Files is what ResolveFiles reads: the SEMP credentials, and the CA bundle
 // when probes.tls.ca_file is set (CA is its raw content, CAPool the parsed
 // pool; both nil otherwise).

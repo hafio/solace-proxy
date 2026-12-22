@@ -336,7 +336,7 @@ an error.
 | `admin.pprof` | `false` | `true` or `false`; only on a loopback `admin.bind` | no |
 | `log.level` | `info` | `debug`, `info`, `warn` or `error` | yes |
 | `log.connections` | `errors` | `off`, `errors` or `all` | yes |
-| `reload.watch_interval` | `0s` (SIGHUP only) | `0s` or `1s` to `10m` | yes |
+| `reload.watch_interval` | `0s` (SIGHUP only) | `0s` or `1s` to `10m`; the watcher hashes the config file and the files it names and reloads on a change seen in two polls in a row | yes (the watcher turns on, off or to the new period) |
 | `shutdown.pre_stop_delay` | `0s` | `0s` to `5m` | yes |
 | `shutdown.drain_timeout` | `20s` | `0s` to `1h` | yes |
 | `shutdown.close_spread` | `5s` | `0s` to `5m` | yes |

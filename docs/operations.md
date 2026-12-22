@@ -282,7 +282,7 @@ Warnings of the load are logged at every start, component `startup`: one WARN
 (0 when off), and one WARN `config warning` for each other warning of the
 config, among them `fall * interval + hold` above 120 s.
 
-A SIGHUP is ignored until the reload is built (WO-14); it does not end the
+A SIGHUP reloads the configuration (see Reload below); it never ends the
 process.
 
 ### Shutdown
@@ -306,7 +306,13 @@ endpoint stays up through all five steps, so `/readyz` and `/metrics` can be
 read during the drain, and `/healthz` stays 200: the accept loops, which ended
 on purpose, are no longer watched. A setting of `0s` skips its wait. A further
 SIGINT or SIGTERM while this runs is one INFO line ("the signal is ignored")
-naming the step, and changes nothing.
+naming the step, and changes nothing: only SIGKILL ends a long drain early.
+
+A reload that is in flight when the sequence starts is waited for first, at most
+10 s; the settings above are the ones in force after it. A reload that does not
+end in time is abandoned and changes nothing (one WARN `reload abandoned`); one
+that has already begun to apply finishes, without waiting for the probe rounds
+if they do not answer. Either is an ERROR and exit code 1.
 
 The log shows one INFO line per step (component `app`, attribute `step`):
 `shutdown: not ready` (the three settings), `shutdown: waited while still
@@ -315,17 +321,19 @@ drain over` (`drain_timeout`, `open_at_start`, `ended`, `open_at_end`) and
 `shutdown: the rest closed` (`close_spread`, `closed`, `open_at_end`), then
 `stopping` and `stopped` around them. After the close of the rest the proxy
 waits at most 2 s for the stopped connections to end. A connection that is
-still open then is blocked writing to a peer that does not read: one WARN
+still open then most likely has a peer that reads slowly or not at all: one WARN
 `connections are still open after the close` with the count, and the process
-ends; this alone does not change the exit code. Exit code 0 follows a clean
-stop; 1 follows a piece of the process itself that did not end within 10 s (an
-accept loop or the admin endpoint, an ERROR `stop did not complete`) or a
-failed admin endpoint.
+ends anyway (what those peers had not taken yet may be lost); this alone does
+not change the exit code. Exit code 0 follows a clean stop; 1 follows a piece of
+the process itself that did not end within 10 s (the reload in flight, the
+reload triggers, an accept loop, the admin endpoint or the probe rounds: an
+ERROR `stop did not complete`) or a failed admin endpoint (an ERROR `the admin
+endpoint failed` when it happens).
 
 The orchestrator's kill timeout must exceed `pre_stop_delay + drain_timeout +
 close_spread` plus a few seconds for the pieces to end (2 s for the stopped
-connections and the stops of the loops, the admin endpoint and the probe
-rounds); otherwise the orchestrator kills the process in the middle of the
+connections and the stops of the loops, the reload, the admin endpoint and the
+probe rounds); otherwise the orchestrator kills the process in the middle of the
 sequence. Kubernetes: `terminationGracePeriodSeconds`; Compose: `stop_grace_period`;
 quadlet: `TimeoutStopSec=`.
 
@@ -348,3 +356,71 @@ Rate limiting: every rate-limited line goes through one limiter that allows a
 line per key (node, request kind and class; listener and reason) and one
 minute. A repeated line inside the window is dropped; the counters carry the
 totals.
+
+## Reload
+
+`kill -HUP <pid>` reloads the config file without closing a listening socket
+or an established connection (design 7). When `reload.watch_interval` is set
+(the Kubernetes example sets `10s`) the proxy also polls: it hashes the config
+file and every file it names (the two credential files and the CA file) and
+reloads when the hash has changed and two polls in a row saw the same new
+value, so a file that is still being written is not read half way. The hash
+of the watcher stays in memory; it is never logged, shown or exported, because
+it covers credentials. The `config_hash` of `/status` is the SHA-256 of the
+config file alone.
+
+Reloads run one at a time. Triggers that arrive while one runs are one more
+attempt, however many there are. A SIGHUP always makes a full attempt. The
+watcher does not try a rejected file again until it changes. A file that
+the watcher cannot read during a poll is not a change: one WARN `reload watcher:
+a file cannot be read` (at most once per window) and no attempt.
+
+A reload has three steps. It first reads and validates the file, reads the
+credential files and the CA, and runs the file descriptor and port-range
+self-checks against the new limits (`limits.fd_check: enforce` rejects). Then
+it prepares: it binds every address that is not open yet and builds the route
+tables and the probe set. Last it commits, which cannot fail: the new config
+and route tables are published as one, accept loops start on the new sockets,
+the sockets of removed binds close, the probe set goes to the round runner and
+the state store re-evaluates every route and publishes at once, without waiting
+for a round. New limits, keepalive, log level, `log.connections`, allow lists
+and timers apply to new connections and to the next round; a connection that is
+open is never touched.
+
+What a reload can change, and what it cannot:
+
+| Change | Effect |
+| --- | --- |
+| A listener's name, protocol, SNI table, routes, VPN, target, backend ports, caps, `allow_sources` | The same socket keeps its connections; the route table is replaced |
+| A listener added | A new socket |
+| A listener removed | Its socket closes; its connections end on their own; its `connections_open` series goes when the last one has ended |
+| `limits`, `keepalive`, `probes`, `resolution`, `log`, `transparent.topology`, `reload.watch_interval`, nodes, VPNs | Applied; a node whose identity changed starts `UNKNOWN` and its routes reset with `signal-lost` at once |
+| `mode`, `group`, `admin.bind`, `admin.pprof` | Rejected: restart the process |
+| A bind moved to an address that overlaps one the same reload removes (`0.0.0.0:P` to `[::]:P`, or a specific address under a wildcard) | Rejected: the new socket cannot be bound while the old is open; restart |
+
+A reload ends every SEMP backoff, whether or not a credential file changed,
+and re-reads the credential files and the CA. A changed `probes.interval`,
+`rise`, `fall` or `semp.timeout` restarts the ticker; the accept loops and the
+watchdog are woken so that `/healthz` measures against the new interval at
+once.
+
+A rejected reload changes nothing: not the config, the sockets, the route
+tables, the probe set, the log level nor the state. The full list of errors is
+one ERROR line, `reload rejected`, with the hash of the rejected file (`err`
+holds every problem; a credential error names the path, never the content).
+`solace_proxy_reload_total{result="rejected"}` goes up and `/status` shows
+`reload.result: rejected`, the time and `reload.config_hash`, the hash of the
+rejected file.
+
+An accepted reload logs one INFO line, `reload accepted`: the trigger
+(`sighup` or `watch`), `listeners_added`, `listeners_removed`,
+`listeners_changed`, `topology_changed`, `nodes_identity_changed`, `old_hash`
+and `new_hash`. It also writes the warnings of a load again (the named opt-ins
+and the config warnings), the lines of the self-checks against the new limits,
+sets `solace_proxy_config_last_reload_success_timestamp_seconds` and counts
+`solace_proxy_reload_total{result="ok"}`. The startup summary is not written
+again.
+
+Once shutdown has started every trigger is a logged no-op (`reload trigger
+ignored: shutdown has started`), and the shutdown waits for a reload in flight
+before `pre_stop_delay`.

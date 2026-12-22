@@ -504,15 +504,15 @@ func TestTheCAFileIsReadThroughTheFileSeam(t *testing.T) {
 		pem := testCAPEM(t)
 		var reads atomic.Int64
 		r.proc.Files.File = func(path string) ([]byte, error) {
-			if path != ca {
-				t.Errorf("the seam was asked for %q, want %q", path, ca)
+			if path == ca {
+				reads.Add(1)
+				return pem, nil
 			}
-			reads.Add(1)
-			return pem, nil
+			return []byte("x"), nil // a credential file, read for the watcher's digest
 		}
 		r.up()
-		if got := reads.Load(); got < 2 {
-			t.Errorf("the seam was read %d times, want at least 2 (the config load and the prober)", got)
+		if got := reads.Load(); got < 3 {
+			t.Errorf("the CA file was read %d times, want at least 3 (the config load, the prober, the watcher's digest)", got)
 		}
 	})
 	t.Run("a failing seam at the prober's read fails the start", func(t *testing.T) {
