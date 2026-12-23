@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -199,9 +200,9 @@ func TestE20ChangedCredentialsDoNotUseTheOldSession(t *testing.T) {
 	}
 }
 
-// TestE20FailureOnASession: a status or execute-result failure that the broker
-// answered to a proven cookie drops it, so that the next request logs in; a
-// reply that could not be read keeps it.
+// TestE20FailureOnASession: a failure that the broker answered to a cookie the
+// request's kind had worked with (status, execute-result or a reply that could
+// not be used) drops it, so that the next request logs in.
 func TestE20FailureOnASession(t *testing.T) {
 	cases := map[string]struct {
 		failure fakebroker.Failure
@@ -211,7 +212,9 @@ func TestE20FailureOnASession(t *testing.T) {
 		"execute":   {fakebroker.Failure{ExecuteCode: "fail"}, model.ResultExecute, true},
 		"http 500":  {fakebroker.Failure{HTTPStatus: http.StatusInternalServerError}, model.ResultHTTP, true},
 		"redirect":  {fakebroker.Failure{Location: "https://elsewhere.example.internal/"}, model.ResultRedirect, true},
-		"malformed": {fakebroker.Failure{Malformed: true}, model.ResultParse, false},
+		"malformed": {fakebroker.Failure{Malformed: true}, model.ResultParse, true},
+		// an ended session may be answered with status 200 and no normal reply
+		"no result": {fakebroker.Failure{NoExecuteResult: true}, model.ResultParse, true},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -589,61 +592,648 @@ func TestE20ReplacedClientClosesAfterItsRequest(t *testing.T) {
 	until(t, "the connection to be closed", func() bool { return node.OpenConnections() == 0 })
 }
 
+// firstRoundHeld starts a dr prober on one node, the answers of both kinds in
+// the first round held back, so that both have logged in with Basic auth before
+// either reply sets a cookie. From the second round on f is scripted. It takes
+// both rounds: all of the first and P1 of the second have to answer. After it
+// the node has two logins and one of the two cookies is the stored one.
+func (e *env) firstRoundHeld(node *fakebroker.Node, spec model.NodeSpec, f fakebroker.Failure) {
+	e.t.Helper()
+	node.Update(func(s *fakebroker.Script) { s.Failure = fakebroker.Failure{Delay: 500 * time.Millisecond} })
+	e.start(model.ModeDR, []string{"v"}, spec)
+	// ticker, DNS timer, watchdog, a request timer and an answer delay per kind, round close
+	e.settle(8)
+	e.clock.Advance(500 * time.Millisecond)
+	if r := e.sink.next(e.t); r.Nodes[0].P1.Result != model.ResultOK || r.Nodes[0].P2a.Result != model.ResultOK {
+		e.t.Fatalf("round 1: %+v", r.Nodes[0])
+	}
+	node.Update(func(s *fakebroker.Script) { s.Failure = f })
+	e.settle(3)
+	if r := e.tickRound(2500 * time.Millisecond); r.Nodes[0].P1.Result != model.ResultOK {
+		e.t.Fatalf("round 2: %+v", r.Nodes[0])
+	}
+}
+
+// TestE20OneKindFailingFromTheStartDoesNotLogIn: P2a never works with the
+// cookie while P1 does; the cookie is kept and only the first round logs in.
+func TestE20OneKindFailingFromTheStartDoesNotLogIn(t *testing.T) {
+	cases := map[string]fakebroker.Failure{
+		"execute":   {Kind: model.ProbeMessageVPN, ExecuteCode: "fail"},
+		"http 500":  {Kind: model.ProbeMessageVPN, HTTPStatus: http.StatusInternalServerError},
+		"malformed": {Kind: model.ProbeMessageVPN, Malformed: true},
+	}
+	for name, f := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			node, spec := e.startNode("a", "a1")
+			e.firstRoundHeld(node, spec, f) // rounds 1 and 2
+			for i := 0; i < 9; i++ {
+				e.settle(3)
+				e.tickRound(3 * time.Second)
+			}
+			// two logins in round 1; every later request carries the cookie
+			if c := node.Counts(); c.Logins != 2 || c.Unauthorized != 0 || c.Redundancy != 11 || c.MessageVPN != 11 {
+				t.Errorf("counts %+v", c)
+			}
+			e.assertNoSecrets()
+		})
+	}
+}
+
+// TestE20LaterPageFailingDoesNotLogIn: a first page that answers does not make
+// the cookie one that P2a worked with when a later page fails.
+func TestE20LaterPageFailingDoesNotLogIn(t *testing.T) {
+	e := newEnv(t)
+	node, spec := e.startNode("a", "a1")
+	node.Update(func(s *fakebroker.Script) {
+		s.VPNs = []fakebroker.VPN{fakebroker.NewVPN("v", model.LocalStatusUp), fakebroker.NewVPN("w", model.LocalStatusUp)}
+		s.Paging.PageSize = 1
+		s.Failure = fakebroker.Failure{Kind: model.ProbeMessageVPN, FromPage: 1, ExecuteCode: "fail"}
+	})
+	nc := e.client(spec, "v")
+	for i := 0; i < 10; i++ {
+		if res := e.run(nc, model.ProbeMessageVPN); res.result != model.ResultExecute {
+			t.Fatalf("%v %v", res.result, res.fail)
+		}
+	}
+	if c := node.Counts(); c.Logins != 1 || c.Total != 20 {
+		t.Errorf("counts %+v", c)
+	}
+}
+
+// TestE20KindThatStopsWorkingLogsInOnce: a kind that worked with the cookie
+// and then fails for good costs one new login, not one every few polls.
+func TestE20KindThatStopsWorkingLogsInOnce(t *testing.T) {
+	cases := map[string]struct {
+		kinds   []model.ProbeKind // of one poll, in order; the last one fails
+		failing fakebroker.Failure
+	}{
+		"dr, P2a": {
+			[]model.ProbeKind{model.ProbeRedundancy, model.ProbeMessageVPN},
+			fakebroker.Failure{Kind: model.ProbeMessageVPN, ExecuteCode: "fail"},
+		},
+		"ha, P1": {[]model.ProbeKind{model.ProbeRedundancy}, fakebroker.Failure{ExecuteCode: "fail"}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			node, spec := e.startNode("a", "a1")
+			nc := e.client(spec, "v")
+			poll := func() {
+				for _, k := range tc.kinds {
+					e.run(nc, k)
+				}
+			}
+			poll()
+			poll() // the cookie has worked for every kind
+			if c := node.Counts(); c.Logins != 1 {
+				t.Fatalf("counts %+v", c)
+			}
+			node.Update(func(s *fakebroker.Script) { s.Failure = tc.failing })
+			poll() // drops the cookie
+			poll() // logs in
+			if c := node.Counts(); c.Logins != 2 {
+				t.Fatalf("after the change: %+v", c)
+			}
+			for i := 0; i < 10; i++ {
+				poll()
+			}
+			if c := node.Counts(); c.Logins != 2 || c.Total != 14*len(tc.kinds) {
+				t.Errorf("counts %+v", c)
+			}
+		})
+	}
+}
+
+// TestE20FailureDropsAreBounded: a kind that works and fails in turn drops the
+// cookie at most three times in 15 minutes; a drop that the bound withholds is
+// said once in 15 minutes; a reload starts both anew; the other kind has a
+// bound of its own.
+func TestE20FailureDropsAreBounded(t *testing.T) {
+	e := newEnv(t)
+	node, spec := e.startNode("a", "a1")
+	nc := e.client(spec, "v")
+	fail := func(kind model.ProbeKind) {
+		t.Helper()
+		node.Update(func(s *fakebroker.Script) { s.Failure.ExecuteCode = "fail" })
+		if res := e.run(nc, kind); res.result != model.ResultExecute {
+			t.Fatalf("%v %v", res.result, res.fail)
+		}
+		node.Update(func(s *fakebroker.Script) { s.Failure.ExecuteCode = "" })
+	}
+	// turn is one failing P1 request between good ones; the two good ones log
+	// in if the cookie was dropped, and prove the cookie.
+	turn := func() {
+		t.Helper()
+		fail(model.ProbeRedundancy)
+		e.mustRun(nc)
+		e.mustRun(nc)
+	}
+	check := func(logins, warns int) {
+		t.Helper()
+		if c := node.Counts(); c.Logins != logins {
+			t.Errorf("%d logins, want %d", c.Logins, logins)
+		}
+		lines := e.logs.lines("level=WARN", "semp session kept although a reply failed", "node=a1", "probe=redundancy")
+		if len(lines) != warns {
+			t.Errorf("WARN lines %q, want %d", lines, warns)
+		}
+	}
+	e.mustRun(nc)
+	e.mustRun(nc)
+	for i := 0; i < 5; i++ {
+		turn() // at 0, 1, 2, 3 and 4 minutes
+		e.clock.Advance(time.Minute)
+	}
+	check(4, 1)                                   // warned at 3 minutes
+	e.clock.Advance(10*time.Minute - time.Second) // a second short of 15 minutes after the first drop
+	turn()
+	check(4, 1)
+	e.clock.Advance(time.Second)
+	turn()
+	check(5, 1)
+	turn() // the second drop is only 14 minutes old
+	check(5, 1)
+	e.clock.Advance(3 * time.Minute) // at 18 minutes, 15 after the WARN
+	turn()
+	turn()
+	check(7, 1)
+	turn()
+	check(7, 2)
+
+	nc.session.enable() // as a reload does
+	for i := 0; i < 3; i++ {
+		turn()
+	}
+	check(10, 2)
+	turn()
+	check(10, 3)
+
+	// P1 has used up its drops; P2a has its own
+	if res := e.run(nc, model.ProbeMessageVPN); res.result != model.ResultOK {
+		t.Fatalf("%v %v", res.result, res.fail)
+	}
+	fail(model.ProbeMessageVPN)
+	e.mustRun(nc)
+	check(11, 3)
+}
+
+// TestE20EndedSessionWithAnotherStatus: a broker that has ended the session
+// and answers its cookie with a status other than 401 or 403 costs one failed
+// request and one login.
+func TestE20EndedSessionWithAnotherStatus(t *testing.T) {
+	e := newEnv(t)
+	node, spec := e.startNode("a", "a1")
+	node.Update(func(s *fakebroker.Script) { s.Sessions.RefusalStatus = http.StatusInternalServerError })
+	nc := e.client(spec)
+	e.mustRun(nc)
+	e.mustRun(nc)
+	node.EndSessions()
+	if res := e.run(nc, model.ProbeRedundancy); res.result != model.ResultHTTP {
+		t.Fatalf("%v %v", res.result, res.fail)
+	}
+	e.mustRun(nc)
+	e.mustRun(nc)
+	if c := node.Counts(); c.Logins != 2 || c.Unauthorized != 1 || c.Total != 5 {
+		t.Errorf("counts %+v", c)
+	}
+}
+
+// TestE20OneKindRefusedKeepsTheCookie: a 403 that the Basic login of the same
+// request gets too is not about the cookie: P1 goes on with it, and it counts
+// towards no refusal.
+func TestE20OneKindRefusedKeepsTheCookie(t *testing.T) {
+	e := newEnv(t)
+	node, spec := e.startNode("a", "a1")
+	e.firstRoundHeld(node, spec, fakebroker.Failure{Kind: model.ProbeMessageVPN, HTTPStatus: http.StatusForbidden})
+	for i := 0; i < 9; i++ {
+		e.settle(3)
+		e.tickRound(3 * time.Second)
+	}
+	logins, p1 := 0, 0
+	var last fakebroker.Request
+	for _, r := range node.Requests() {
+		if r.Body != bodyRedundancy {
+			continue
+		}
+		p1, last = p1+1, r
+		if r.HasAuth {
+			logins++
+		}
+	}
+	if p1 < 2 || logins != 1 || !last.SessionOK {
+		t.Errorf("%d P1 requests, %d logins, last %+v", p1, logins, last)
+	}
+	if lines := e.logs.lines("level=WARN", "semp session cookie refused"); len(lines) != 0 {
+		t.Errorf("WARN lines %q", lines)
+	}
+	e.assertNoSecrets()
+}
+
+// TestE20ReloadDropsAFailingSession: a reload drops a cookie whose latest
+// request failed, so that the next request logs in.
+func TestE20ReloadDropsAFailingSession(t *testing.T) {
+	e := newEnv(t)
+	node, spec := e.startNode("a", "a1")
+	node.Update(func(s *fakebroker.Script) { s.Failure.ExecuteCode = "fail" })
+	e.start(model.ModeHA, nil, spec)
+	e.sink.next(t)
+	e.settle(3)
+	e.tickRound(3 * time.Second) // carries the cookie, which is kept
+	if c := node.Counts(); c.Logins != 1 || c.Total != 2 {
+		t.Fatalf("before the reload: %+v", c)
+	}
+	e.settle(3)
+	if err := e.p.Reload(Settings{Mode: model.ModeHA, Nodes: []model.NodeSpec{spec}, Probes: e.probes()}); err != nil {
+		t.Fatal(err)
+	}
+	node.Update(func(s *fakebroker.Script) { s.Failure.ExecuteCode = "" })
+	e.okRound()
+	if r := lastRequest(t, node); !r.HasAuth || r.HasSession {
+		t.Errorf("request %+v", r)
+	}
+	if c := node.Counts(); c.Logins != 2 {
+		t.Errorf("counts %+v", c)
+	}
+}
+
+// TestE20NoFreeSessionKeepsTheCookie: when the Basic login that follows a
+// refusal is answered 529, nothing is known of the cookie: P1 goes on with it.
+func TestE20NoFreeSessionKeepsTheCookie(t *testing.T) {
+	e := newEnv(t)
+	node, spec := e.startNode("a", "a1")
+	node.Update(func(s *fakebroker.Script) { s.Sessions.Max = 3 })
+	e.firstRoundHeld(node, spec, fakebroker.Failure{Kind: model.ProbeMessageVPN, HTTPStatus: http.StatusForbidden})
+	for i := 0; i < 8; i++ {
+		e.settle(3)
+		if r := e.tickRound(3 * time.Second); r.Nodes[0].P1.Result != model.ResultOK {
+			t.Fatalf("round %d: %+v", r.Number, r.Nodes[0].P1)
+		}
+	}
+	// two logins in round 1 and one for P2a in round 2; then no slot is free
+	if c := node.Counts(); c.Logins != 3 || c.Redundancy != 10 {
+		t.Errorf("counts %+v", c)
+	}
+	first := true
+	for i, r := range node.Requests() {
+		if r.Body != bodyRedundancy {
+			continue
+		}
+		if r.HasAuth != first || r.SessionOK == first {
+			t.Errorf("request %d: %+v", i, r)
+		}
+		first = false
+	}
+	if len(e.failLines("http")) == 0 {
+		t.Error("no 529 was met")
+	}
+}
+
+// TestE20ReplyFoundUnusableAfterDecodingKeepsTheCookie: the broker accepted the
+// request, so the cookie works, whatever is found in the decoded reply.
+func TestE20ReplyFoundUnusableAfterDecodingKeepsTheCookie(t *testing.T) {
+	cases := map[string]struct {
+		kind   model.ProbeKind
+		script func(*fakebroker.Script)
+		worked [2]bool
+	}{
+		"P1":  {model.ProbeRedundancy, func(s *fakebroker.Script) { s.Redundancy.Omit = true }, [2]bool{true, false}},
+		"P2a": {model.ProbeMessageVPN, func(s *fakebroker.Script) { s.OmitVPNElement = true }, [2]bool{false, true}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			node, spec := e.startNode("a", "a1")
+			node.Update(tc.script)
+			nc := e.client(spec, "v")
+			for i := 0; i < 5; i++ {
+				if res := e.run(nc, tc.kind); res.result != model.ResultParse {
+					t.Fatalf("%v %v", res.result, res.fail)
+				}
+			}
+			if c := node.Counts(); c.Logins != 1 || c.Total != 5 {
+				t.Errorf("counts %+v", c)
+			}
+			if nc.session.worked != tc.worked {
+				t.Errorf("worked %v, want %v", nc.session.worked, tc.worked)
+			}
+		})
+	}
+}
+
+// TestE20CutReplyKeepsTheCookie: a reply body that is cut off is class parse,
+// but no statement of the broker: a cookie that had worked is kept.
+func TestE20CutReplyKeepsTheCookie(t *testing.T) {
+	var cut atomic.Bool
+	var logins atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, _, basic := r.BasicAuth(); basic {
+			logins.Add(1)
+		}
+		if cut.Load() { // fewer bytes than announced, so the server closes
+			w.Header().Set("Content-Length", "1000")
+			_, _ = w.Write([]byte("<rpc-reply>"))
+			return
+		}
+		w.Header().Set("Set-Cookie", "Session=abc; Path=/")
+		_, _ = w.Write([]byte(p1Reply))
+	}))
+	defer srv.Close()
+	e := newEnv(t)
+	nc := e.client(e.specFor("a", "a1", strings.TrimPrefix(srv.URL, "http://"), model.SchemeHTTP))
+	e.mustRun(nc)
+	e.mustRun(nc)
+	cut.Store(true)
+	res := e.run(nc, model.ProbeRedundancy)
+	if res.result != model.ResultParse || !res.fail.unread {
+		t.Fatalf("%v %v", res.result, res.fail)
+	}
+	cut.Store(false)
+	e.mustRun(nc)
+	if n := logins.Load(); n != 1 {
+		t.Errorf("%d logins, want 1", n)
+	}
+}
+
+// TestE20CookieReplacedBetweenPagesProvesNothing: the other kind replaces the
+// cookie while P2a is between two pages; P2a ends well and has shown of neither
+// cookie that it works.
+func TestE20CookieReplacedBetweenPagesProvesNothing(t *testing.T) {
+	e := newEnv(t)
+	node, spec := e.startNode("a", "a1")
+	nc := e.client(spec, "v")
+	e.mustRun(nc) // logs in
+	node.Update(func(s *fakebroker.Script) {
+		s.VPNs = []fakebroker.VPN{
+			fakebroker.NewVPN("v", model.LocalStatusUp), fakebroker.NewVPN("w", model.LocalStatusUp),
+			fakebroker.NewVPN("x", model.LocalStatusUp),
+		}
+		s.Paging.PageSize = 1
+		s.Failure = fakebroker.Failure{Kind: model.ProbeMessageVPN, FromPage: 1, Delay: time.Second}
+	})
+	done := make(chan requestResult, 1)
+	go func() { done <- e.run(nc, model.ProbeMessageVPN) }()
+	until(t, "the second page at the broker", func() bool { return node.Counts().Pages == 1 })
+	e.settle(2) // the request timer and the answer delay
+	// the second page is accepted already; the third is not held back
+	node.Update(func(s *fakebroker.Script) { s.Failure = fakebroker.Failure{} })
+	node.EndSessions()
+	e.mustRun(nc) // refused, logs in and stores a new cookie
+	e.clock.Advance(time.Second)
+	if res := <-done; res.result != model.ResultOK {
+		t.Fatalf("%v %v", res.result, res.fail)
+	}
+	if r := lastRequest(t, node); !r.SessionOK {
+		t.Errorf("the third page: %+v", r)
+	}
+	if nc.session.worked != [2]bool{} {
+		t.Errorf("worked %v", nc.session.worked)
+	}
+	if c := node.Counts(); c.Logins != 2 || c.Pages != 2 {
+		t.Errorf("counts %+v", c)
+	}
+}
+
+// TestE20KindThatStopsWorkingWhileBothRun: as above through the runner, the two
+// kinds in flight together: at most one more login round, then none.
+func TestE20KindThatStopsWorkingWhileBothRun(t *testing.T) {
+	e := newEnv(t)
+	node, spec := e.startNode("a", "a1")
+	e.firstRoundHeld(node, spec, fakebroker.Failure{}) // both work with the cookie
+	node.Update(func(s *fakebroker.Script) {
+		s.Failure = fakebroker.Failure{Kind: model.ProbeMessageVPN, ExecuteCode: "fail"}
+	})
+	round := func() {
+		t.Helper()
+		e.settle(3)
+		if r := e.tickRound(3 * time.Second); r.Nodes[0].P1.Result != model.ResultOK {
+			t.Fatalf("round %d: %+v", r.Number, r.Nodes[0].P1)
+		}
+	}
+	round() // drops the cookie
+	round()
+	// One or two logins, as the order of the two kinds has it: P1 logs in
+	// already in the round of the drop when it starts after it, and in the
+	// next round the second kind may find the cookie of the first.
+	after := node.Counts().Logins
+	if after < 3 || after > 4 {
+		t.Errorf("%d logins after the change, want 3 or 4", after)
+	}
+	for i := 0; i < 10; i++ {
+		round()
+	}
+	if c := node.Counts(); c.Logins != after {
+		t.Errorf("%d logins, want %d", c.Logins, after)
+	}
+}
+
+// TestE20EndedSessionFoundByBothKinds: both kinds meet the ended session in one
+// round and both heal inside it.
+func TestE20EndedSessionFoundByBothKinds(t *testing.T) {
+	e := newEnv(t)
+	node, spec := e.startNode("a", "a1")
+	e.firstRoundHeld(node, spec, fakebroker.Failure{})
+	node.EndSessions()
+	e.okRound()
+	// one or two logins: the second kind may find the cookie of the first
+	after := node.Counts().Logins
+	if after < 3 || after > 4 {
+		t.Errorf("%d logins, want 3 or 4", after)
+	}
+	e.okRound()
+	if c := node.Counts(); c.Logins != after {
+		t.Errorf("%d logins, want %d", c.Logins, after)
+	}
+	e.noWarn()
+	e.assertNoSecrets()
+}
+
 // TestSessionBookkeeping: what the requests of the two kinds, which run at the
 // same time, may report about a cookie in any order.
 func TestSessionBookkeeping(t *testing.T) {
+	const p1, p2a = model.ProbeRedundancy, model.ProbeMessageVPN
 	var s session
 	var hash credHash
 	peer := netip.MustParseAddr("192.0.2.1")
 	at := []netip.Addr{peer}
-	store := func(value string) sessionRef {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	store := func(value string) uint64 {
 		s.store(value, hash, peer)
-		return s.use(hash, at)
+		return s.use(hash, at).id
 	}
+	held := func() uint64 { return s.use(hash, at).id }
+
 	one := store("one")
-	if again := store("one"); again.id != one.id {
-		t.Errorf("the same cookie was stored twice: %d then %d", one.id, again.id)
+	if again := store("one"); again != one {
+		t.Errorf("the same cookie was stored twice: %d then %d", one, again)
 	}
 	two := store("two")
 	// what is said about a replaced cookie changes nothing
-	s.proved(one.id)
-	s.failed(one.id)
-	if s.refused(one.id) || s.use(hash, at).id != two.id {
+	s.proved(one, p1)
+	s.failed(one, p1, now)
+	r := s.refused(one)
+	if r.unworked || s.settle(r, p1, loginAccepted) || s.settle(r, p1, loginRefused) || held() != two || s.refusals != 0 {
 		t.Error("a report on a replaced cookie changed the stored one")
 	}
-	s.failed(two.id) // unproven: kept
-	s.proved(two.id)
-	if s.refused(two.id) || s.refusals != 0 {
-		t.Error("a proven cookie that is refused counts")
+	if s.worked != [2]bool{} || s.bad != [2]bool{} {
+		t.Errorf("marks %v %v", s.worked, s.bad)
 	}
-	if s.use(hash, at).id != 0 || s.refused(two.id) {
-		t.Error("a dropped cookie is still there")
+
+	// the marks are per kind: only a kind that worked drops the cookie
+	s.failed(two, p2a, now)
+	s.proved(two, p1)
+	s.failed(two, p2a, now)
+	if held() != two || s.bad != [2]bool{false, true} || s.worked != [2]bool{true, false} {
+		t.Errorf("cookie %d, marks %v %v", held(), s.worked, s.bad)
 	}
-	// a use that works resets the count
-	s.refused(store("a").id)
-	s.refused(store("b").id)
-	s.proved(store("c").id)
+	// a refusal that the Basic login gets too keeps the cookie
+	r = s.refused(two)
+	if r.unworked || s.settle(r, p1, loginRefused) || held() != two || s.bad != [2]bool{true, true} {
+		t.Errorf("cookie %d, marks %v", held(), s.bad)
+	}
+	s.proved(two, p1)
+	if s.bad != [2]bool{false, true} {
+		t.Errorf("marks %v", s.bad)
+	}
+	// else it is dropped, and one that had worked does not count
+	if s.settle(s.refused(two), p2a, loginAccepted) || held() != 0 || s.refusals != 0 {
+		t.Errorf("cookie %d, refusals %d", held(), s.refusals)
+	}
+	if s.worked != [2]bool{} || s.bad != [2]bool{} {
+		t.Errorf("marks after a drop: %v %v", s.worked, s.bad)
+	}
+
+	// the bound on the drops for failing replies, and what a reload clears
+	drop := func(value string, when time.Time) bool {
+		id := store(value)
+		s.proved(id, p2a)
+		s.failed(id, p2a, when)
+		return held() == 0
+	}
+	for i, v := range []string{"f1", "f2", "f3"} {
+		if !drop(v, now.Add(time.Duration(i)*time.Second)) {
+			t.Fatalf("%s kept", v)
+		}
+	}
+	if drop("f4", now.Add(failureDropWindow-time.Nanosecond)) {
+		t.Error("a fourth drop inside the window")
+	}
+	s.enable() // the cookie has a failing request: dropped
+	if held() != 0 {
+		t.Error("a reload kept a cookie with a failure")
+	}
+	if !drop("f5", now.Add(time.Minute)) {
+		t.Error("a reload did not clear the drop times")
+	}
+	kept := store("good")
+	s.proved(kept, p1)
+	s.enable()
+	if held() != kept {
+		t.Error("a reload dropped a cookie without a failure")
+	}
+	s.drop()
+
+	// a use that works resets the count; one cookie counts once
+	refuse := func(value string) bool { return s.settle(s.refused(store(value)), p1, loginAccepted) }
+	refuse("a")
+	id := store("b")
+	first, second := s.refused(id), s.refused(id) // both kinds got the refusal
+	s.settle(first, p1, loginAccepted)
+	s.settle(second, p2a, loginAccepted)
+	if s.refusals != 2 {
+		t.Errorf("refusals %d, want 2", s.refusals)
+	}
+	s.proved(store("c"), p1)
 	if s.refusals != 0 {
 		t.Errorf("refusals %d", s.refusals)
 	}
 	s.drop()
 	for _, v := range []string{"d", "e"} {
-		if s.refused(store(v).id) {
+		if refuse(v) {
 			t.Fatalf("given up at %s", v)
 		}
 	}
-	if !s.refused(store("f").id) {
+	// the third one gives up, and drops what the Basic login set meanwhile
+	third := s.refused(store("f"))
+	late := s.refused(store("f2a"))
+	store("basic")
+	if !s.settle(third, p1, loginAccepted) || held() != 0 {
 		t.Error("not given up at the third refusal")
 	}
-	if store("g").id != 0 {
+	if s.settle(late, p2a, loginAccepted) {
+		t.Error("given up twice")
+	}
+	if store("g") != 0 {
 		t.Error("a cookie is used after giving up")
 	}
 	s.enable()
-	if store("h").id == 0 {
+	if store("h") == 0 {
 		t.Error("no cookie after enable")
 	}
 	// another address, without any connection that would show the change
-	if s.use(hash, []netip.Addr{netip.MustParseAddr("192.0.2.2")}).id != 0 || s.use(hash, at).id != 0 {
+	if s.use(hash, []netip.Addr{netip.MustParseAddr("192.0.2.2")}).id != 0 || held() != 0 {
 		t.Error("the cookie survived an address change")
+	}
+}
+
+// TestSessionSettle: only an accepted Basic login says that the refused cookie
+// was the cause.
+func TestSessionSettle(t *testing.T) {
+	cases := map[string]struct {
+		login    loginOutcome
+		worked   bool
+		kept     bool
+		refusals int
+	}{
+		"accepted, unworked": {loginAccepted, false, false, 1},
+		"accepted, worked":   {loginAccepted, true, false, 0},
+		"refused, unworked":  {loginRefused, false, true, 0},
+		"refused, worked":    {loginRefused, true, true, 0},
+		"unknown, unworked":  {loginUnknown, false, true, 0},
+		"unknown, worked":    {loginUnknown, true, true, 0},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var s session
+			var hash credHash
+			peer := netip.MustParseAddr("192.0.2.1")
+			s.store("one", hash, peer)
+			id := s.use(hash, []netip.Addr{peer}).id
+			if tc.worked {
+				s.proved(id, model.ProbeRedundancy)
+			}
+			if s.settle(s.refused(id), model.ProbeMessageVPN, tc.login) {
+				t.Error("given up at the first refusal")
+			}
+			kept := s.use(hash, []netip.Addr{peer}).id == id
+			if kept != tc.kept || s.refusals != tc.refusals || s.bad[1] != tc.kept {
+				t.Errorf("kept %v, refusals %d, bad %v", kept, s.refusals, s.bad)
+			}
+		})
+	}
+}
+
+// TestE20ProofOfARequest: a request whose posts carried two different cookies,
+// or one of whose fetches failed, shows of no cookie that it works.
+func TestE20ProofOfARequest(t *testing.T) {
+	st := newReqState(time.Time{})
+	if got := st.proof(); got != 0 {
+		t.Errorf("no cookie carried: %d", got)
+	}
+	st.carry(1)
+	st.carry(1)
+	if got := st.proof(); got != 1 {
+		t.Errorf("one cookie carried: %d", got)
+	}
+	st.carry(2)
+	st.carry(2)
+	if got := st.proof(); got != 0 {
+		t.Errorf("two cookies carried: %d", got)
+	}
+	st = newReqState(time.Time{})
+	st.carry(1)
+	st.spoil()
+	if got := st.proof(); got != 0 {
+		t.Errorf("a failed fetch: %d", got)
 	}
 }

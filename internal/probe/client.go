@@ -37,7 +37,16 @@ type reqState struct {
 	// net/http goes on with although the request was handed a kept connection
 	// does not move the step back.
 	got bool
+	// cookie is the id of the session cookie the request's posts carried and
+	// were not refused with, 0 for none; mixed says that they carried two.
+	cookie uint64
+	mixed  bool
+	// spoiled says that a fetch of the request failed.
+	spoiled bool
 
+	// kind is the kind of the request; like req it is set before the request
+	// is made and never changes.
+	kind model.ProbeKind
 	// req is the request's own context and deadline its end on the injected
 	// clock. net/http hands the dial functions a context that keeps only the
 	// values of the request context, so these travel in the state; both are
@@ -103,6 +112,36 @@ func (s *reqState) dialing(step string) {
 		s.step = step
 	}
 	s.mu.Unlock()
+}
+
+// carry notes that a post of the request carried the session cookie of id and
+// the broker did not refuse it.
+func (s *reqState) carry(id uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cookie != 0 && s.cookie != id {
+		s.mixed = true
+	}
+	s.cookie = id
+}
+
+// spoil notes that a fetch of the request failed.
+func (s *reqState) spoil() {
+	s.mu.Lock()
+	s.spoiled = true
+	s.mu.Unlock()
+}
+
+// proof returns the id of the session cookie the request shows to work: the one
+// its posts carried, when the broker accepted every post of the request. It is
+// 0 when the request carried none or two different ones, or a fetch failed.
+func (s *reqState) proof() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.mixed || s.spoiled {
+		return 0
+	}
+	return s.cookie
 }
 
 // at records the page the request is fetching.
@@ -429,20 +468,37 @@ func xmlWhere(err error) string {
 // design 4.1 steps 1 and 2 (status, execute-result). The request carries the
 // node's session cookie when there is one; a broker that refuses the cookie
 // gets the same body once more with Basic auth, under the same deadline, and
-// that reply is the one that is judged.
-func (nc *nodeClient) fetch(ctx context.Context, st *reqState, body string, page int, doc replyDoc) *failure {
+// that reply is the one that is judged. It also says what the refusal was
+// about: the cookie only when the Basic login is accepted (session.settle). A
+// fetch that fails spoils the request's proof that its cookie works.
+func (nc *nodeClient) fetch(ctx context.Context, st *reqState, body string, page int, doc replyDoc) (f *failure) {
 	st.at(page)
-	f, refused := nc.post(ctx, st, body, doc, true)
-	if refused {
-		f, _ = nc.post(ctx, st, body, doc, false)
+	defer func() {
+		if f != nil {
+			st.spoil()
+		}
+	}()
+	f, refused, _ := nc.post(ctx, st, body, doc, true)
+	if refused.id == 0 {
+		return f
+	}
+	f, _, login := nc.post(ctx, st, body, doc, false)
+	if nc.session.settle(refused, st.kind, login) {
+		nc.p.warnNoSessions(nc.spec)
 	}
 	return f
 }
 
 // post makes one HTTP request: with the session cookie when withSession asks
 // for it and one fits, else with Basic auth. refused reports a 401 or 403 to
-// a cookie, which is no failure of its own.
-func (nc *nodeClient) post(ctx context.Context, st *reqState, body string, doc replyDoc, withSession bool) (f *failure, refused bool) {
+// a cookie, which is no failure of its own and changes nothing yet; login is
+// what the reply says about the login. Any other failure that the broker's
+// reply to a cookie amounts to (`http`, `redirect`, `execute`, `parse`) is told
+// to the session; that a cookie worked is told only when the whole request is
+// over (run). A reply whose header or body could not be read says nothing about
+// the cookie: an over-size header ends at classify, a body that was cut is
+// marked unread.
+func (nc *nodeClient) post(ctx context.Context, st *reqState, body string, doc replyDoc, withSession bool) (f *failure, refused refusal, login loginOutcome) {
 	addrs := nc.addrs.forProbe(nc.spec.ProbeHost != "")
 	l := nc.current(addrs)
 	defer nc.release(l) // deferred first, so it runs after the body is closed
@@ -454,7 +510,7 @@ func (nc *nodeClient) post(ctx context.Context, st *reqState, body string, doc r
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, nc.url, strings.NewReader(body))
 	if err != nil {
 		// uncovered: the URL is built from validated parts, so it always parses
-		return newFailure(model.ResultConnect, "cannot build the request: "+err.Error()), false
+		return newFailure(model.ResultConnect, "cannot build the request: "+err.Error()), refusal{}, loginUnknown
 	}
 	if carried.id != 0 {
 		req.Header.Set("Cookie", sessionCookie+"="+carried.value.Reveal())
@@ -480,7 +536,7 @@ func (nc *nodeClient) post(ctx context.Context, st *reqState, body string, doc r
 	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 	resp, err := l.client.Do(req)
 	if err != nil {
-		return nc.classify(ctx, st, err), false
+		return nc.classify(ctx, st, err), refusal{}, loginUnknown
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusOK {
@@ -491,22 +547,27 @@ func (nc *nodeClient) post(ctx context.Context, st *reqState, body string, doc r
 			}
 		}
 	}
+	switch resp.StatusCode {
+	case http.StatusOK:
+		login = loginAccepted
+	case http.StatusUnauthorized, http.StatusForbidden:
+		login = loginRefused
+	}
 	f = nc.judge(ctx, st, resp, doc)
 	if carried.id == 0 {
-		return f, false
+		return f, refusal{}, login
 	}
-	switch {
-	case f == nil:
-		nc.session.proved(carried.id)
-	case f.class == model.ResultAuth:
-		if nc.session.refused(carried.id) {
-			nc.p.warnNoSessions(nc.spec)
+	if login == loginRefused {
+		return f, nc.session.refused(carried.id), login
+	}
+	st.carry(carried.id)
+	if f != nil && !f.unread && (f.class == model.ResultHTTP || f.class == model.ResultRedirect ||
+		f.class == model.ResultExecute || f.class == model.ResultParse) {
+		if nc.session.failed(carried.id, st.kind, nc.p.d.Clock.Now()) {
+			nc.p.warnDropWithheld(nc.spec, st.kind)
 		}
-		return f, true
-	case f.class == model.ResultHTTP || f.class == model.ResultRedirect || f.class == model.ResultExecute:
-		nc.session.failed(carried.id)
 	}
-	return f, false
+	return f, refusal{}, login
 }
 
 // judge checks one reply and decodes it into doc. It reads every reply to its
@@ -530,11 +591,13 @@ func (nc *nodeClient) judge(ctx context.Context, st *reqState, resp *http.Respon
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
 	if err != nil {
-		// uncovered: a body read error needs a connection cut inside a reply body, which the fake broker cannot script
 		if timedOut(ctx) {
+			// uncovered: the deadline would have to pass inside a reply body, which the fake broker cannot script
 			return nc.classify(ctx, st, err)
 		}
-		return parseFailure("the reply could not be read: " + err.Error())
+		f := parseFailure("the reply could not be read: " + err.Error())
+		f.unread = true
+		return f
 	}
 	if len(data) > maxBodyBytes {
 		return parseFailure("the reply is over 4 MiB")
@@ -567,4 +630,14 @@ func (p *Prober) warnNoSessions(spec model.NodeSpec) {
 		"semp session cookie refused, not used again until a reload: every poll now opens a session on the broker, whose session slots are limited",
 		slog.String("site", string(spec.Site)),
 		slog.String("node", string(spec.Name)))
+}
+
+// warnDropWithheld says that the node keeps its session cookie although a
+// reply to it failed, because of the bound on the drops (session.failed).
+func (p *Prober) warnDropWithheld(spec model.NodeSpec, kind model.ProbeKind) {
+	p.log.LogAttrs(context.Background(), slog.LevelWarn,
+		"semp session kept although a reply failed: the node has logged in again three times in 15 minutes for this request kind; a reload logs in again",
+		slog.String("site", string(spec.Site)),
+		slog.String("node", string(spec.Name)),
+		slog.String("probe", kind.String()))
 }

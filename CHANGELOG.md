@@ -36,7 +36,9 @@
   Kubernetes.
 - The SEMP probes keep their connection and the broker's session cookie
   between polls instead of logging in on a new connection every time, so that
-  the proxy does not use up the SEMP sessions of a broker.
+  the proxy does not use up the SEMP sessions of a broker. A query that gets
+  an error reply of its own does not make the proxy log in again every few
+  polls; a query that is answered 401 or 403 still logs in at every attempt.
 
 ### Not included yet
 

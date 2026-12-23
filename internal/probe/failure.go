@@ -30,6 +30,11 @@ type failure struct {
 	// time limit had passed when it was to start (E36). It is logged as that
 	// and not as a broker that did not answer.
 	unsent bool
+
+	// unread marks a `parse` of a reply whose body could not be read, such as
+	// a connection cut inside it: it is no statement of the broker, so the
+	// session cookie is kept.
+	unread bool
 }
 
 func (f *failure) Error() string { return string(f.class) + ": " + f.msg }

@@ -53,9 +53,17 @@ const (
 	sessionCookie = "Session"
 	// maxSessionBytes is the longest session cookie that is kept.
 	maxSessionBytes = 4 << 10
-	// maxRefusals is the number of unproven session cookies a node may refuse
-	// in a row before the prober stops using them.
+	// maxRefusals is the number of session cookies that never worked which a
+	// node may refuse in a row before the prober stops using them.
 	maxRefusals = 3
+	// maxFailureDrops bounds, per request kind of a node, the session cookies
+	// that are dropped for a failing reply: at most this many in any
+	// failureDropWindow. In dr mode both kinds can log in after a drop, so one
+	// drop can be followed by two logins.
+	maxFailureDrops = 3
+	// failureDropWindow is the window of maxFailureDrops: the broker's idle
+	// limit for a session (F-T9), the time a dropped one still takes a slot.
+	failureDropWindow = 15 * time.Minute
 	// statusNoSession is the status of a broker with no free SEMP session.
 	statusNoSession = 529
 )

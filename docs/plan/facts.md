@@ -203,6 +203,18 @@ stay as verified reference.
   `Session` and `ProxySession`; `Session` alone is accepted as the login and
   is not re-issued on later replies; SEMP v1 has no logout. What a broker
   answers for an expired session is not documented.
+  Measured on the same broker on 2026-12-24: a `Session` cookie the broker
+  does not know, a request without a login and a wrong password are each
+  answered with HTTP 401 (`WWW-Authenticate: Basic realm="CLI"`), and so is
+  the cookie of a session whose CLI user was deleted. A session left idle for
+  16 minutes still answered: the two limits are broker settings, read with
+  SEMP v2 as `serviceSempSessionIdleTimeout` and
+  `serviceSempSessionMaxLifetime` in minutes, and that broker had 3600 and
+  43200. So the reply to a session that ended at the idle limit itself is not
+  measured, and a broker can keep an unused session far longer than 15
+  minutes. SEMP v2 lists the open sessions (`/SEMP/v2/monitor/sessions`, with
+  user, creation and last use). Every Basic login of that check stayed listed
+  as a session of its own.
 
 ## 4. Go standard library (Go 1.27.5 source)
 
@@ -473,6 +485,19 @@ checked against the raw captures by the agent on 2026-12-17.
 - F-M11 Replicated pair, durations on idle brokers, a fresh TLS handshake
   each: SEMP v1 requests took 0.13 to 0.39 s, once 0.89 s; SEMP v2
   requests 0.26 to 0.32 s.
+- F-M12 SEMP v1 access levels of a CLI user, one standalone lab broker
+  (10.26), 2026-12-24, with a user made for the check and deleted after it
+  (answers U4 in part). Global access level `read-only`: `show redundancy`
+  and `show message-vpn *` both answer, the list with all five Message VPNs,
+  whether the user's default VPN access level is `none` or `read-only`.
+  Global `none` with VPN default `read-only`: `show redundancy` is refused,
+  the VPN list answers with all five. Global `none` with VPN default `none`:
+  both are refused. A refusal is HTTP 200 with
+  `<execute-result code="fail" reason="unauthorized" reasonCode="72"/>` and
+  the element `<permission-error>Command prohibited due to Authorization
+  Access Level</permission-error>`, so it is the class `execute`, not
+  `auth`. Not measured: a user with an access-level exception for single
+  VPNs (the reply for a VPN it may not read), and an HA or replicated node.
 
 Limits: nothing was measured on an HA pair, on a monitor node, during a
 failover or switchover, or with a VPN down or disabled.
@@ -556,7 +581,7 @@ its row and gets a dated note.
 | U1 | Health-check result on the HA-active node of a replication-standby site, and during activation. Obsolete 2026-12-17: the design does not use the health check (H31, H32). Measured answer kept: for a standalone node at the standby side, 200 on all three paths (F-M10); the HA-active node of an HA pair was never measured | None (obsolete) |
 | U2 | SEMP v2 `state`, `replicationRole` on an HA-standby node; does SEMP v2 answer there. Obsolete 2026-12-17: SEMP v2 is not used (H30, H31). Measured answer kept: standalone brokers only, `state` `standby` at the standby side and `replicationRole` `standby` with `replicationEnabled` false on a non-replicated VPN, F-D3 | None (obsolete); the four-way picture of the HA-standby node is U23 |
 | U3 | `show redundancy` reply on a standalone broker and after `release-activity`. First half answered 2026-12-17: standalone `show redundancy` reads own-role activity `Local Active`, role `Primary`, `redundancy-status` `Down`, F-M4. Second half open, a confirmation: the reply after `release-activity` | Probe parsing |
-| U4 | Minimum SEMP access level for `show redundancy` and for `show message-vpn *`, and whether a non-admin read-only account sees every Message VPN (`scenarios.md` SC60) | Deployment docs; A3 |
+| U4 | Minimum SEMP access level for `show redundancy` and for `show message-vpn *`, and whether a non-admin read-only account sees every Message VPN (`scenarios.md` SC60). Mostly answered 2026-12-24 (F-M12): global access level `read-only` is the lowest that answers both, and it lists every VPN; a lower level is refused with `execute-result` `fail`, reason `unauthorized`. Open: an account with an access-level exception for single VPNs | Deployment docs; A3 |
 | U5 | TCP and login behaviour of a standby node and of a standby VPN, per protocol (SMF, Web transport, REST, MQTT, AMQP) | Client docs; refusal mode (H23, decided; this measures what a client sees) |
 | U6 | Which client APIs send SNI | SNI routing coverage |
 | U7 | Client API behaviour on accept-then-reset | Refusal mode (H23, decided; this measures what a client sees) |

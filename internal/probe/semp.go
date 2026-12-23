@@ -75,7 +75,7 @@ func (nc *nodeClient) run(parent context.Context, kind model.ProbeKind, st *reqS
 	res := requestResult{kind: kind, start: start}
 	ctx, stop := withDeadline(parent, clock, left)
 	defer stop()
-	st.req = ctx
+	st.req, st.kind = ctx, kind
 	ctx = context.WithValue(ctx, stateKey{}, st)
 	var f *failure
 	switch kind {
@@ -85,6 +85,12 @@ func (nc *nodeClient) run(parent context.Context, kind model.ProbeKind, st *reqS
 		res.p1, f = nc.p1(ctx, st)
 	}
 	res.end = clock.Now()
+	// A session cookie works when the broker accepted every post of the
+	// request. What is found after that -- a reply that cannot be used once
+	// decoded, a paging check, the limit passed -- does not take it back.
+	if id := st.proof(); id != 0 {
+		nc.session.proved(id, kind)
+	}
 	switch {
 	case f != nil && ctx.Err() != nil && !timedOut(ctx):
 		res.cancelled = true

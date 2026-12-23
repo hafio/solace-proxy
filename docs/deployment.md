@@ -50,9 +50,12 @@ password are the two files of `probes.semp.username_file` and
 `probes.semp.password_file` (`/run/secrets/semp-username` and
 `/run/secrets/semp-password` in the examples), one value per file.
 
-The lowest access level that is enough is not confirmed. It is open whether a
-non-admin read-only account can run `show redundancy` and
-`show message-vpn *`, and whether it sees every Message VPN (facts U4 and U8).
+Give the account the global access level `read-only`. On a lab broker (10.26)
+that is the lowest level that can run both `show redundancy` and
+`show message-vpn *`, and it lists every Message VPN; with the global level
+`none` the broker refuses `show redundancy`, whatever the account's VPN access
+levels are (facts F-M12). Not measured: an account with an access-level
+exception for single VPNs (facts U4 and U8).
 A configured VPN that the account does not see is read as not up, is never
 served, and is logged as an ERROR. Check `/status` (see Reaching the admin
 endpoint) or the log for that ERROR after the first start.

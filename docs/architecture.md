@@ -154,8 +154,9 @@ What exists so far, and what each package must not do:
   1.2 or later; name resolution and the handshake run inside the one request
   deadline). Connections are kept, and so is the broker's SEMP session
   cookie, which a request carries instead of Basic auth: a refused cookie
-  is followed by a new login in the same request, and a change of the
-  node's address or of the credentials gives up what was kept
+  is followed by a new login in the same request, a failing reply gives the
+  cookie up only for a request kind that had worked with it, and a change of
+  the node's address or of the credentials gives up what was kept
   (`session.go`). Two probers: P1 `show redundancy` and, in
   `dr` mode, P2a `show message-vpn *` with a paging loop whose cookie is
   checked against an allow-list before it is sent back. Every failure

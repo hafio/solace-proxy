@@ -791,12 +791,34 @@ requests read `ok`.
 A broker has a limited number of SEMP sessions (by its documentation 50 on a
 software broker scaled for 100 connections, 150 for 1000 or more, 2,000 on an
 appliance), shared with its administrators. The proxy keeps its connection and
-the session cookie of its login, so it holds one session per node and replica.
-In `dr` mode the two request kinds can both log in after a start, or after the
-session was dropped, so up to two per node and replica; the one not used ends
-at the broker's idle limit (15 minutes by default). A restart of the proxy
-logs in again, and the old sessions stay until that limit, since SEMP v1 has
-no logout.
+the session cookie of its login, so it normally holds one session per node and
+replica. In `dr` mode the two request kinds can both log in after a start, or
+after the session was dropped, so up to two per node and replica; the one not
+used ends at the broker's idle limit (15 minutes by default). A restart of the
+proxy logs in again, and the old sessions stay until that limit, since SEMP v1
+has no logout.
+
+A reply that fails (`http`, `redirect`, `execute`, `parse`) makes the proxy give
+up the session only when that request kind had worked with it, and at most three
+times in 15 minutes per request kind and node; a query that fails from the start
+does not log in again. A query above the account's access level is such a
+failure (a lab broker answers it `execute` with reason `unauthorized`). A reload
+makes the next poll log in again when the last request of a kind with the cookie
+got a failing reply, or was refused and its new login not accepted; after
+`timeout`, `connect` or `tls` the session is kept. A 401 or 403 is different:
+the proxy tries the credentials at once, so a query that keeps being answered so
+logs in again with every attempt (see the credential runbook above).
+
+**Seen.** WARN `semp probe failed` stays for one node with `class` `http`,
+`execute` or `parse` although the broker is healthy and the account is right.
+**Do:** reload; the reload drops a session whose last request failed.
+
+**Seen.** WARN `semp session kept although a reply failed: the node has logged
+in again three times in 15 minutes for this request kind; a reload logs in
+again` (`site`, `node`, `probe`), at most once in 15 minutes per node. Replies
+of that query alternate between good and failing. A session that is dead and not
+answered with 401 or 403 can now stay up to 15 minutes. **Do:** look at the
+`semp probe failed` lines of the node; reload to log in at once.
 
 **529.** WARN `semp probe failed` with `class=http` and `status=529`: the
 broker has no free session. Wait for idle sessions to end, or delete unused

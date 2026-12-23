@@ -465,17 +465,57 @@ Client rules:
     request logs in with Basic auth, which is no error;
   - a request carries the cookie, and then no `Authorization` header, only
     when that hash is the one of the credentials in force;
-  - 401 or 403 to a cookie drops it and sends the same body once more with
-    Basic auth under the same deadline. That reply is judged as any other;
-    the refused cookie alone is no failure (no WARN, backoff or counter);
-  - another HTTP status or an `execute-result` other than `ok` drops a cookie
-    that had worked before (what a broker answers for an expired session is
-    not documented, and this heals every form of it). A cookie that never
-    worked is kept, so that a standing failure does not log in at every
-    poll. `timeout`, `connect`, `tls` and `parse` keep the cookie;
-  - after three cookies in a row that were refused before they ever worked,
-    the node uses no cookie until a reload or a change of its identity, and
-    one WARN says that every poll now opens a session;
+  - what the stored cookie has done is kept per request kind. A kind has
+    worked with it when the broker accepted every post of a request of that
+    kind (status 200 and `execute-result` `ok`, for every page), at least one
+    of which carried the cookie and none another one; a first page that logged
+    in with Basic auth and later pages that carried the new cookie count. What
+    is found afterwards (a decoded reply that cannot be used, a paging check,
+    the limit passed) does not take that back; a request with a failed post
+    proves nothing;
+  - 401 or 403 to a cookie sends the same body once more with Basic auth
+    under the same deadline. That reply is judged as any other; the refused
+    cookie alone is no failure (no WARN, backoff or counter). What the
+    refusal means is decided after it: only when the Basic login is accepted
+    (status 200, whatever the body says) was the cookie the cause, and it is
+    dropped. When that login is refused too (class `auth`), or gets another
+    status (such as 529) or no reply, the cookie is kept and no refusal is
+    counted; a dead session is then met again by the next request. A lab
+    broker (10.26) answers a wrong password, no login and an unknown cookie
+    with 401, and a query above the account's access level with 200 and
+    `execute-result` `fail`, reason `unauthorized` (class `execute`);
+  - a failure that the broker answers to a cookie (`http`, `redirect`,
+    `execute`, or a `parse` of the reply itself) drops the cookie only when
+    the failing kind had worked with it. A kind that has not is taken to have
+    a failure of its own, so the cookie is kept and a standing failure does
+    not log in at every poll, also while the other kind works with it. So one
+    form of an ended session is not healed by itself: one that the broker
+    answers with something other than 401 or 403, met by a kind that has not
+    worked with that cookie. It ends with a reload, a changed address or
+    changed credentials. A lab broker (10.26) answers an unknown cookie with
+    401, which is healed inside the request in every state;
+  - these keep the cookie: `timeout`, `connect`, `tls`; a reply whose body or
+    header could not be read (a connection cut inside it, a header over 64
+    KiB; both class `parse`); a `parse` found after decoding, for P1 and for
+    P2a;
+  - for each request kind a node makes at most three drops for a failing
+    reply in any 15 minutes, the broker's idle limit for a session (agent
+    default), so that a kind that works and fails in turn does not log in
+    every few polls. A drop that this withholds is said by one WARN, at most
+    once in 15 minutes per node: `semp session kept although a reply failed:
+    the node has logged in again three times in 15 minutes for this request
+    kind; a reload logs in again` (`site`, `node`, `probe`). At worst a dead
+    session that is not answered with 401 or 403 then stays for up to 15
+    minutes;
+  - after three cookies in a row that were refused before they ever worked
+    for a kind, while the Basic login that followed was accepted, the node
+    uses no cookie until a reload or a change of its identity, and one WARN
+    says that every poll now opens a session;
+  - a reload that keeps the session tries cookies again, starts the bounds on
+    the drops and their WARN anew, and drops a cookie whose latest request of
+    a kind got a failing reply or was refused without its Basic login being
+    accepted, so that the next request logs in; it keeps the cookie after
+    `timeout`, `connect` or `tls`;
   - the two kinds of a node may both log in in the first round; neither
     waits for the other (R19);
   - status 529 (no free session) is the class `http` with a text that says so
@@ -2581,7 +2621,7 @@ Not asked of the human; each is a default the human can overrule.
 | E17 | `CAP_NET_RAW`, not `CAP_NET_ADMIN`, for transparent mode | Either passes the kernel check (F-L16); `CAP_NET_RAW` is the narrower one: interface configuration, routing tables and firewall administration belong to `CAP_NET_ADMIN` (F-L21). It does allow raw and packet sockets, and possibly a socket mark `[LAB]` (U17); the proxy uses neither |
 | E18 | Transparent mode does not keep the client's source port; the kernel picks one (`IP_BIND_ADDRESS_NO_PORT`) | Keeping the port can upset connection tracking (F-L20); `OPT-9` if it is ever needed |
 | E19 | The source allow-list is the first step after accept | A denied source takes no cap, peek or dial slot |
-| E20 | SEMP connections and sessions are reused (4.1). Replaces, on 2026-12-23 by the human's decision (H44), the agent default of a fresh connection and a Basic login per request. One transport per node with keep-alive and two idle connections; the broker's `Session` cookie instead of Basic auth while it is taken; both are given up when the node's address changes | A broker has a limited number of SEMP sessions (F-T9), and a login per poll can use them all and lock out the proxy and the administrators. The address check keeps a kept connection and its cookie from outliving the address; a reused connection also saves a TLS handshake |
+| E20 | SEMP connections and sessions are reused (4.1). Replaces, on 2026-12-23 by the human's decision (H44), the agent default of a fresh connection and a Basic login per request. One transport per node with keep-alive and two idle connections; the broker's `Session` cookie instead of Basic auth while it is taken; both are given up when the node's address changes. Agent defaults for giving up a cookie: a failing reply drops it only for a request kind that had worked with it, at most three times per kind in 15 minutes; a refused cookie is kept unless the Basic login that follows is accepted; a reload drops a cookie whose latest request of a kind failed | A broker has a limited number of SEMP sessions (F-T9), and a login per poll can use them all and lock out the proxy and the administrators. The address check keeps a kept connection and its cookie from outliving the address; a reused connection also saves a TLS handshake |
 | E21 | Paging of P2a: at most 100 pages; a cookie of at most 64 KiB, decoded, checked against an allow-list (root `rpc` with only `semp-version`, one `show`, one `message-vpn`; below it only `vpn-name`, `following`, `following-vpn-name`, `count`, `num-elements`, without attributes or children, text of at most 64 bytes each) and re-encoded before it is sent; anything else is `parse` (4.1) | Bounds a reply and keeps a next-page request inside the one command the design asks. The list is derived from the schema (F-X1, F-X2, F-X5, the request schema) because paging was never observed (F-M1, U8); capture C9 confirms the real cookie, and widening the list is a one-line change |
 | E22 | During an auth backoff the prober hashes both credential files once per tick (4.1) | A fixed credential file ends the backoff without a reload (SC23) |
 | E23 | "Absent from every reply" (R4, SC60) is judged only in a round in which the resolved node of every site the VPN is read at gave a complete reply; otherwise the condition keeps its previous state (4.11) | A site whose list fails does not raise a false absence ERROR |

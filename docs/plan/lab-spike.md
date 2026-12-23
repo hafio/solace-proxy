@@ -296,7 +296,7 @@ added to `facts.md`).
 | U1 | Obsolete 2026-12-17: the design does not use the health check (H31, H32). Not asked | obsolete | - |
 | U2 | Obsolete 2026-12-17: SEMP v2 is not used (H30, H31). Not asked; the HA-standby node's `local-status` is U23 | obsolete | - |
 | U3 | First half answered 2026-12-17 (standalone `show redundancy`: `Primary`, own-role activity `Local Active`, F-M4). Second half: `show redundancy` after `release-activity`, on a standalone broker (`sa-release`) and on an HA pair (`ha-during-release`) | | |
-| U4 | Lowest SEMP access level that works for `show redundancy` and for `show message-vpn *`; whether a non-admin read-only account sees every Message VPN; the reply for a VPN it may not read (section 2 item 1) | | |
+| U4 | Lowest SEMP access level that works for `show redundancy` and for `show message-vpn *`; whether a non-admin read-only account sees every Message VPN; the reply for a VPN it may not read (section 2 item 1) | 2026-12-24, one standalone broker: global `read-only` is the lowest level that answers both and lists every VPN; below it the reply is HTTP 200 with `execute-result` `fail`, reason `unauthorized`. Open: a VPN the account may not read (access-level exception) | `facts.md` F-M12; no capture file, the replies were read directly |
 | U5 | TCP and login behaviour of a standby node and a standby VPN, per protocol | | |
 | U6 | SNI per client API | | |
 | U7 | Client behaviour on accept-then-reset | | |

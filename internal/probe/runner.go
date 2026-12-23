@@ -528,7 +528,8 @@ func (r *runner) checkCredentialFiles() {
 // changed or removed node is dropped, its requests cancelled and results
 // dropped (R27). Every node gets a client for its next request; the client it
 // had is retired, its kept connections closed. A node that keeps its state
-// keeps its SEMP session and tries cookies again.
+// keeps its SEMP session, unless the latest request of a kind with it failed,
+// and tries cookies again.
 func (r *runner) applyNodes(cfg *config) {
 	next := make(map[model.NodeID]*nodeState, len(cfg.s.Nodes))
 	var order []*nodeState
