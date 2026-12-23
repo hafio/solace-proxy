@@ -191,6 +191,18 @@ stay as verified reference.
   lists. What counts is that retries x retries per host x wait reaches
   300 s. API defaults are far shorter (JCSMP: 3 retries, 3 s wait, about
   9 s). Reconnect retries -1 for DR. [S29][S30]
+- F-T9 SEMP sessions. A broker has a limited number of them: the page on
+  Broker Manager sessions gives 50 on a software broker scaled for 100
+  connections, 150 for 1000 or more and 2,000 on an appliance. By default a
+  session ends after 15 minutes idle or after 30 days in all. A broker with
+  no free session answers `529 No SEMP Session Available`. A connection may
+  be kept open; at most 500 SEMP v1 requests run at once, and at most ten
+  requests per second are advised. [S76][S77][S78][S74]
+  Measured for SEMP v1 on a lab broker (10.26) on 2026-12-19: a Basic login
+  without a session cookie opens a new session; the reply sets the cookies
+  `Session` and `ProxySession`; `Session` alone is accepted as the login and
+  is not re-issued on later replies; SEMP v1 has no logout. What a broker
+  answers for an expired session is not documented.
 
 ## 4. Go standard library (Go 1.27.5 source)
 
@@ -682,6 +694,9 @@ build the Compose set.
   Solace community forum post (single, unofficial; no address recorded)
 - [S74] https://docs.solace.com/Admin/SEMP/Using-Legacy-SEMP.htm
 - [S75] https://github.com/solacecommunity/solace-prometheus-exporter
+- [S76] https://docs.solace.com/Admin/SEMP/SEMP-Security.htm
+- [S77] https://docs.solace.com/Admin/Broker-Manager/PubSub-Manager-Sessions.htm
+- [S78] https://docs.solace.com/Services/Managing-Services.htm
 - Pipe limits: https://man7.org/linux/man-pages/man7/pipe.7.html
 - Go: `$GOROOT/src/net`, `internal/poll`, `crypto/tls`, `os/signal`,
   `syscall`, `runtime` at go1.27.5.

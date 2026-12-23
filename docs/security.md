@@ -78,6 +78,17 @@ and a pointer for secrets at rest so far. The threat table itself is `docs/plan/
 - The startup summary is written at every level through its own handler and
   carries `instance`, so the first line of a log names the process.
 
+## SEMP probing (`internal/probe`)
+
+- The credentials travel as Basic auth at a login, over TLS unless the named
+  opt-in `probes.semp.allow_plaintext` is used. Later requests carry the
+  broker's `Session` cookie instead, which is as good as the credentials for
+  SEMP until the session ends. It is held in the `Secret` type, in memory
+  only, and reaches no log line, error text, `/status` or metric.
+- A kept connection and its cookie are given up when the node's address
+  changes, so a cookie is not sent to a new address; a cookie is not used
+  after the credentials in force have changed.
+
 ## Secrets at rest and container posture
 
 Where the SEMP credentials rest with each runtime (host files, the Podman

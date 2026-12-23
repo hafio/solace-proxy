@@ -333,12 +333,11 @@ func (s *Store) Apply(r model.RoundResult) bool {
 	}
 	now := s.clock.Now()
 	s.round = model.Round{
-		Number:    r.Number,
-		Tick:      tick,
-		Synthetic: r.Synthetic,
-		Published: now,
-		// R28: every published state is valid for (fall + 2) * interval.
-		ValidUntil: now.Add(time.Duration(s.set.Probes.Fall+2) * s.set.Probes.Interval),
+		Number:     r.Number,
+		Tick:       tick,
+		Synthetic:  r.Synthetic,
+		Published:  now,
+		ValidUntil: s.validUntil(now),
 	}
 	s.applied = true
 	s.applyRoutes()
@@ -1259,7 +1258,8 @@ func (s *Store) install(set Settings, commit time.Time) (changed map[model.NodeI
 // UNKNOWN, a removed node or VPN drops its state. Every route of the new
 // table is re-evaluated against the kept state and published at once. The
 // re-evaluation is not a round (R30 point 6): it keeps the round number,
-// tick, publish time and valid_until of the round it rests on. An error
+// tick and publish time of the round it rests on, and its valid_until too
+// unless the new fall and interval give a later one (R28, E38). An error
 // means the reload was refused and the running settings stay in force.
 func (s *Store) Reload(set Settings) error {
 	if err := set.Validate(); err != nil {
@@ -1398,7 +1398,20 @@ func (s *Store) Reload(set Settings) error {
 		v.settled = NextSettledVPN(v.settled, r, nil)
 		s.setVPN(v, in, r)
 	}
+	// R28, E38: the first round of the new schedule can take as long as the
+	// new interval and timeout allow, so the state it follows is valid for as
+	// long as the new values say, counted from its own publication. Never
+	// shorter than before, and a state that has run out is not revived.
+	if end := s.validUntil(s.round.Published); !commit.After(s.round.ValidUntil) && end.After(s.round.ValidUntil) {
+		s.round.ValidUntil = end
+	}
 	s.applyRoutes()
 	s.publish()
 	return nil
+}
+
+// validUntil is the end of the validity of a state published at the given
+// time: (fall + 2) * interval later, with the values in force (R28).
+func (s *Store) validUntil(published time.Time) time.Time {
+	return published.Add(time.Duration(s.set.Probes.Fall+2) * s.set.Probes.Interval)
 }

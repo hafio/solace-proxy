@@ -854,7 +854,9 @@ completeness; the proxy asks none of them (H31, H32, section 1).
   (9 s), a watchdog feeds rounds in which every node is `U`; every
   published state is valid for `(fall + 2) * interval` (12 s), after which
   every route resets with `signal-lost` (`design.md` 4.2, 4.9; agent
-  default, O5). The sample the watchdog sets for a node whose round did
+  default, O5). A reload that raises the product raises the end of the
+  running state with it, counted from its publication; it never lowers it
+  and never revives a state that has run out (E38). The sample the watchdog sets for a node whose round did
   not complete counts as a failed `U`: it resets a rise run and counts
   toward a fall run; it is not `pending`.
 - R29 Kept readings: stated in 3.4, after R16 and before R17.

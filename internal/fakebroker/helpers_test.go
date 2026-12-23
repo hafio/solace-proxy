@@ -20,7 +20,8 @@ const (
 )
 
 // rig is a node on a loopback listener with a fake clock and a client that
-// opens a fresh connection per request.
+// opens a fresh connection per request, so that the tests of the fake count
+// every one.
 type rig struct {
 	t      *testing.T
 	node   *Node

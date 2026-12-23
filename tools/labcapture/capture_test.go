@@ -717,3 +717,45 @@ func TestCaptureCountsWhatTheMaskChanged(t *testing.T) {
 		t.Error("an exchange the mask did not change holds a masked field")
 	}
 }
+
+// TestCaptureReusesTheSession: the requests of the runs use one connection and
+// one SEMP session, and the cookie is in no stored file and no printed line.
+func TestCaptureReusesTheSession(t *testing.T) {
+	h := newHarness(t, 1)
+	if code := h.capture("session", "-every", "50ms", "-for", "200ms"); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, h.stderr.String())
+	}
+	c := h.nodes[0].Counts()
+	if c.Total < 4 || c.Connections != 1 || c.Logins != 1 {
+		t.Errorf("counts = %+v, want one connection and one login", c)
+	}
+	for i, r := range h.nodes[0].Requests() {
+		if first := i == 0; r.HasAuth != first || r.SessionOK == first {
+			t.Errorf("request %d = %+v", i, r)
+		}
+	}
+	all := allOutput(t, h.labDir("session")) + h.stdout.String() + h.stderr.String()
+	if strings.Contains(all, "fbsess") || strings.Contains(all, "fbproxy") {
+		t.Error("a session cookie is in the output")
+	}
+}
+
+// TestCaptureLogsInAgainWhenTheCookieIsRefused: a refused cookie costs a
+// second request with Basic auth; the stored exchange is that one's.
+func TestCaptureLogsInAgainWhenTheCookieIsRefused(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		h := newHarness(t, 1)
+		h.nodes[0].Update(func(s *fakebroker.Script) {
+			s.Sessions = fakebroker.Sessions{Refuse: true, RefusalStatus: status}
+		})
+		if code := h.capture("refused"); code != 0 {
+			t.Fatalf("exit %d, stderr %q", code, h.stderr.String())
+		}
+		if c := h.nodes[0].Counts(); c.Total != 3 || c.Unauthorized != 1 || c.Logins != 2 {
+			t.Errorf("counts = %+v", c)
+		}
+		if got := exchanges(t, h.labDir("refused"), "a1", "p2a"); len(got) != 1 || got[0].Status != http.StatusOK {
+			t.Errorf("p2a = %+v", got)
+		}
+	}
+}

@@ -2,7 +2,7 @@
 
 This document says, in plain words, what solace-proxy does with every new client connection, and
 when. It is the readable account of `docs/plan/scenarios.md` (the specification, as revised to
-2026-12-20) and of the human decisions H1 to H43 recorded in `docs/plan/README.md`. It is meant for
+2026-12-20) and of the human decisions H1 to H44 recorded in `docs/plan/README.md`. It is meant for
 checking that the behaviour is the one intended. Where this document and the specification differ,
 the specification governs; rule numbers (R1 to R30), timing figures (TM1 to TM12), scenario ids
 (SC1 to SC71) and open-point numbers (O5 items, U numbers) point back into it.
@@ -447,8 +447,8 @@ answer and a1 stays silent; a2 answers `N` from 9.
   was served before (a start, a refusal just before), or the pair was never seen settled, the conflict
   is refused at once. Examples: two nodes confirmed one round apart at a start; a node that was
   unread since the last refusal and then answers active; a node changed by a reload (R30 point 2,
-  H41; SC65, SC66, SC67, SC27). The formal condition is the agent's reading of H41 and the human can
-  overrule it (O5 item 39).
+  H41; SC65, SC66, SC67, SC27). The formal condition is the agent's reading of H41; the human
+  accepted its consequences on 2026-12-23 (O5 item 39; 7.6).
 - How the mark "seen as active and standby" is set and cleared. Only a round sets it: the other
   node's `N` in that round, beside a dial. An `X`, a failure, a running answer, the dialled node's
   own `N`, a watchdog round and a reload's re-evaluation do not. A run of dial results begins with
@@ -618,8 +618,10 @@ A start (SC2):
 - If no round result arrives within 9 s, a watchdog feeds rounds in which every node is `U`. The
   sample counts as a failed `U`: it resets a rise run and counts toward a fall run; it is not
   `pending` (R28; agent default, O5 items 18 and 28).
-- A published state is valid for 12 s. After that every route is refused with `signal-lost` (R28,
-  TM9; agent default, O5 item 18).
+- A published state is valid for 12 s, `(fall + 2) * interval`. After that every route is refused with
+  `signal-lost` (R28, TM9; agent default, O5 item 18). A reload that raises `fall` or `interval`
+  extends the running state to match, counted from its publication; it never shortens it and never
+  revives a state that has run out (R28; `design.md` E38; the human, 2026-12-23).
 - Warm-up counts published rounds, watchdog rounds included (R26).
 
 ## 5. Scenarios
@@ -2578,8 +2580,8 @@ is always a refusal that comes earlier, never a dial that lasts longer. Refused 
 - a replica with a different history than the others: one that saw the pair settled holds, one that
   started later refuses (SC54, SC65).
 
-**Accepted because** the human decided the staggered start ("refuse"); the other cases follow from
-the agent's formalisation, which the human can overrule (H41; 9.1). The ERROR at the declaration
+**Accepted because** the human decided the staggered start ("refuse") and accepted the other cases,
+which follow from the agent's formalisation, on 2026-12-23 (H41). The ERROR at the declaration
 says that the pair was not seen as active and standby; the mark itself is not shown in `/status`.
 
 ### 7.7 Several replicas
@@ -2676,8 +2678,9 @@ Other agent defaults that can still move a scenario:
   it is the previous target (item 5); the hold of a silent target belongs to the target only and
   is not ended by a suspect (item 7); "we try again on a1" means that a1 is served again only once
   it is confirmed active again, so the site refuses with `signal-lost` meanwhile (SC71).
-- Item 39 (the detail of H41): the pair must have been seen settled in the present run of dial
-  results; every refusal ends the run; a changed node identity clears the mark.
+- Item 39 (the detail of H41; its consequences in 7.6 were accepted by the human on 2026-12-23): the
+  pair must have been seen settled in the present run of dial results; every refusal ends the run; a
+  changed node identity clears the mark.
 - Item 5: a target that answers "not active" is dialled for `fall` - 1 rounds (one at the defaults)
   and only if it is the previous target; items 6 and 9: tie-breaks, and only a `NOT_ACTIVE` node is a
   standby.

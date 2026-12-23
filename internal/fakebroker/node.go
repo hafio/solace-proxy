@@ -28,6 +28,11 @@ const (
 	readWait   = 10 * time.Second
 	writeWait  = 2 * time.Minute // above MaxWait, so a scripted hang is not cut short
 	idleWait   = 10 * time.Second
+
+	sessionCookie = "Session"
+	proxyCookie   = "ProxySession"
+	// statusNoSession is what a broker with no free SEMP session answers.
+	statusNoSession = 529
 )
 
 // Counts are the request counters of one node.
@@ -38,25 +43,30 @@ type Counts struct {
 	Pages        int // P2a, later pages (a cookie sent back)
 	Other        int // a body matching neither constant body nor an issued cookie, or a method other than POST
 	NotFound     int // any path other than /SEMP, /health-check/... and /SEMP/v2/... included
-	Unauthorized int // answered 401; the request is counted under its kind as well
+	Unauthorized int // refused (401, or Sessions.RefusalStatus); counted under its kind as well
+	Logins       int // SEMP sessions opened by a Basic login
 	// Connections is the number of TCP connections accepted by the listener
-	// Start serves, so "a fresh connection per request" is checkable.
+	// Start serves, so the reuse of connections is checkable.
 	Connections int
 }
 
-// Request is one logged request. The credential is never kept: the
-// Authorization header is removed from Header, and HasAuth and AuthOK say
-// what it was.
+// Request is one logged request. No credential is kept: the Authorization and
+// Cookie headers are removed from Header, and HasAuth, HasSession, SessionOK
+// and AuthOK say what they were.
 type Request struct {
 	Method string
 	Path   string
 	Proto  string      // for example HTTP/1.1
 	Host   string      // the Host header value
-	Header http.Header // a copy, without Authorization
+	Header http.Header // a copy, without Authorization and Cookie
 	// HasAuth reports an Authorization header; AuthOK that the node accepted
 	// it (true too when the script requires no authentication).
 	HasAuth bool
 	AuthOK  bool
+	// HasSession reports a Session cookie; SessionOK that the request was
+	// accepted by it, having no Authorization header.
+	HasSession bool
+	SessionOK  bool
 	// Body is at most the first 4096 bytes of the request body; BodyLen is
 	// its full length.
 	Body    string
@@ -81,8 +91,13 @@ type Node struct {
 	counts Counts
 	log    []Request
 	issued map[string]int // canonical cookie -> the page it asks for
-	srv    *http.Server
-	closed bool
+	// sessions holds the ids of the open SEMP sessions, and opened counts
+	// every one ever opened, so that no id is used twice.
+	sessions map[string]bool
+	opened   int
+	conns    map[net.Conn]bool // the connections that are open
+	srv      *http.Server
+	closed   bool
 }
 
 // New returns a node on DefaultScript (Basic auth required). tlsConfig nil
@@ -98,6 +113,8 @@ func New(clock model.Clock, tlsConfig *tls.Config) *Node {
 		readTimeout: readWait,
 		script:      DefaultScript(),
 		issued:      map[string]int{},
+		sessions:    map[string]bool{},
+		conns:       map[net.Conn]bool{},
 	}
 }
 
@@ -105,11 +122,56 @@ func New(clock model.Clock, tlsConfig *tls.Config) *Node {
 // f runs with the lock held, so it must not call a method of the node
 // (Script, Counts, Requests, Reset, Update). A script change keeps the
 // cookies issued so far, so a test can change the script between two pages;
-// Reset forgets them.
+// Reset forgets them. A change of the credentials ends every SEMP session.
 func (n *Node) Update(f func(*Script)) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	auth := n.script.Auth
 	f(&n.script)
+	if n.script.Auth != auth {
+		clear(n.sessions)
+	}
+}
+
+// EndSessions ends every SEMP session, as an idle or age limit of a broker
+// does. The connections stay open.
+func (n *Node) EndSessions() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	clear(n.sessions)
+}
+
+// OpenConnections is the number of connections that are open now.
+func (n *Node) OpenConnections() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return len(n.conns)
+}
+
+// DropConnections closes every open connection, idle ones included, as a
+// broker that ends kept connections does. The sessions stay.
+func (n *Node) DropConnections() {
+	n.mu.Lock()
+	conns := make([]net.Conn, 0, len(n.conns))
+	for c := range n.conns {
+		conns = append(conns, c)
+	}
+	n.mu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+}
+
+// track follows the life of every connection (http.Server.ConnState).
+func (n *Node) track(c net.Conn, state http.ConnState) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	switch state {
+	case http.StateNew:
+		n.conns[c] = true
+	case http.StateClosed, http.StateHijacked:
+		delete(n.conns, c)
+	}
 }
 
 // Script returns a copy of the current script.
@@ -181,6 +243,7 @@ func (n *Node) Start(l net.Listener) error {
 		IdleTimeout:       idleWait,
 		MaxHeaderBytes:    64 << 10,
 		ErrorLog:          log.New(io.Discard, "", 0),
+		ConnState:         n.track,
 	}
 	n.srv = srv
 	go func() { _ = srv.Serve(l) }() // Serve ends with an error on Close
@@ -231,8 +294,16 @@ func (n *Node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		n.mu.Lock()
 		n.counts.Unauthorized++
 		n.mu.Unlock()
+		status := http.StatusUnauthorized
+		if req.HasSession && !req.HasAuth && s.Sessions.RefusalStatus != 0 {
+			status = s.Sessions.RefusalStatus
+		}
 		w.Header().Set("WWW-Authenticate", `Basic realm="fakebroker"`)
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		http.Error(w, "unauthorized", status)
+		return
+	}
+	if req.HasAuth && !n.login(w, s.Sessions) {
+		http.Error(w, "No SEMP Session Available", statusNoSession)
 		return
 	}
 	f := s.Failure
@@ -263,10 +334,33 @@ func (n *Node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	respond(w, []byte(reply), failing && f.Gzip)
 }
 
+// login opens a session for an accepted Basic login and sets its cookies. It
+// reports false when the broker has no free session.
+func (n *Node) login(w http.ResponseWriter, s Sessions) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if s.Max > 0 && len(n.sessions) >= s.Max {
+		return false
+	}
+	if len(n.sessions) >= maxLogged { // a stack left running stays bounded
+		clear(n.sessions)
+	}
+	n.opened++
+	n.counts.Logins++
+	id := "fbsess-" + n.token + "-" + strconv.Itoa(n.opened)
+	n.sessions[id] = true
+	if !s.NoCookie {
+		http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: id, Path: "/", HttpOnly: true}) // #nosec G124 -- a fake broker, also served over plain HTTP
+		http.SetCookie(w, &http.Cookie{Name: proxyCookie, Value: "fbproxy-" + n.token, Path: "/"}) // #nosec G124 -- a fake broker, also served over plain HTTP
+	}
+	return true
+}
+
 // newRequest records what a request shows, never its credential.
 func newRequest(r *http.Request, body []byte) Request {
 	h := r.Header.Clone()
 	h.Del("Authorization")
+	h.Del("Cookie")
 	req := Request{
 		Method: r.Method, Path: r.URL.Path, Proto: r.Proto, Host: r.Host, Header: h,
 		HasAuth: r.Header.Get("Authorization") != "", BodyLen: len(body),
@@ -283,7 +377,11 @@ func (n *Node) classify(r *http.Request, body []byte) (Request, Script) {
 	defer n.mu.Unlock()
 	req := newRequest(r, body)
 	s := n.script.clone()
-	req.AuthOK = !s.Auth.Required || credentialOK(r, s.Auth)
+	if c, err := r.Cookie(sessionCookie); err == nil {
+		req.HasSession = true
+		req.SessionOK = !req.HasAuth && !s.Sessions.Refuse && n.sessions[c.Value]
+	}
+	req.AuthOK = !s.Auth.Required || req.SessionOK || credentialOK(r, s.Auth)
 	n.counts.Total++
 	switch text := string(body); {
 	case text == bodyRedundancy:

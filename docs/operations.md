@@ -486,10 +486,10 @@ settings are in force, the probes are not. Restart the process. The reload is
 counted and logged as accepted when the runner comes back, or when a shutdown
 stops waiting for it after 10 s (then with a WARN, an ERROR and exit code 1).
 
-One known limit: the snapshot keeps the validity of its round across a reload,
-so a reload that raises both `probes.interval` and `probes.semp.timeout` while
-one node does not answer can make every route refuse with `signal-lost` for some
-seconds, until the first round under the new settings closes.
+The running routing state stays valid across a reload until the first round under
+the new settings closes, also when `probes.interval` and `probes.semp.timeout`
+are raised a lot and a node does not answer: its validity, `(fall + 2) *
+interval`, follows the new values when they give a later end.
 
 What a reload can change, and what it cannot:
 
@@ -786,6 +786,29 @@ credential file changed` or `the configuration was reloaded`). Only the first
 of these shows that the account works: check that the gauge stays 0 and the
 requests read `ok`.
 
+### SEMP sessions
+
+A broker has a limited number of SEMP sessions (by its documentation 50 on a
+software broker scaled for 100 connections, 150 for 1000 or more, 2,000 on an
+appliance), shared with its administrators. The proxy keeps its connection and
+the session cookie of its login, so it holds one session per node and replica.
+In `dr` mode the two request kinds can both log in after a start, or after the
+session was dropped, so up to two per node and replica; the one not used ends
+at the broker's idle limit (15 minutes by default). A restart of the proxy
+logs in again, and the old sessions stay until that limit, since SEMP v1 has
+no logout.
+
+**529.** WARN `semp probe failed` with `class=http` and `status=529`: the
+broker has no free session. Wait for idle sessions to end, or delete unused
+ones on the broker. The line comes from a request that had to log in.
+
+**Seen.** WARN `semp session cookie refused, not used again until a reload ...`
+(`site`, `node`), once. The broker, or something between it and the proxy,
+did not accept the cookie of three logins in a row. Probing goes on with Basic
+auth, but every poll now opens a session on the broker and its slots can run
+out. Check what sits on the SEMP path (a load balancer or a gateway that drops
+or rewrites cookies), then reload, which tries cookies again.
+
 ### Loss of the SEMP path
 
 **Seen.** WARN `semp probe failed` with a `class` (rate-limited);
@@ -801,7 +824,7 @@ round, before anything is refused. It is not logged while one node answers.
 | `tls` | Handshake or verification failed: expired certificate, wrong CA file, a name that does not match. The line names `server_name` |
 | `auth` | 401 or 403: see the credential runbook above |
 | `redirect` | The reply was a redirect, which is refused: check the SEMP port and anything between |
-| `http` | Another HTTP status; the line carries it |
+| `http` | Another HTTP status; the line carries it. 529: the broker has no free SEMP session, see SEMP sessions below |
 | `execute` | HTTP 200, but the broker did not report the command as `ok`: check what the SEMP account may run |
 | `parse` | The reply could not be used: not the expected XML or fields, or over the size limit |
 

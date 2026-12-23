@@ -349,3 +349,135 @@ func TestDelayOnADeadConnectionEnds(t *testing.T) {
 		t.Errorf("the handler went on: %d timers, body %q", clock.Pending(), rec.Body.String())
 	}
 }
+
+// sessionPost sends body with a Session cookie and no credential, and returns
+// the status.
+func (r *rig) sessionPost(id, body string) int {
+	r.t.Helper()
+	req, err := http.NewRequest(http.MethodPost, r.url+"/SEMP", strings.NewReader(body))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	req.AddCookie(&http.Cookie{Name: "Session", Value: id}) // #nosec G124 -- a request cookie in a test
+	resp, err := r.client.Do(req)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	return resp.StatusCode
+}
+
+// login sends body with the default credential and returns the status and the
+// session cookie, empty when none was set.
+func (r *rig) login(body string) (int, string) {
+	r.t.Helper()
+	status, header, _ := r.do(http.MethodPost, "/SEMP", body, DefaultUsername, DefaultPassword)
+	for _, c := range (&http.Response{Header: header}).Cookies() {
+		if c.Name == "Session" {
+			return status, c.Value
+		}
+	}
+	return status, ""
+}
+
+// TestSessions: a Basic login opens a session whose cookie is accepted alone,
+// until the sessions end or the credentials change; the request log keeps no
+// cookie.
+func TestSessions(t *testing.T) {
+	rg := newRig(t, func(s *Script) { s.Auth.Required = true })
+	status, id := rg.login(testP1)
+	if status != http.StatusOK || id == "" {
+		t.Fatalf("login: %d %q", status, id)
+	}
+	if got := rg.sessionPost(id, testP1); got != http.StatusOK {
+		t.Errorf("with the cookie: %d", got)
+	}
+	if got := rg.sessionPost(id+"x", testP1); got != http.StatusUnauthorized {
+		t.Errorf("an unknown cookie: %d", got)
+	}
+	rg.node.EndSessions()
+	if got := rg.sessionPost(id, testP1); got != http.StatusUnauthorized {
+		t.Errorf("after EndSessions: %d", got)
+	}
+	_, id = rg.login(testP1)
+	rg.node.Update(func(s *Script) { s.Auth.Password = "another-example" })
+	rg.node.Update(func(s *Script) { s.Auth.Password = DefaultPassword })
+	if got := rg.sessionPost(id, testP1); got != http.StatusUnauthorized {
+		t.Errorf("after a change of the credentials: %d", got)
+	}
+	c := rg.node.Counts()
+	if c.Logins != 2 || c.Unauthorized != 3 {
+		t.Errorf("counts %+v", c)
+	}
+	reqs := rg.node.Requests()
+	if !reqs[1].HasSession || !reqs[1].SessionOK || reqs[1].HasAuth || reqs[1].Header.Get("Cookie") != "" {
+		t.Errorf("the request with the cookie: %+v", reqs[1])
+	}
+}
+
+// TestSessionScripts: a broker that sets no cookie, one that refuses its own
+// with the scripted status, and one with no free session.
+func TestSessionScripts(t *testing.T) {
+	rg := newRig(t, func(s *Script) { s.Auth.Required = true })
+	rg.node.Update(func(s *Script) { s.Sessions.NoCookie = true })
+	if status, id := rg.login(testP1); status != http.StatusOK || id != "" {
+		t.Errorf("no cookie: %d %q", status, id)
+	}
+	rg.node.Update(func(s *Script) { s.Sessions = Sessions{Refuse: true, RefusalStatus: http.StatusForbidden} })
+	_, id := rg.login(testP1)
+	if got := rg.sessionPost(id, testP1); got != http.StatusForbidden {
+		t.Errorf("a refusing broker: %d", got)
+	}
+	rg.node.Update(func(s *Script) { s.Sessions = Sessions{Max: 2} })
+	if status, _ := rg.login(testP1); status != statusNoSession {
+		t.Errorf("with two sessions open and a cap of two: %d", status)
+	}
+	rg.node.EndSessions()
+	if status, _ := rg.login(testP1); status != http.StatusOK {
+		t.Errorf("after the sessions ended: %d", status)
+	}
+}
+
+// TestSessionsStayBounded: a node that nobody asks with its cookies forgets
+// the open sessions at the bound instead of growing.
+func TestSessionsStayBounded(t *testing.T) {
+	rg := newRig(t, func(s *Script) { s.Auth.Required = true })
+	rg.node.mu.Lock()
+	for i := 0; i < maxLogged; i++ {
+		rg.node.sessions[fmt.Sprintf("old-%d", i)] = true
+	}
+	rg.node.mu.Unlock()
+	_, id := rg.login(testP1)
+	if got := rg.sessionPost(id, testP1); got != http.StatusOK {
+		t.Errorf("the session of the last login: %d", got)
+	}
+	rg.node.mu.Lock()
+	defer rg.node.mu.Unlock()
+	if n := len(rg.node.sessions); n != 1 {
+		t.Errorf("%d sessions, want the last one only", n)
+	}
+}
+
+// TestDropConnections: an idle connection is counted while it is open and is
+// closed by DropConnections; the sessions stay.
+func TestDropConnections(t *testing.T) {
+	rg := newRig(t, func(s *Script) { s.Auth.Required = true })
+	waitOpen := func(want int) {
+		t.Helper()
+		for end := time.Now().Add(testkit.Wait); rg.node.OpenConnections() != want; time.Sleep(time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("%d open connections, want %d", rg.node.OpenConnections(), want)
+			}
+		}
+	}
+	_, id := rg.login(testP1)
+	waitOpen(0) // the connection of the login has gone
+	conn := testkit.Dial(t, strings.TrimPrefix(rg.url, "http://"), testkit.Wait)
+	waitOpen(1)
+	rg.node.DropConnections()
+	_ = testkit.ExpectClosed(t, conn, testkit.Wait) // it fails the test itself
+	waitOpen(0)
+	if got := rg.sessionPost(id, testP1); got != http.StatusOK {
+		t.Errorf("the session after the drop: %d", got)
+	}
+}

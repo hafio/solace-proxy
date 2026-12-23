@@ -33,6 +33,10 @@ type reqState struct {
 	mu   sync.Mutex
 	step string
 	page int // the page being fetched: 1 for P1 and for the first page of P2a
+	// got says that the attempt in progress has its connection. A dial that
+	// net/http goes on with although the request was handed a kept connection
+	// does not move the step back.
+	got bool
 
 	// req is the request's own context and deadline its end on the injected
 	// clock. net/http hands the dial functions a context that keeps only the
@@ -75,6 +79,30 @@ func (s *reqState) get() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.step
+}
+
+// getting notes that net/http looks for a connection: at the start of a
+// request and again when it replaces a kept connection that had been closed.
+func (s *reqState) getting() {
+	s.mu.Lock()
+	s.got = false
+	s.mu.Unlock()
+}
+
+// connected notes that the request has its connection, new or kept.
+func (s *reqState) connected() {
+	s.mu.Lock()
+	s.got, s.step = true, "send"
+	s.mu.Unlock()
+}
+
+// dialing records a step of a dial, unless the request has a connection.
+func (s *reqState) dialing(step string) {
+	s.mu.Lock()
+	if !s.got {
+		s.step = step
+	}
+	s.mu.Unlock()
 }
 
 // at records the page the request is fetching.
@@ -121,22 +149,28 @@ type tlsError struct{ err error }
 func (e *tlsError) Error() string { return e.err.Error() }
 func (e *tlsError) Unwrap() error { return e.err }
 
-// nodeClient is the HTTP client of one node: one transport per node, with no
-// environment proxy, no cookie jar, TLS 1.2 or later, HTTP/1.1, keep-alive
-// off (so every request opens a fresh connection, E20), compression off, the
-// response header bounded (E40) and redirects refused (design 4.1).
+// nodeClient is the HTTP client of one node: one transport per node (link),
+// with no environment proxy, no cookie jar, TLS 1.2 or later, HTTP/1.1,
+// keep-alive on with one idle connection per request kind (E20), compression
+// off, the response header bounded (E40) and redirects refused (design 4.1).
+// The session cookie is not the client's: it is in session, which outlives
+// the client.
 type nodeClient struct {
 	p          *Prober
 	spec       model.NodeSpec
 	url        string
-	client     *http.Client
 	tlsConfig  *tls.Config // nil for plain HTTP
 	serverName string      // the verified name
 	caFile     string
 	addrs      *addrCache
 	creds      *credStore
 	vpns       *vpnSet
+	session    *session
 	dialer     net.Dialer
+
+	mu      sync.Mutex
+	link    *link // the transport in use
+	retired bool  // the client is no longer used for new rounds
 }
 
 // newTLSConfig builds the verification settings for one node: verification
@@ -201,33 +235,40 @@ func (p *Prober) loadCA(path string) (*x509.CertPool, error) {
 
 // newNodeClient builds the client of one node.
 func (p *Prober) newNodeClient(spec model.NodeSpec, probes model.ProbeSpec, tlsCfg *tls.Config, serverName string,
-	addrs *addrCache, creds *credStore, vpns *vpnSet) *nodeClient {
+	addrs *addrCache, creds *credStore, vpns *vpnSet, sess *session) *nodeClient {
 	scheme := string(spec.SempScheme)
 	nc := &nodeClient{
 		p: p, spec: spec, tlsConfig: tlsCfg, serverName: serverName, caFile: probes.Semp.TLS.CAFile,
-		addrs: addrs, creds: creds, vpns: vpns,
+		addrs: addrs, creds: creds, vpns: vpns, session: sess,
 	}
 	hostPort := net.JoinHostPort(spec.ProbeAddress(), strconv.Itoa(spec.SempPort))
 	u := url.URL{Scheme: scheme, Host: hostPort, Path: semPath}
 	nc.url = u.String()
+	nc.link = nc.newLink()
+	return nc
+}
+
+// newLink makes a transport of the client, with no connection yet.
+func (nc *nodeClient) newLink() *link {
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
 	tr := &http.Transport{
 		Proxy:                  nil, // never the environment's proxy
 		DialContext:            nc.dial,
 		DialTLSContext:         nc.dialTLS,
-		DisableKeepAlives:      true,
+		MaxIdleConns:           maxIdleConns,
+		MaxIdleConnsPerHost:    maxIdleConns,
+		IdleConnTimeout:        idleConnTimeout,
 		DisableCompression:     true,
 		MaxResponseHeaderBytes: maxHeaderBytes,
 		Protocols:              protocols,
 	}
-	nc.client = &http.Client{
+	return &link{transport: tr, client: &http.Client{
 		Transport: tr,
 		// Redirects are refused, so credentials never follow one; the 3xx is
 		// the class `redirect` (design 4.1).
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	return nc
+	}}
 }
 
 // dial connects to the node's cached addresses in order, within the request
@@ -245,14 +286,14 @@ func (nc *nodeClient) dial(ctx context.Context, _, _ string) (net.Conn, error) {
 func (nc *nodeClient) dialJoined(ctx context.Context, st *reqState) (net.Conn, error) {
 	addrs := nc.addrs.forProbe(nc.spec.ProbeHost != "")
 	if len(addrs) == 0 {
-		st.set("resolve")
+		st.dialing("resolve")
 		var err error
 		addrs, err = lookup(ctx, nc.p.d.Resolver, nc.spec.ProbeAddress())
 		if err != nil {
 			return nil, &resolveError{err: err}
 		}
 	}
-	st.set("connect")
+	st.dialing("connect")
 	port := strconv.Itoa(nc.spec.SempPort)
 	var last error
 	var tried string
@@ -292,7 +333,7 @@ func (nc *nodeClient) dialTLS(ctx context.Context, _, _ string) (net.Conn, error
 	if err != nil {
 		return nil, err
 	}
-	st.set("tls")
+	st.dialing("tls")
 	tc := tls.Client(conn, nc.tlsConfig.Clone())
 	if err := tc.HandshakeContext(c); err != nil {
 		_ = conn.Close()
@@ -385,35 +426,106 @@ func xmlWhere(err error) string {
 }
 
 // fetch posts one body and decodes the reply into doc, after the checks of
-// design 4.1 steps 1 and 2 (status, execute-result).
+// design 4.1 steps 1 and 2 (status, execute-result). The request carries the
+// node's session cookie when there is one; a broker that refuses the cookie
+// gets the same body once more with Basic auth, under the same deadline, and
+// that reply is the one that is judged.
 func (nc *nodeClient) fetch(ctx context.Context, st *reqState, body string, page int, doc replyDoc) *failure {
 	st.at(page)
-	user, pass := nc.creds.get()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, nc.url, strings.NewReader(body))
-	if err != nil { // the URL is built from validated parts: not reachable
-		return newFailure(model.ResultConnect, "cannot build the request: "+err.Error())
+	f, refused := nc.post(ctx, st, body, doc, true)
+	if refused {
+		f, _ = nc.post(ctx, st, body, doc, false)
 	}
-	req.SetBasicAuth(user.Reveal(), pass.Reveal())
+	return f
+}
+
+// post makes one HTTP request: with the session cookie when withSession asks
+// for it and one fits, else with Basic auth. refused reports a 401 or 403 to
+// a cookie, which is no failure of its own.
+func (nc *nodeClient) post(ctx context.Context, st *reqState, body string, doc replyDoc, withSession bool) (f *failure, refused bool) {
+	addrs := nc.addrs.forProbe(nc.spec.ProbeHost != "")
+	l := nc.current(addrs)
+	defer nc.release(l) // deferred first, so it runs after the body is closed
+	user, pass, hash := nc.creds.get()
+	var carried sessionRef
+	if withSession {
+		carried = nc.session.use(hash, addrs)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, nc.url, strings.NewReader(body))
+	if err != nil {
+		// uncovered: the URL is built from validated parts, so it always parses
+		return newFailure(model.ResultConnect, "cannot build the request: "+err.Error()), false
+	}
+	if carried.id != 0 {
+		req.Header.Set("Cookie", sessionCookie+"="+carried.value.Reveal())
+	} else {
+		req.SetBasicAuth(user.Reveal(), pass.Reveal())
+	}
 	req.Header.Set("Content-Type", "application/xml")
+	// Both bodies are read-only `show` commands. A key that is present and
+	// empty makes net/http send the request again on a new connection when
+	// the broker has closed the kept one; no header is sent for it.
+	req.Header["Idempotency-Key"] = []string{}
+	var peer netip.Addr
 	trace := &httptrace.ClientTrace{
-		GotConn:      func(httptrace.GotConnInfo) { st.set("send") },
+		GetConn: func(string) { st.getting() },
+		GotConn: func(info httptrace.GotConnInfo) {
+			st.connected()
+			ap, _ := netip.ParseAddrPort(info.Conn.RemoteAddr().String()) // a TCP address always parses
+			peer = ap.Addr().Unmap()
+			nc.saw(l, peer)
+		},
 		WroteRequest: func(httptrace.WroteRequestInfo) { st.set("reply") },
 	}
 	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
-	resp, err := nc.client.Do(req)
+	resp, err := l.client.Do(req)
 	if err != nil {
-		return nc.classify(ctx, st, err)
+		return nc.classify(ctx, st, err), false
 	}
 	defer func() { _ = resp.Body.Close() }()
-	switch code := resp.StatusCode; {
-	case code == http.StatusOK:
-	case code == http.StatusUnauthorized || code == http.StatusForbidden:
-		return statusFailure(model.ResultAuth, code, "HTTP status "+itoa(code))
-	case code >= 300 && code <= 399:
-		loc := model.BrokerText(resp.Header.Get("Location"))
-		return statusFailure(model.ResultRedirect, code, "HTTP status "+itoa(code)+" refused, not followed",
-			slog.String("location", loc))
-	default:
+	if resp.StatusCode == http.StatusOK {
+		for _, c := range resp.Cookies() {
+			if c.Name == sessionCookie && c.Value != "" {
+				nc.session.store(c.Value, hash, peer)
+				break
+			}
+		}
+	}
+	f = nc.judge(ctx, st, resp, doc)
+	if carried.id == 0 {
+		return f, false
+	}
+	switch {
+	case f == nil:
+		nc.session.proved(carried.id)
+	case f.class == model.ResultAuth:
+		if nc.session.refused(carried.id) {
+			nc.p.warnNoSessions(nc.spec)
+		}
+		return f, true
+	case f.class == model.ResultHTTP || f.class == model.ResultRedirect || f.class == model.ResultExecute:
+		nc.session.failed(carried.id)
+	}
+	return f, false
+}
+
+// judge checks one reply and decodes it into doc. It reads every reply to its
+// end, within the limit, so that the connection is kept for the next request.
+func (nc *nodeClient) judge(ctx context.Context, st *reqState, resp *http.Response, doc replyDoc) *failure {
+	if code := resp.StatusCode; code != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxBodyBytes)) // the body of a refusal is not used
+		switch {
+		case code == http.StatusUnauthorized || code == http.StatusForbidden:
+			return statusFailure(model.ResultAuth, code, "HTTP status "+itoa(code))
+		case code >= 300 && code <= 399:
+			loc := model.BrokerText(resp.Header.Get("Location"))
+			return statusFailure(model.ResultRedirect, code, "HTTP status "+itoa(code)+" refused, not followed",
+				slog.String("location", loc))
+		case code == statusNoSession:
+			const what = "HTTP status 529: the broker has no free SEMP session; " +
+				"wait for idle sessions to end, or delete unused ones on the broker"
+			return statusFailure(model.ResultHTTP, code, what, slog.String("error", what))
+		}
 		return statusFailure(model.ResultHTTP, code, "HTTP status "+itoa(code))
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
@@ -446,4 +558,13 @@ func (nc *nodeClient) fetch(ctx context.Context, st *reqState, body string, page
 		return newFailure(model.ResultExecute, "execute-result code "+er.Code, attrs...)
 	}
 	return nil
+}
+
+// warnNoSessions says, once per node until the next reload, that the node's
+// session cookies are not used any more.
+func (p *Prober) warnNoSessions(spec model.NodeSpec) {
+	p.log.LogAttrs(context.Background(), slog.LevelWarn,
+		"semp session cookie refused, not used again until a reload: every poll now opens a session on the broker, whose session slots are limited",
+		slog.String("site", string(spec.Site)),
+		slog.String("node", string(spec.Name)))
 }

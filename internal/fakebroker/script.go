@@ -28,6 +28,7 @@ type Script struct {
 	Paging         Paging
 	Failure        Failure
 	Auth           Auth
+	Sessions       Sessions
 }
 
 // The made-up credential DefaultScript requires. H30: a read-only SEMP
@@ -254,6 +255,21 @@ func (f Failure) applies(kind model.ProbeKind, page int) bool {
 		return false
 	}
 	return f.FromPage == 0 || (kind == model.ProbeMessageVPN && page >= f.FromPage)
+}
+
+// Sessions scripts the SEMP sessions (F-T9): every accepted Basic login opens
+// one and sets the cookies Session and ProxySession, and a request with the
+// Session cookie of an open one is accepted without an Authorization header.
+// The zero value is such a broker without a cap.
+type Sessions struct {
+	NoCookie bool // no cookie is set
+	Refuse   bool // the cookies it sets are refused
+	// RefusalStatus is the status of a refused or unknown cookie; zero means
+	// 401.
+	RefusalStatus int
+	// Max is the number of sessions that may be open; a login beyond it is
+	// answered 529. Zero means no cap.
+	Max int
 }
 
 // Auth scripts Basic authentication. With Required false every request is

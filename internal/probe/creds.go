@@ -39,11 +39,11 @@ func newCredStore(load func(string) (secret.Secret, error), userFile, passFile s
 	return c, nil
 }
 
-// get returns the credentials in force.
-func (c *credStore) get() (user, pass secret.Secret) {
+// get returns the credentials in force and their hash, as one reading.
+func (c *credStore) get() (user, pass secret.Secret, h credHash) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.user, c.pass
+	return c.user, c.pass, c.hash
 }
 
 // read loads both files without storing them.

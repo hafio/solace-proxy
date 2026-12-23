@@ -9,9 +9,10 @@ import (
 	"github.com/hafio/solace-proxy/internal/model"
 )
 
-// TestR1P1Only: a P1 request sends the one constant body, with Basic auth, no
-// VPN name, over HTTP/1.1 on a fresh connection, and nothing else reaches the
-// node (design 4.1, 15; R1).
+// TestR1P1Only: a P1 request sends the one constant body, no VPN name, over
+// HTTP/1.1, and nothing else reaches the node. The first request logs in with
+// Basic auth, the later ones carry the session cookie alone, all on one
+// connection (design 4.1, 15; R1, E20).
 func TestR1P1Only(t *testing.T) {
 	e := newEnv(t)
 	node, spec := e.startNode("a", "a1")
@@ -26,14 +27,14 @@ func TestR1P1Only(t *testing.T) {
 	if c.Redundancy != 3 || c.Total != 3 || c.MessageVPN != 0 || c.Other != 0 || c.NotFound != 0 {
 		t.Errorf("counts %+v", c)
 	}
-	if c.Connections != c.Total {
-		t.Errorf("connections %d, requests %d: want a fresh connection per request", c.Connections, c.Total)
+	if c.Connections != 1 || c.Logins != 1 {
+		t.Errorf("connections %d, logins %d, want one of each", c.Connections, c.Logins)
 	}
-	for _, r := range node.Requests() {
+	for i, r := range node.Requests() {
 		if r.Body != bodyRedundancy || r.Path != "/SEMP" || r.Method != "POST" || r.Proto != "HTTP/1.1" {
 			t.Errorf("request %+v", r)
 		}
-		if !r.HasAuth || !r.AuthOK {
+		if first := i == 0; r.HasAuth != first || r.SessionOK == first || !r.AuthOK {
 			t.Errorf("auth: %+v", r)
 		}
 		if strings.Contains(r.Body, "vpn one") {

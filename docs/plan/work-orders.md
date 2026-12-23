@@ -729,7 +729,9 @@ out lighter or heavier (H20); the change is stated in that work order.
   `getRedundancySemp1.go:10-70`, `http.go:45-82`, `golden_test.go:209-296`.
 - Deliverables in `internal/probe`: the HTTP client factory (one transport
   per node: no environment proxy, no cookie jar, TLS 1.2 or later,
-  HTTP/1.1, keep-alive off so that every request opens a fresh connection,
+  HTTP/1.1, keep-alive off so that every request opens a fresh connection
+  (replaced on 2026-12-23 by H44: connections and SEMP sessions are reused,
+  `design.md` 4.1, E20),
   compression disabled, the response-header size bounded, redirects
   refused, a 4 MiB limit on the decoded body); the P1 and P2a probers (the two
   constant bodies, the parsing and checks of design 4.1, the paging loop
@@ -814,7 +816,8 @@ out lighter or heavier (H20); the change is stated in that work order.
     `down-reason`, role string and certificate name (a `tls` failure)
     reach the log line and the error cut to 256 bytes and valid UTF-8.
   - Connections and names: a fresh connection per request (the fake
-    broker's accepted-connection count equals its request count);
+    broker's accepted-connection count equals its request count; replaced on
+    2026-12-23 by H44: one connection and one login per request kind);
     name resolution runs inside the one request deadline (a resolver that
     blocks ends the request with `timeout` at the step `resolve`); the DNS
     task keeps the last good answer on a failed lookup, logs a WARN and

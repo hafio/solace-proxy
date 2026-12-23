@@ -17,6 +17,7 @@ import (
 
 	"github.com/hafio/solace-proxy/internal/model"
 	"github.com/hafio/solace-proxy/internal/probe"
+	"github.com/hafio/solace-proxy/internal/secret"
 )
 
 // maxReplyBytes bounds one stored reply, as the prober bounds one parsed
@@ -84,12 +85,31 @@ func xmlText(s string) string {
 	return b.String()
 }
 
-// nodeClient is the SEMP client of one node.
+// sessionCookie names the SEMP session of a Basic login, and maxSessionBytes
+// bounds the value that is kept.
+const (
+	sessionCookie   = "Session"
+	maxSessionBytes = 4 << 10
+)
+
+// nodeClient is the SEMP client of one node. A node is asked by one goroutine,
+// so session needs no lock.
 type nodeClient struct {
 	conf   nodeConf
 	url    string
 	client *http.Client
 	creds  credentials
+	// session is the Session cookie of the last login: a broker has a limited
+	// number of SEMP sessions, and `-every` would open one per request. It is
+	// never stored or printed.
+	session secret.Secret
+}
+
+// keepAlive makes a client of newHTTPClient reuse its connection, for the
+// SEMP requests of a capture.
+func keepAlive(c *http.Client) *http.Client {
+	c.Transport.(*http.Transport).DisableKeepAlives = false
+	return c
 }
 
 // newHTTPClient makes a client that opens a fresh connection per request,
@@ -123,7 +143,7 @@ func newNodeClients(e env, cfg labConfig, creds credentials) ([]*nodeClient, err
 		if n.SempScheme == "https" {
 			tc = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool, ServerName: n.Host}
 		}
-		out[i] = &nodeClient{conf: n, url: u.String(), client: newHTTPClient(e.requestWait, tc), creds: creds}
+		out[i] = &nodeClient{conf: n, url: u.String(), client: keepAlive(newHTTPClient(e.requestWait, tc)), creds: creds}
 	}
 	return out, nil
 }
@@ -261,7 +281,7 @@ func (c *capturer) maskInto(ex *exchange, s string) string {
 
 // send makes the request and fills the status and headers of ex.
 func (c *capturer) send(ctx context.Context, nc *nodeClient, body string, ex *exchange) ([]byte, error) {
-	resp, err := doPost(ctx, nc.client, nc.url, "application/xml", body, nc.creds)
+	resp, err := nc.post(ctx, body)
 	if err != nil {
 		return nil, fmt.Errorf("request to node %s failed: %w; check the node, its SEMP port and scheme in lab.json", nc.conf.Name, err)
 	}
@@ -293,15 +313,60 @@ func dropURL(err error) error {
 	return err
 }
 
-// doPost makes one POST with Basic auth and returns the reply. The target is
-// built by the caller from validated parts; an error never holds the
-// credential, and the request URL that net/http puts in its errors is dropped.
+// post sends one SEMP body with the node's session cookie when it has one,
+// else with Basic auth, and once more with Basic auth when the cookie is
+// refused. The exchange stored is that of the last reply.
+func (nc *nodeClient) post(ctx context.Context, body string) (*http.Response, error) {
+	send := func() (*http.Response, error) {
+		return sendPost(ctx, nc.client, nc.url, "application/xml", body, func(req *http.Request) {
+			// The bodies are read-only `show` commands: a key that is present
+			// and empty, and sends no header, lets net/http send the request
+			// again when the broker has closed the kept connection.
+			req.Header["Idempotency-Key"] = []string{}
+			if nc.session.IsZero() {
+				req.SetBasicAuth(nc.creds.user.Reveal(), nc.creds.pass.Reveal())
+				return
+			}
+			req.Header.Set("Cookie", sessionCookie+"="+nc.session.Reveal())
+		})
+	}
+	carried := !nc.session.IsZero()
+	resp, err := send()
+	if err == nil && carried && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxReplyBytes))
+		_ = resp.Body.Close()
+		nc.session = secret.Secret{}
+		resp, err = send()
+	}
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return resp, err
+	}
+	for _, c := range resp.Cookies() {
+		if c.Name == sessionCookie && c.Value != "" && len(c.Value) <= maxSessionBytes {
+			nc.session = secret.New(c.Value)
+			break
+		}
+	}
+	return resp, nil
+}
+
+// doPost makes one POST with Basic auth and returns the reply.
 func doPost(ctx context.Context, client *http.Client, target, contentType, body string, creds credentials) (*http.Response, error) {
+	return sendPost(ctx, client, target, contentType, body, func(req *http.Request) {
+		req.SetBasicAuth(creds.user.Reveal(), creds.pass.Reveal())
+	})
+}
+
+// sendPost makes one POST, with the headers that authorize adds, and returns
+// the reply. The target is built by the caller from validated parts; an error
+// never holds a credential, and the request URL that net/http puts in its
+// errors is dropped.
+func sendPost(ctx context.Context, client *http.Client, target, contentType, body string, authorize func(*http.Request)) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("cannot build the request: %w", dropURL(err))
 	}
-	req.SetBasicAuth(creds.user.Reveal(), creds.pass.Reveal())
+	authorize(req)
 	req.Header.Set("Content-Type", contentType)
 	resp, err := client.Do(req)
 	if err != nil {

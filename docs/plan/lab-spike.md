@@ -156,8 +156,10 @@ One `forward` runs per broker port under test (SMF, Web transport, REST,
 MQTT, AMQP), each on its own bind port.
 
 `capture` records per node, with a timestamp and a duration on every
-exchange, exactly two SEMP v1 requests, each `POST /SEMP` with Basic auth
-on the SEMP port:
+exchange, exactly two SEMP v1 requests, each `POST /SEMP` on the SEMP port,
+with Basic auth or with the `Session` cookie of an earlier login (the
+connection is kept too; a refused cookie is followed by Basic auth; the cookie
+is never stored; H44):
 
 - P1 `show redundancy`: `<rpc><show><redundancy/></show></rpc>`.
 - P2a `show message-vpn *`:

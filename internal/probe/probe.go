@@ -43,6 +43,21 @@ const (
 	maxBackoff = 60 * time.Second
 	// maxCAFileBytes bounds the CA file read at load.
 	maxCAFileBytes = 1 << 20
+	// maxIdleConns is the number of connections a node keeps between polls,
+	// one per request kind (E20).
+	maxIdleConns = 2
+	// idleConnTimeout closes a kept connection that is not used; it is above
+	// the largest probes.interval.
+	idleConnTimeout = 3 * time.Minute
+	// sessionCookie is the cookie that names a SEMP session (F-T9).
+	sessionCookie = "Session"
+	// maxSessionBytes is the longest session cookie that is kept.
+	maxSessionBytes = 4 << 10
+	// maxRefusals is the number of unproven session cookies a node may refuse
+	// in a row before the prober stops using them.
+	maxRefusals = 3
+	// statusNoSession is the status of a broker with no free SEMP session.
+	statusNoSession = 529
 )
 
 // Settings are the probe settings that app maps from the validated config

@@ -34,6 +34,9 @@
   the host limits.
 - Container image build and examples for Docker Compose, Podman quadlet and
   Kubernetes.
+- The SEMP probes keep their connection and the broker's session cookie
+  between polls instead of logging in on a new connection every time, so that
+  the proxy does not use up the SEMP sessions of a broker.
 
 ### Not included yet
 

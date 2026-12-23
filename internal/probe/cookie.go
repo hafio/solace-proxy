@@ -10,6 +10,9 @@ import (
 	"github.com/hafio/solace-proxy/internal/model"
 )
 
+// The cookie of this file is the paging cookie of P2a, the XML element
+// more-cookie. The HTTP cookie of a SEMP session is in session.go.
+
 // cookieLeaf reports whether name is one of the leaf elements the paging
 // rule accepts below message-vpn (design 4.1, E21, derived from the schema).
 func cookieLeaf(name string) bool {

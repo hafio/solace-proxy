@@ -142,6 +142,8 @@ func TestIntegrationSecretsReachNoOutput(t *testing.T) {
 			base64.RawStdEncoding.EncodeToString(sum[:]))
 	}
 	forbidden = append(forbidden, encode(user+":"+password), encode(user+":"+rotated))
+	// the session cookies of the fake brokers
+	forbidden = append(forbidden, "fbsess", "fbproxy")
 	for _, secret := range forbidden {
 		for where, body := range outputs {
 			if strings.Contains(body, secret) {

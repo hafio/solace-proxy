@@ -126,7 +126,7 @@ func (p *Prober) buildClient(cfg *config, ns *nodeState) *nodeClient {
 	if ns.spec.SempScheme != model.SchemeHTTPS {
 		tlsCfg = nil
 	}
-	return p.newNodeClient(ns.spec, cfg.s.Probes, tlsCfg, name, ns.addrs, cfg.creds, cfg.vpns)
+	return p.newNodeClient(ns.spec, cfg.s.Probes, tlsCfg, name, ns.addrs, cfg.creds, cfg.vpns, &ns.session)
 }
 
 // current returns the probe set in force.
@@ -230,12 +230,15 @@ func (p *Prober) Apply(pr *Prepared) error {
 }
 
 // Close stops the runner, the DNS task, the watchdog and every request in
-// flight, and returns when all their goroutines have ended. It is safe to
-// call twice and before Start.
+// flight, closes the kept connections, and returns when all their goroutines
+// have ended. It is safe to call twice and before Start.
 func (p *Prober) Close() {
 	p.mu.Lock()
 	p.closed = true
 	p.mu.Unlock()
 	p.cancel()
 	p.wg.Wait()
+	for _, ns := range p.nodeStates() { // the runner has ended: no client changes now
+		ns.client.retire()
+	}
 }

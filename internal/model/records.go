@@ -13,18 +13,18 @@ import (
 // Round describes one published round (design 4.2, 4.9).
 //
 // A reload's re-evaluation is not a round (design 4.2, 7): the snapshot it
-// publishes keeps the round number, tick time and valid_until of the round it
-// rests on, since it carries no new reading (design 4.9). Read literally, the
-// Round record of such a snapshot is that round's, unchanged, so Published
-// stays the publish time of that round and is not the commit time of the
-// reload; the watchdog measures from the last round's publication and a
-// re-evaluation does not count (design 4.2).
+// publishes keeps the round number, tick time and publish time of the round it
+// rests on, since it carries no new reading (design 4.9). So Published is not
+// the commit time of the reload; the watchdog measures from the last round's
+// publication and a re-evaluation does not count (design 4.2). ValidUntil is
+// kept too, unless the new fall and interval give a later end (E38).
 type Round struct {
 	Number    uint64    // only grows, across reloads too
 	Tick      time.Time // the scheduled tick, on the monotonic clock
 	Synthetic bool      // a watchdog round (R28), not a real one
 	Published time.Time // publish time of the round
-	// ValidUntil is publish time + (fall + 2) * interval (R28). The zero time
+	// ValidUntil is publish time + (fall + 2) * interval (R28), with the
+	// larger product when a reload changed the two (E38). The zero time
 	// means not set, so not checked: the initial snapshot (design 4.9).
 	ValidUntil time.Time
 }

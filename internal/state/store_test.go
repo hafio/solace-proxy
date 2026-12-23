@@ -487,6 +487,35 @@ func TestR27Reload(t *testing.T) {
 			t.Errorf("valid until %s, want 27", f.secs(r.ValidUntil))
 		}
 	})
+	t.Run("a longer interval extends the validity of the running state, E38", func(t *testing.T) {
+		// The state of the round at 0 is valid until 12. The reload at 2 also
+		// moves a2 to an address that hangs, so the first round of the new
+		// schedule closes at 2 + 29 s only; a1 is dialled until then.
+		f := haSteady(t)
+		slow := func(s *Settings) {
+			s.Nodes[1].Host = "other.example"
+			s.Probes.Interval, s.Probes.Semp.Timeout = 30*sec, 30*sec
+		}
+		f.run(step{at: 2, reload: slow, want: "a1=ACTIVE a2=UNKNOWN main=dial(a1)"},
+			step{at: 12.001, clock: true, decide: "main=dial(a1)"},
+			step{at: 31, clock: true, decide: "main=dial(a1)"})
+		// Counted from the publication at 0, not from the commit: (2 + 2) x 30 s.
+		if r := f.store.Snapshot().Round(); !r.ValidUntil.Equal(f.at(120)) || !r.Published.Equal(f.at(0)) {
+			t.Errorf("published %s, valid until %s, want 0 and 120", f.secs(r.Published), f.secs(r.ValidUntil))
+		}
+		f.run(step{at: 120, clock: true, decide: "main=dial(a1)"},
+			step{at: 120.001, clock: true, decide: "main=refuse(signal-lost)"})
+	})
+	t.Run("a shorter interval does not shorten the validity of the running state, E38", func(t *testing.T) {
+		f := haSteady(t)
+		f.run(step{at: 1, reload: func(s *Settings) { s.Probes.Interval = 2 * sec }},
+			step{at: 12, clock: true, decide: "main=dial(a1)"},
+			step{at: 12.001, clock: true, decide: "main=refuse(signal-lost)"})
+	})
+	t.Run("a reload does not revive a state that has run out, E38", func(t *testing.T) {
+		f := haSteady(t)
+		f.run(step{at: 12.001, reload: func(s *Settings) { s.Probes.Interval = 30 * sec }, decide: "main=refuse(signal-lost)"})
+	})
 	t.Run("the previous target survives Unresolved results, E33", func(t *testing.T) {
 		f := haSteady(t)
 		f.run(step{at: 3, in: "a1=connect"}, step{at: 6}, step{at: 21, want: "A=Unresolved(signal-lost) A.prev=a1"},

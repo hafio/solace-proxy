@@ -46,10 +46,12 @@ type backoff struct {
 }
 
 // nodeState is what the runner keeps per node; the runner goroutine is its
-// only writer (addrs has its own lock and client is replaced on reload).
+// only writer (addrs and session have their own locks and client is replaced
+// on reload).
 type nodeState struct {
 	spec    model.NodeSpec
 	addrs   *addrCache
+	session session
 	client  *nodeClient
 	slots   [2]slot
 	bo      backoff
@@ -524,7 +526,9 @@ func (r *runner) checkCredentialFiles() {
 // applyNodes makes the node states of cfg: a node whose identity is
 // unchanged keeps its state, in-flight requests and cached addresses; a
 // changed or removed node is dropped, its requests cancelled and results
-// dropped (R27). Every node gets a client for its next request.
+// dropped (R27). Every node gets a client for its next request; the client it
+// had is retired, its kept connections closed. A node that keeps its state
+// keeps its SEMP session and tries cookies again.
 func (r *runner) applyNodes(cfg *config) {
 	next := make(map[model.NodeID]*nodeState, len(cfg.s.Nodes))
 	var order []*nodeState
@@ -540,6 +544,9 @@ func (r *runner) applyNodes(cfg *config) {
 			}
 			ns = &nodeState{spec: spec, addrs: &addrCache{}}
 			r.p.d.Recorder.Set(model.GaugeProbeAuthBackoff, 0, string(spec.Site), string(spec.Name))
+		} else {
+			ns.client.retire()
+			ns.session.enable()
 		}
 		ns.client = r.p.buildClient(cfg, ns)
 		next[id] = ns
@@ -581,10 +588,12 @@ func (r *runner) dropUnusedKinds(mode model.Mode) {
 	}
 }
 
-// dropNode cancels a node's requests and forgets its results.
+// dropNode cancels a node's requests, closes its kept connections and forgets
+// its results.
 func (r *runner) dropNode(ns *nodeState) {
 	ns.removed = true
 	r.cancelFlights(ns)
+	ns.client.retire()
 	if r.round != nil {
 		for sl, owner := range r.round.waiting {
 			if owner == ns {

@@ -34,7 +34,7 @@ func (e *env) assertNoSecrets(vals ...any) {
 			out += "\n" + err.Error()
 		}
 	}
-	for _, bad := range []string{fakebroker.DefaultPassword, fakebroker.DefaultUsername, "Authorization", "Basic ", "<rpc"} {
+	for _, bad := range []string{fakebroker.DefaultPassword, fakebroker.DefaultUsername, "Authorization", "Basic ", "<rpc", "fbsess", "fbproxy"} {
 		if strings.Contains(out, bad) {
 			e.t.Errorf("the log holds %q:\n%s", bad, out)
 		}

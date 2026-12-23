@@ -150,9 +150,13 @@ What exists so far, and what each package must not do:
   and an address are never of two configurations. The package parses no
   TLS itself.
 - `internal/probe`: asks every node what it is. One `http.Transport` per
-  node (no environment proxy, no keep-alive, no compression, no redirects,
-  HTTP/1.1, TLS 1.2 or later; name resolution and the handshake run inside
-  the one request deadline). Two probers: P1 `show redundancy` and, in
+  node (no environment proxy, no compression, no redirects, HTTP/1.1, TLS
+  1.2 or later; name resolution and the handshake run inside the one request
+  deadline). Connections are kept, and so is the broker's SEMP session
+  cookie, which a request carries instead of Basic auth: a refused cookie
+  is followed by a new login in the same request, and a change of the
+  node's address or of the credentials gives up what was kept
+  (`session.go`). Two probers: P1 `show redundancy` and, in
   `dr` mode, P2a `show message-vpn *` with a paging loop whose cookie is
   checked against an allow-list before it is sent back. Every failure
   ends in one class (timeout, connect, tls, auth, redirect, http,
