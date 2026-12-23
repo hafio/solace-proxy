@@ -173,12 +173,17 @@ func Escalates(c model.CrossCheck) bool {
 // OutageOf is the SEMP outage condition (R18, design 4.11): it is in force
 // when the latest P1 result that is not pending is a failure or backoff on
 // every node. latest holds that result per node, empty for a node that has
-// none yet. The classes are those at the start of the outage.
+// none yet: new, or its identity changed by a reload. Such a node keeps an
+// outage from starting but does not end one, since only an answer does. The
+// classes are those at the start of the outage.
 func OutageOf(prev model.SempOutage, latest []model.NodeClass) model.SempOutage {
 	if len(latest) == 0 {
 		return model.SempOutage{}
 	}
 	for _, n := range latest {
+		if prev.InForce && n.Class == "" {
+			continue
+		}
 		if !n.Class.IsFailure() && n.Class != model.ResultBackoff {
 			return model.SempOutage{}
 		}

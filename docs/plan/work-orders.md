@@ -1772,6 +1772,11 @@ out lighter or heavier (H20); the change is stated in that work order.
 
 - Tier: T2; the ASCII and link sweeps may run on T3. Depends on: all work
   orders above it.
+- Order (2026-12-23): the parts that no lab result touches are written ahead
+  of WO-22 and WO-23: the standard-mode runbooks, the troubleshooting by
+  refusal reason, the walkthroughs, the changelog. What waits: transparent
+  mode, the SNI table and the behaviour of open connections per client API
+  (WO-05 part A), and the audit, which runs last over everything.
 - Deliverables: `README.md` (what it is, quick start, the licence: solace-proxy
   Non-Production License 1.0, `LicenseRef-solace-proxy-NonProduction-1.0`,
   source-available, not open source); `docs/architecture.md`

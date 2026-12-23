@@ -1033,7 +1033,9 @@ Logs and metrics only; none of them changes a route.
 - SEMP outage (R18): when the latest P1 result that is not `pending` is a
   failure or `backoff` on every node, one ERROR `semp-outage` with the
   class per node, and the gauge `solace_proxy_semp_outage` is 1; an INFO
-  ends it when a node answers again (SC16, SC43, SC55).
+  ends it when a node answers again (SC16, SC43, SC55). A node without a
+  result yet (new, or its identity changed by a reload) neither starts nor
+  ends it.
 - Two nodes of a site report the same `active-standby-role` (`same-role`):
   ERROR "two configured nodes answer as one broker" (R18, SC27), counted
   in `solace_proxy_crosscheck_total`.

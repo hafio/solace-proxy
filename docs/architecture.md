@@ -6,8 +6,7 @@ in the tree and grows with each work order.
 ## Package map
 
 Allowed internal imports (design section 11; a test parses every package's
-imports and fails on anything else). Packages marked "planned" do not exist
-yet.
+imports and fails on anything else).
 
 | Package | May import (internal) |
 | --- | --- |
@@ -18,7 +17,7 @@ yet.
 | `fakebroker` (exists) | `model` |
 | `testkit` (exists) | `model`; imported by test files only |
 | `app` (exists) | all of the above except `fakebroker` and `testkit`; its test files also `testkit` |
-| `archtest`, `integration` (test files only), `tools/fakebroker`, `tools/labcapture`, `tools/loadgen`, `deploy` tests (exist), other `tools/*` (planned) | anything; nothing imports them |
+| `archtest`, `integration` (test files only), `tools/fakebroker`, `tools/labcapture`, `tools/loadgen`, `deploy` tests (exist) | anything; nothing imports them |
 | `cmd/solace-proxy` (exists) | `app`, `config`, `model` |
 
 Version and commit are the link-time variables `main.version` and
@@ -496,7 +495,7 @@ the reviewer has to catch.
 3. In the same file, add the entry at that index in `CounterDefs`, `GaugeDefs`
    or `HistogramDefs`: `Name` (`solace_proxy_` prefix; counters end in
    `_total`, histograms in `_seconds`), `Help` (one line of plain ASCII),
-   `Kind` and `Labels`.
+   `Kind` and `Labels`, and `Buckets` for a histogram.
 4. Use `openLabel(name)` only for a label whose values are validated config
    names (site, node, vpn, listener, route) or the build's version and
    commit, and `fixedLabel(name, labelValues(AllX()))` for every other one.
@@ -508,17 +507,158 @@ the reviewer has to catch.
    `TestFixedLabelValueLists`. `TestMetricTablesAreConsistent` fails on a
    table gap, a duplicate or badly formed name or help text, or a wrong kind;
    `TestOpenLabels` fails on an open label that is not a config name,
-   `version` or `commit`.
+   `version` or `commit`. In `internal/metrics/testdata/` add the line
+   `<name> <kind>` to `metric_names.golden`
+   (`TestMetricNamesGolden` fails without it) and, for a new fixed list on a
+   counter or gauge, the line `<name> <label>=<values>` to
+   `label_values.golden` (`TestLabelValueListsGolden` checks only the lines
+   that are there).
 6. `internal/metrics` registers by looping over `CounterIDs()`,
    `GaugeIDs()` and `HistogramIDs()` and reading `Def()`; it implements
    `model.Recorder` by looking the id up in that table, resolved once at
    construction (`Def()` rebuilds the table), and drops a call whose label
    count differs. A new id with existing label kinds needs no code
    there.
+   A series of something a reload can remove is also dropped by its owner
+   (`Recorder.Forget`, which takes gauges only).
 7. Callers record with the constant and the label values in the order of
    `Def().Labels`. Tests inject `testkit.NewRecorder()`, read `Counter`,
    `Gauge` and `Observations`, and assert that `Violations()` is empty: a
    wrong label count or a value outside a fixed list is a violation.
-8. Document the name and its labels in `docs/operations.md`;
+8. Document the name and its labels in `docs/operations.md`, as a table row
+   that begins with the name in backticks;
    `TestOperationsDocNamesEveryMetricAndReason` (`internal/admin/docs_test.go`)
-   fails when a name or a reason `model` lists is missing there.
+   fails when a name or a reason `model` lists has no such row.
+
+## How to add a probe kind
+
+The two kinds today are P1 (`model.ProbeRedundancy`, `show redundancy`) and
+P2a (`model.ProbeMessageVPN`, `show message-vpn *`, `dr` mode only). The code
+handles exactly two: several places treat "not P2a" as P1, so a third kind
+that skips one of them is silently read as P1.
+
+1. Design first: the request, its reply, paging and failure classes in
+   design section 4.1, the label value in section 9, and, when the answer
+   changes a route, the rule in `docs/plan/scenarios.md` section 3.
+2. `internal/model/enums.go`: a `ProbeKind` constant, added to
+   `AllProbeKinds()`, which is the `probe` label of
+   `solace_proxy_probe_total` and `solace_proxy_probe_duration_seconds`.
+   Update `enums_test.go`, the two `probe` cases of `TestFixedLabelValueLists`
+   in `metrics_ids_test.go`, and the `probe=` line of
+   `internal/metrics/testdata/label_values.golden`.
+3. `internal/model`: an outcome type beside `P1Outcome` and `P2aOutcome`
+   (`records.go`), its field on `NodeResult` (`round.go`) with a presence flag
+   like `HasP2a` when not every mode asks it, and on `NodeView`
+   (`records.go`; copy any slice in `NodeView.clone`).
+4. `internal/probe`, the request:
+   - `probe.go`: the constant request body beside `bodyRedundancy` and
+     `bodyMessageVPN` (nothing from config or a broker goes into it), and
+     `kindIndex`, which answers 0 for every kind but P2a.
+   - `reply.go`: the XML document type with `execResult()` and the function
+     that turns it into the outcome, like `p1Doc` and `readP1`.
+   - `semp.go`: the outcome fields of `requestResult`, a method like
+     `p1Outcome`, a request method like `nodeClient.p1` that calls
+     `nodeClient.fetch`, and its case in `nodeClient.run`, whose `default` is
+     P1.
+   - `labexport.go`: only when `tools/labcapture` is to send the request too.
+5. `internal/probe/runner.go`, the round: the length of `nodeState.slots`
+   (2), `kinds(mode)`, `dropUnusedKinds` when a mode does not ask the kind,
+   and `closeRound`, which assigns `NodeResult.P1` for every kind but P2a.
+6. `internal/fakebroker`: the same body in `classify`, the reply in
+   `ServeHTTP` and `reply.go`, and its fields on `Script`; `Failure.Kind`
+   then limits a failure to the new kind. `tools/fakebroker/control.go` when a
+   running stack is to change it.
+7. `internal/state/store.go`: the outcome on `nodeState`, filled in
+   `applyNode` (a synthetic round carries no result) and copied into the
+   `NodeView` of the snapshot. A node's sample comes from P1 alone
+   (`SampleOf`, `sample.go`).
+8. `internal/admin/status.go`: one more `requestStatus` entry in the node's
+   `requests`. `TestStatusInitialGolden` compares with
+   `testdata/status_initial.golden.json`; update the file when fields are
+   added.
+9. `internal/config/report.go`: the line `requests asked of every node per
+   round` of `check-config`, and `report_test.go`. A kind with a setting of
+   its own also follows "How to add a validated field".
+10. Tests in `internal/probe`, in the style of `p1_test.go` and `p2a_test.go`
+    (reply shapes), `failures_test.go`, `runner_test.go` and
+    `labexport_test.go`; in `internal/fakebroker/node_test.go`; and the rule
+    and scenario tests of `internal/state`.
+11. Docs: `docs/operations.md` (`/status`, the `probe` label),
+    `docs/behaviour.md`, `docs/configuration.md` where it names the requests,
+    and the SEMP account note of `docs/deployment.md`.
+
+## How to add a selector
+
+A selector is the `target` block of a route: `site` (`active`, `standby` or a
+site name) and `node` (`active` or `standby`). The role targets were enabled
+by WO-16 (commit `2377170`), which shows the config, state and test side of
+such a change. A new word goes through these, in order.
+
+1. Design first: design section 5, and the R23 row in
+   `docs/plan/scenarios.md` section 3 that says what the slot dials or
+   refuses.
+2. `internal/validate/registry.go`: the rules of `target.site` and
+   `target.node` (`targetNode` is the enum), registered three times each
+   (listener, `sni.default`, `sni.routes[]`), with `registry_test.go`.
+3. `internal/model/enums.go`: the `Selector` constant, `Target.Slot`,
+   `Target.NamesSite`, and for a new slot `Slot`, `SlotCount`, `Slot.String`
+   and `AllSlots` (`TestSlot`, `TestTarget`). `RouteSelection`
+   (`settings.go`) carries the target as a value, so the proxy's comparison in
+   `Snapshot.Decide` needs no change.
+4. `internal/config/listeners.go`: `target`; `servable`, which refuses a
+   selector that no broker of the group can ever serve; `vpnRef`, the rules
+   of a pinned VPN; `route` for SNI routes and the default.
+5. `internal/config/notices.go`: the text of `targetNotice`. `Report` prints
+   the notices and `loadWarnings` (`internal/app/selfcheck.go`) logs them.
+6. `internal/state`: `SelectionOf` and `Selection` (`slots.go`), `SlotOutcome`
+   or `NodeOutcome` (`route.go`), `SlotsOf` for a new slot, and the check of
+   `target.node` and `target.site` in the settings validation of `store.go`.
+7. Tests: `internal/config/listeners_test.go`
+   (`TestDesign5EverySelectorIsAccepted`, `TestDesign5SelectorsInModeHA`) and
+   `notices_test.go` (`TestDesign5NoticePerSelector`),
+   `internal/state/role_targets_test.go` and `rules_test.go`,
+   `TestSelectorNoticesAreLoggedAtEveryLoad`
+   (`internal/app/start_test.go`), and end to end
+   `internal/integration/scenarios_role_test.go`. A new refusal reason also
+   goes into `model` and `docs/operations.md` (Refusal reasons).
+8. Docs: `docs/configuration.md` (Target selectors), `docs/operations.md`
+   (Role-targeted routes), `docs/behaviour.md`.
+
+## How to add a listener option
+
+The example is `listeners[].allow_sources`.
+
+1. Design first: design section 3 (the key), section 6.2 (what the data plane
+   does with it) and the change class in section 7.
+2. The grammar and the key follow "How to add a validated field":
+   `AllowSource` and `AllowSources` (`internal/validate/addr.go`), the rule
+   `listeners[].allow_sources` (`registry.go`), the field of `rawListener`
+   (`internal/config/raw.go`) and the load in `loader.listener`, here through
+   `loader.allowSources` (`listeners.go`). A rule that spans fields sits in
+   `listeners.go` too (`loader.transparent`).
+3. `internal/model/settings.go`: the field of `ListenerSpec`. `app` passes the
+   listeners on whole (`mapping.go`).
+4. `internal/proxy/handle.go`: add the field to `listenerSettings`, which
+   copies a `ListenerSpec` field by field into the route table. A field left
+   out there loads without error and is its zero value on the connection
+   path. Then use it in `Handler.Handle` (`allowSource` in `allow.go`); a new
+   way to refuse needs a reject reason in `internal/model/reasons.go`.
+5. An option of the socket or the accept loop, not of the connection path,
+   goes through `listenerOptions` (`internal/app/build.go`) and
+   `proxy.ListenerOptions` instead. A reload keeps the socket and the accept
+   loop of a kept bind, so such an option needs its own step in
+   `internal/app/reload.go`.
+6. `internal/config/diff.go`: `Diff` compares the whole `ListenerSpec`, so a
+   change is `Delta.Changed` without code; add the key to the comment on
+   `Changed`.
+7. Tests: `addr_test.go` and `registry_test.go` (`validate`);
+   `listeners_test.go` (`TestAllowSources`,
+   `TestARefusedAllowSourcesIsNotTheEmptyList`) and `diff_test.go`
+   (`config`); `allow_test.go` or a new file beside it, including
+   `TestReloadAppliesANewAllowListToNewConnectionsOnly` as the pattern for
+   reload (`proxy`); `TestReloadAllowSourcesDeniesNewConnectionsAndKeepsOpenOnes`
+   (`internal/app/reload_test.go`).
+8. Docs: the Listeners table of `docs/configuration.md`
+   (`TestEveryFieldIsDocumented` fails without the key),
+   `docs/operations.md` (Reload, and Reject reasons for a new reason) and
+   the examples under `deploy/` that should show it.

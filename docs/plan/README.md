@@ -12,7 +12,13 @@ confirmation (H40) and the limit of the conflict hold to a pair seen as
 active and standby (H41).
 The whole plan was reviewed on 2026-12-19 and the findings applied the same
 day (section 9).
-Nothing is built yet. No gate has been run.
+Build state on 2026-12-23: WO-01 to WO-04 and WO-06 to WO-18 are built,
+gated on Linux and committed. Open: LAB-01 (its section 8 drills block
+WO-05 part A, WO-22 and WO-23), LAB-02, WO-05, WO-19 (only if a load gate
+fails), WO-22, WO-23, LAB-03, WO-20 (its standard-mode parts are in work)
+and WO-21. Two steps of section 6 have no record of a run: the `ci.yml`
+workflow after each phase, so the suite has not run on Windows, and the
+human's `/code-review high` after phases D, E and F.
 
 `solace-proxy` is a Layer 4 pass-through proxy for Solace PubSub+
 software brokers. It fronts one group of brokers (HA only, DR only, HA with

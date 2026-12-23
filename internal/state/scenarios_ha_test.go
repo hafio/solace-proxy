@@ -526,6 +526,32 @@ func TestSC16SempDownOnBothNodes(t *testing.T) {
 	}
 }
 
+// TestR18ReloadDoesNotEndASempOutage: a reload that changes a node's identity
+// clears that node's last result, and only an answer ends semp-outage (design
+// 4.11), so neither the reload nor a request still running does.
+func TestR18ReloadDoesNotEndASempOutage(t *testing.T) {
+	f := haSteady(t)
+	quiet := []string{"INFO " + MsgOutageEnd, "ERROR " + MsgOutage}
+	f.run(
+		step{at: 3, in: "a1=timeout a2=timeout", logs: []string{"ERROR " + MsgOutage + "|a/a1=timeout|a/a2=timeout"}},
+		step{at: 4, reload: func(s *Settings) {
+			s.Nodes[0].Host = "other.example"
+			s.Nodes[1].ProbeHost = "probe.example"
+		}, nologs: quiet},
+		step{at: 6, in: "a1=pending a2=pending", nologs: quiet},
+	)
+	if got := f.gauge(model.GaugeSempOutage); got != 1 || !f.store.Snapshot().SempOutage().InForce {
+		t.Errorf("semp_outage = %v, in force %v; no node has answered yet", got, f.store.Snapshot().SempOutage().InForce)
+	}
+	f.run(
+		step{at: 9, in: "a1=timeout a2=timeout", nologs: quiet},
+		step{at: 12, in: "a1=A", logs: []string{"INFO " + MsgOutageEnd}},
+	)
+	if got := f.gauge(model.GaugeSempOutage); got != 0 {
+		t.Errorf("semp_outage = %v after an answer, want 0", got)
+	}
+}
+
 func TestSC17FailoverWhileSempDownOnBoth(t *testing.T) {
 	t.Run("SEMP returns before the hold ends", func(t *testing.T) {
 		f := haSteady(t)

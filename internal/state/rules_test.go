@@ -909,9 +909,18 @@ func TestR18Checks(t *testing.T) {
 		if !later.InForce || later.Classes[0].Class != model.ResultAuth {
 			t.Errorf("outage that lasts: %+v", later)
 		}
+		// A node without a result yet has not answered: it ends no outage
+		// and starts none.
+		noResult := []model.NodeClass{{Node: a1, Class: ""}, {Node: a2, Class: model.ResultAuth}}
+		if got := OutageOf(later, noResult); !got.InForce || len(got.Classes) != 2 || got.Classes[0].Class != model.ResultAuth {
+			t.Errorf("a node without a result ended the outage: %+v", got)
+		}
+		if got := OutageOf(model.SempOutage{}, noResult); got.InForce || got.Classes != nil {
+			t.Errorf("a node without a result started an outage: %+v", got)
+		}
 		for name, latest := range map[string][]model.NodeClass{
 			"one node answers":        {{Node: a1, Class: model.ResultOK}, {Node: a2, Class: model.ResultAuth}},
-			"a node without a result": {{Node: a1, Class: ""}, {Node: a2, Class: model.ResultAuth}},
+			"one answers, one is new": {{Node: a1, Class: ""}, {Node: a2, Class: model.ResultOK}},
 			"no nodes":                nil,
 		} {
 			if got := OutageOf(later, latest); got.InForce || got.Classes != nil {

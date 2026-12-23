@@ -311,6 +311,28 @@ there is none) and what the self-checks read: `fd_hard` and `fd_need`,
 `unreadable`; the text of the error is in the WARN line of that check. When
 the host name cannot be read the instance is `unknown` and a WARN says why.
 
+The conflict lines (R30): an ERROR at the opening of a conflict episode and
+at each return within it, naming the site or VPN, the held target (or "none:
+refused at once", or "none: refused at once, the pair was not seen as active
+and standby") and the deadline; a WARN, once per episode, in the first
+conflict round at or after the deadline in which the episode has a held
+target (none when nothing was held); an INFO at the close. The metric
+word is `conflict-held`, and the gauges are
+`solace_proxy_site_hold_until_timestamp_seconds` and
+`solace_proxy_vpn_conflict_hold_until_timestamp_seconds`. What to do about a
+conflict is under [The conflict hold](#the-conflict-hold).
+
+`log.connections` raises the per-connection lines to INFO: `off` leaves them
+at DEBUG, `errors` logs failed and rejected connections (rate-limited), `all`
+logs every close with the client address, listener, route, node, upstream
+local address, duration, bytes each way and close reason. `log.level` and
+`log.connections` apply to new lines after a reload.
+
+Rate limiting: every rate-limited line goes through one limiter that allows a
+line per key (node, request kind and class; listener and reason) and one
+minute. A repeated line inside the window is dropped; the counters carry the
+totals.
+
 ## Start, self-checks and stop
 
 `solace-proxy run [--config <file>]` starts in the order of design 8: read and
@@ -407,26 +429,6 @@ probe rounds); otherwise the orchestrator kills the process in the middle of the
 sequence. Kubernetes: `terminationGracePeriodSeconds`; Compose: `stop_grace_period`;
 quadlet: `StopTimeout=` in `[Container]` (Podman kills the container when it
 runs out), and `TimeoutStopSec=` in `[Service]` above it.
-
-The conflict lines (R30): an ERROR at the opening of a conflict episode and
-at each return within it, naming the site or VPN, the held target (or "none:
-refused at once", or "none: refused at once, the pair was not seen as active
-and standby") and the deadline; a WARN, once per episode, in the first
-conflict round at or after the deadline in which the episode has a held
-target (none when nothing was held); an INFO at the close. The metric
-word is `conflict-held`, and the gauges are `site_hold_until_timestamp_seconds`
-and `vpn_conflict_hold_until_timestamp_seconds`.
-
-`log.connections` raises the per-connection lines to INFO: `off` leaves them
-at DEBUG, `errors` logs failed and rejected connections (rate-limited), `all`
-logs every close with the client address, listener, route, node, upstream
-local address, duration, bytes each way and close reason. `log.level` and
-`log.connections` apply to new lines after a reload.
-
-Rate limiting: every rate-limited line goes through one limiter that allows a
-line per key (node, request kind and class; listener and reason) and one
-minute. A repeated line inside the window is dropped; the counters carry the
-totals.
 
 ## Reload
 
@@ -536,3 +538,495 @@ again.
 Once shutdown has started the watcher stops polling, a SIGHUP is a logged no-op
 (`reload trigger ignored: shutdown has started`), and the shutdown waits for a
 reload in flight before `pre_stop_delay`.
+
+## Runbooks
+
+One entry per event: what the operator sees, what the proxy does and in what
+time, what the operator does, and how to tell that it is over. Figures are for
+the defaults (`interval` 3 s, `semp.timeout` 3 s, `rise` 2, `fall` 2, `hold`
+15 s) with SEMP answers under 2 s. With answers of 2 to 3 s a node is
+confirmed 6 to 9 s after it takes over instead of 3 to 6 s, and a hold ends
+about 18 to 22 s after the event instead of 18 to 21 s. The figures are those
+of the specification (`docs/plan/scenarios.md`), not measurements on a broker.
+
+No routing change closes an established connection. What the broker does to
+open connections on a release or a demotion has not been measured.
+
+The log messages quoted here are fixed texts; the node, site, VPN and the
+rest are attributes of the line. `/status` shows verdicts in lower case
+(`active`), the log in upper case (`ACTIVE`).
+
+### HA failover (unplanned)
+
+**Seen.** WARN `semp probe failed` for a node that stops answering, then INFO
+`node verdict changed`, `hold started` (`cause=signal-lost`), `site result
+changed` and `route target changed`. `solace_proxy_site_ha_state` moves from
+`resolved` to `held`; `/status` `sites[].hold` shows `until` and
+`seconds_left`. A crash also shows `dial-failed` rejects (the `connection
+rejected` line names the node) and `solace_proxy_dial_errors_total` (by
+listener and reason, not by node).
+
+**Proxy.** The new node is confirmed, and dialled, 3 to 6 s after it takes
+over.
+
+- The old node is silent: it stays the target until 18 to 21 s after the
+  event, so dials to a dead node fail after `limits.dial_timeout` (5 s). After
+  that, and with no node confirmed, new connections are reset with
+  `signal-lost`.
+- The old node answers "not active": it is dialled for one more round (until
+  3 to 6 s after the event), then new connections are reset with `none-active`
+  (every node answers) or `signal-lost` (the other node is unread). In `dr`
+  mode that one round is reset with `vpn-not-up`.
+
+**Operator.** Nothing on the proxy. Check the broker pair and bring the failed
+node back; it returns as the standby and changes no default route.
+
+**Over.** `sites[]` shows `result: resolved` with the new `resolved_node`, and
+`standby_node` once the other node is back and reads `not-active`. The routes
+show `state: dial`.
+
+### Planned maintenance of an HA pair
+
+Restart the standby node, switch activity to it, then restart the former active
+node. Before each next step, wait until the restarted node reads `verdict:
+not-active` in `/status` and the site shows it as `standby_node`; the verdict
+lags the restart by 3 to 6 s, so the first look can show the old one. This says
+only that the node answers and is not active: a node in `Shutdown`, `Local
+Inactive` or `Subscriptions Pending` reads the same. Before step 2, check on the
+broker itself that redundancy is up and the standby can take over. After a
+switch by `release-activity`, withdraw the release (`no release-activity`)
+before counting the former active node as a standby.
+
+| Step | New connections on the default route | What the operator sees |
+| --- | --- | --- |
+| 1. Restart the standby | Not affected. A standby-node route is reset with `standby-unavailable` from 3 to 6 s until the node answers again | WARN `semp probe failed`, verdict changes of the restarted node |
+| 2. Switch activity (release or redundancy switch) | One round still goes to the old node, which rejects it; then reset with `none-active` until the new node is confirmed, 3 to 6 s after it takes over. In `dr` mode the first round is reset with `vpn-not-up` instead. If the new node takes over before the first round after the release, the `none-active` part does not occur; the one round before it does, in both modes | `node verdict changed`, `site result changed`, `route target changed` |
+| 3. Restart the former active node | As step 1 | As step 1 |
+
+**Over.** As for an HA failover.
+
+### DR controlled failover
+
+**Operator.** For each VPN, set it to standby at the site that serves it
+first, and only then set it to active at the other site. The other order makes
+both sites read `Up`, which is a conflict (below).
+
+**Seen.** INFO `vpn value changed`, `vpn result changed` and `route target
+changed`. `/status` `vpns[].values[]` and `result` show each step.
+
+**Proxy.** Each step is seen 0 to 3 s after it (3 to 6 s with answers of 2 to
+3 s). After the first step both sites read `Standby` and new connections are
+reset with `none-active` at once. While the second site's VPN is coming up they
+may be reset with `vpn-not-up`. From its first `Up` reading they are dialled to
+that site. A route that names a site (`<site>/active`) keeps its node.
+
+**Over.** `vpns[].result` shows `state: resolved` with the new `active_site`,
+and the old one as `standby_site`; `solace_proxy_vpn_state{state="resolved"}`
+is 1.
+
+### DR uncontrolled failover and the returning site
+
+**Seen.** For the lost site: WARN `semp probe failed`, `node verdict changed`,
+`hold started`, later `hold ended`; then `vpn result changed` and `route
+target changed`. `semp-outage` is not logged while the other site answers.
+
+**Proxy.** New connections are dialled to the lost site, and fail, until 18 to
+21 s after the loss; then they are reset with `signal-lost`. The proxy does not
+promote a site. Once the operator has promoted the other site, it is served
+from the first round that reads it `Up`.
+
+**Operator.** First make sure that the site is really lost, at the site itself.
+A cut SEMP path to that one site, rejected credentials or an expired certificate
+there give the same lines and the same `signal-lost`, also without a
+`semp-outage`, while its brokers still serve; promoting then makes both sites
+active. The `class` of `semp probe failed` helps (`auth`, `tls`, `http`,
+`execute` and `parse` come from something that answers). When clients still
+connect through to the site during the hold, without `dial-failed` rejects, it
+is not lost; `dial-failed` alone can also be a cut network between the proxy and
+the site. Then promote the surviving site on the brokers. A promotion within
+about 21 s of the loss is read as a conflict with the lost site, which is held:
+the ERROR `conflict declared` is logged, new connections fail or are reset with
+`dr-conflict`, and the surviving site is served 18 to 21 s after the loss. This
+needs no action.
+
+**Then, before the lost site is reachable again, set its VPNs to standby.** A
+site that boots still configured active reads `Up` beside the promoted site.
+That is a conflict: once the returning node is confirmed, the promoted site, the
+right one, is either held for 15 s and then reset with `dr-conflict`, or reset
+with `dr-conflict` at once. At once is what happens when the VPN was refused in
+between (no promotion within about 21 s of the loss) and the returning node
+reads `Up` in the round that confirms it. After a promotion within that time the
+promoted site is held, except in the first 15 s after the end of that first
+conflict, when its old deadline still counts. How the site is kept out of reach
+until its VPNs are standby is outside the proxy. Established connections on the
+promoted site stay; with both sites active, proper operation of the brokers
+cannot be guaranteed.
+
+**Over.** `vpns[].result` shows `state: resolved`, the promoted site as
+`active_site` and, once the returned site answers, `standby_site`; its value in
+`values[]` is `standby`.
+
+### The conflict hold
+
+A conflict is two nodes of one site that both answer active (`ha-conflict`), or
+two sites that both read a VPN `Up` (`dr-conflict`). The brokers decide who
+serves; the proxy does not pick a winner.
+
+**Seen.** The attributes of the lines are `kind`, `site` or `vpn`, `held` (the
+node or site held) and `deadline`; the closing line has only the first two.
+
+| Line | When |
+| --- | --- |
+| ERROR `conflict declared` | A conflict episode opens |
+| ERROR `conflict returned` | The conflict comes back inside the open episode |
+| WARN `conflict hold is over: new connections are refused` | Once per episode, in the first conflict round at or after the deadline, and only when something was held |
+| INFO `conflict episode closed` | No round has seen the conflict for `hold` and at least `fall` rounds (15 s at the defaults) |
+
+When nothing is held, `held` reads `none: refused at once`, or `none: refused
+at once, the pair was not seen as active and standby`.
+
+While held, `/status` shows:
+
+- for a site: `sites[].state: conflict-held`, `hold` with `cause:
+  ha-conflict`, `until` and `seconds_left`, and `conflict_episode` with
+  `deadline`, `seconds_left` and `held_node`;
+- for a VPN: `vpns[].result` with `state: conflict-held`, `conflict_held:
+  true`, `active_site`, `deadline` and `seconds_left`, and `conflict_episode`
+  with `held_active_site`; each dialled outcome carries its own `deadline` and
+  `cause`.
+
+The metric word is `conflict-held` on `solace_proxy_site_ha_state` or
+`solace_proxy_vpn_state`; the deadline is in
+`solace_proxy_site_hold_until_timestamp_seconds` or
+`solace_proxy_vpn_conflict_hold_until_timestamp_seconds`.
+
+**Proxy.** New connections stay on the side served before until the deadline,
+`hold` (15 s) after the declaration, and are then reset with `ha-conflict` or
+`dr-conflict`. An HA conflict is declared 3 to 6 s after the second node claims
+activity, a DR conflict 0 to 3 s after the second site reads `Up`. A conflict
+that ends inside the hold resets nothing; one that ends later is served again
+at once. An HA conflict takes the site's standby-node routes down
+(`standby-unavailable`) at once.
+
+- There is one hold per episode. A conflict that returns inside the episode
+  keeps the first deadline. A new hold needs a closed episode and a pair seen
+  as active and standby since.
+- The side held is the one served before, which may be the side being left, as
+  after a promotion before the demotion.
+- There is no hold, and the refusal comes at once, when nothing was served
+  before; when a node was unread for the whole time and never answered "not
+  active" before answering active; when a lost site returns after the VPN had
+  been refused and reads it `Up` as soon as its node is confirmed; when a VPN
+  that is not replicated and has no `pinned_site` was served while the other
+  site was unread; after a reload that changes what a conflicted site or VPN
+  rests on; and with `hold: 0s`.
+- Replicas decide alone and can differ for up to `hold`: one that started or
+  restarted during the conflict refuses at once while the others hold.
+- A node of the conflict that stops being read keeps the conflict until 21 s
+  after its last "active" answer. If the original node dies during an overlap,
+  new connections fail on it until the deadline, are then reset, and reach the
+  survivor only 21 s after the dead node's last "active" answer.
+
+**Operator.** 15 s leaves little time, so alarm on the ERROR.
+
+- HA conflict: a fault of the broker pair; repair it. First rule out two
+  configured nodes that reach one broker (ERROR `two configured nodes answer
+  as one broker`).
+- DR conflict: first look at `vpns[].values[]`. A site that stays `kept: true`
+  is no longer read. If that site is lost and the other one was just promoted,
+  the conflict ends by itself 18 to 21 s after the loss; do not demote the
+  promoted site (see [DR uncontrolled
+  failover](#dr-uncontrolled-failover-and-the-returning-site)). When both sites
+  answer, set the VPN to standby at one of them. Which side should serve is
+  decided on the brokers' side, not from which side the proxy holds. For a VPN
+  that is not replicated, set `pinned_site`.
+
+**Over.** `state` is `resolved` again as soon as a round no longer sees the
+conflict and a node or site serves. The hold gauge is no sign of it: it also
+goes to 0 at the deadline, when the refusals start. `conflict episode closed`
+normally follows 15 s after the last conflict round, so 12 s after the first
+round without the conflict.
+
+### SEMP credential rotation or a locked account
+
+**Seen.** ERROR `semp credentials rejected` (`site`, `node`, `probe`, `status`,
+`username_file`, `password_file`) on the first rejection of a node, then WARN
+`semp probe failed` with `class=auth`. `solace_proxy_probe_auth_backoff` is 1;
+`/status` shows `backoff_until` on the node and `auth` or `backoff` as the
+request `result`. When every node rejects, `semp-outage` follows.
+
+**Proxy.** It reads both credential files again at once, then backs off per
+node: 3, 6, 12, 24, 48 and then every 60 s (the cap is reached 93 s after the
+first rejection). New connections that rest on a rejecting node are reset
+with `signal-lost` from 18 to 21 s after the fault.
+
+**Operator.** For a planned rotation use a second read-only account: create it
+on every broker, write it into the two credential files, reload (quadlet:
+replace the two secrets and restart, one replica at a time), check that
+`nodes[].requests[].result` reads `ok` on every replica and that no `semp
+credentials rejected` is logged, and only then remove the old account. When the
+password of the account in use changes instead, brokers and files must agree
+again within about 18 s, or new connections are refused.
+
+For a repair, write the new values into the two credential files, or fix the
+account on the broker. In the quadlet example the files are Podman secrets,
+which a running container does not read again: replace the secret and restart
+the service (`deploy/quadlet/README.md`). Besides a successful request, two
+things end the backoff at once:
+
+- a changed credential file, noticed at the next tick;
+- any reload (`kill -HUP`, or the watcher), whether or not a file changed.
+
+After a fix on the broker alone the next attempt comes within 60 s. Recovery is
+then at most 60 s plus the 3 to 6 s that confirm the node; a reload skips the
+wait.
+
+**Over.** INFO `semp auth backoff ended` (`why` is `a request succeeded`, `a
+credential file changed` or `the configuration was reloaded`). Only the first
+of these shows that the account works: check that the gauge stays 0 and the
+requests read `ok`.
+
+### Loss of the SEMP path
+
+**Seen.** WARN `semp probe failed` with a `class` (rate-limited);
+`solace_proxy_probe_total` by `result`; when every node fails, ERROR
+`semp-outage` with the class per node, `solace_proxy_semp_outage` 1 and
+`semp_outage.in_force` in `/status`. The ERROR comes with the first failed
+round, before anything is refused. It is not logged while one node answers.
+
+| `class` | What it says |
+| --- | --- |
+| `timeout` | No complete reply within `semp.timeout` (3 s): packets dropped on the path, or a broker that is slow or hung |
+| `connect` | Refused, unreachable, no address, or the connection broke: the SEMP service or port, routing, DNS (WARN `dns lookup failed`, ERROR `node name never resolved`) |
+| `tls` | Handshake or verification failed: expired certificate, wrong CA file, a name that does not match. The line names `server_name` |
+| `auth` | 401 or 403: see the credential runbook above |
+| `redirect` | The reply was a redirect, which is refused: check the SEMP port and anything between |
+| `http` | Another HTTP status; the line carries it |
+| `execute` | HTTP 200, but the broker did not report the command as `ok`: check what the SEMP account may run |
+| `parse` | The reply could not be used: not the expected XML or fields, or over the size limit |
+
+`pending` and `backoff` in the metric are not failure classes. WARN `semp
+request not sent: its time limit had passed when it was to start`, or `no round
+result published, marking the overdue round`, points at a stalled proxy
+process or host, not at a broker.
+
+**Proxy.** New connections are reset with `signal-lost` from 18 to 21 s after
+SEMP is lost; VPN routes from 15 to 18 s when the VPN list had no answer in its
+last round before that. This holds although the brokers may be healthy. It lasts
+until SEMP is readable and the node is confirmed again, 3 to 6 s later.
+Established connections are untouched. When only one of several replicas has the
+outage, it keeps its share of the clients and refuses them, since `/readyz`
+stays 200: take it out of the front until its path is repaired. A failure on the
+standby node takes only the standby-node routes; in `dr` mode a failure at one
+site takes what is served by that site.
+
+**Operator.** Repair the path the class points at. Do not restart the proxy to
+clear it: a restart closes the established connections, which cannot come back
+while every route refuses, and a new process holds no earlier target and
+refuses at once. Restart, one replica at a time, only when the repair needs it
+(a new Podman secret in the quadlet example, a key that a reload cannot change)
+or when the proxy itself is stalled (`/healthz` answers 503, or
+`round.synthetic` stays `true` in `/status`).
+
+**Over.** INFO `semp-outage ended` when a first node answers; the routes follow
+once a node is confirmed (`route target changed`, `state: dial`).
+
+### Consistency checks
+
+These log and count; none of them changes a route. All but the first are `dr`
+mode only, and for a pinned VPN apply to the pinned site. For the four checks,
+`solace_proxy_crosscheck_total` carries `site` and `check` and goes up in every
+round in which the check holds; the log line also carries `vpn`.
+
+| Seen | Meaning | What the operator does |
+| --- | --- | --- |
+| ERROR `two configured nodes answer as one broker` (`check=same-role`), once when it begins | Both nodes of a site report the same `active-standby-role`: usually both addresses reach one broker. An active one is then also an `ha-conflict` | Correct `host` or `probe_host` of the nodes and reload |
+| WARN `cross-check` with `check=active-vpn-not-up`, once when it begins, never an ERROR | The active node's VPN reads `not-up`. New connections of the default route are refused with `vpn-not-up`, unless the other site reads the VPN `Up`: that site then serves, and only the standby-site routes are refused | Enable the VPN, unless it is disabled or absent at this site on purpose |
+| WARN `cross-check` with `check=inactive-vpn-up` (rate-limited), then ERROR `cross-check contradiction lasts` after `fall` rounds | A node that does not read `Local Active` reads the VPN `Up` or `Standby` | Compare `primary_activity`, `backup_activity` and `readings[]` of the node with the broker. That a healthy HA-standby node reads `Down` is not confirmed on a broker |
+| The same pair with `check=site-two-nodes-up` | Both nodes of one site read the VPN `Up` | Check the HA pair |
+| ERROR `VPN is not in the reply of any node; check the SEMP user's access (U4, U8) and the VPN name` (rate-limited); `solace_proxy_vpn_absent` 1; `vpns[].absent` | Every resolved node the VPN is read at sent a complete list without it. The proxy keeps running and refuses the VPN's routes | First the access level of the SEMP account, then the VPN name in the config, then whether the VPN exists. INFO `VPN is in a reply again` ends it |
+
+INFO `cross-check ended` closes a cross-check. A related ERROR, `not a
+messaging node; remove it from the config`, names a node whose role is neither
+`Primary` nor `Backup`, such as a monitor node.
+
+### A rejected reload
+
+ERROR `reload rejected` lists every problem;
+`solace_proxy_reload_total{result="rejected"}` goes up and `/status` shows
+`reload.result: rejected`. The running config stays in force, but the next
+start, an unplanned one included, reads the rejected file: an invalid file stops
+that start, and a file that was rejected only because its change needs a restart
+(`mode`, `group`, `admin.bind`, `admin.pprof`, an overlapping bind) is applied
+by it. So correct or restore the file soon and send SIGHUP again; `reload
+accepted` ends it. For a change that needs a restart, restart instead. Details
+are under [Reload](#reload).
+
+### Rolling restart of several replicas
+
+**Operator.** Restart one replica at a time, and only when no conflict is open,
+no site shows `state: held` and no `semp-outage` is in force: a new process
+holds nothing and refuses where the others still hold, and the clients that the
+restart drops may find no replica that serves. A restart that is itself the
+repair is the exception. Before the next one, wait until the restarted replica
+answers 200 on `/readyz` and its routes show the same `state` and `node` as on
+the other replicas (`dial` on the default routes). `/readyz` alone is not
+enough: it is 200 while every route refuses, and it is all that a Kubernetes
+rollout waits for. So pause the rollout when the first pod is replaced (`kubectl
+-n solace-proxy rollout pause deployment/solace-proxy`), check that pod, then
+`rollout resume`. The others must have room for its clients (`capacity.md`,
+Sizing rule).
+
+**Proxy.** A stopping replica follows [Shutdown](#shutdown): `not-ready` at
+once, `shutdown.pre_stop_delay` (default 0 s) of accepting on,
+`shutdown.drain_timeout` (20 s) for connections to end, the rest closed over
+`shutdown.close_spread` (5 s); those clients reconnect. A starting replica has
+its listeners open before warm-up ends and resets with `starting` for 3 to 5 s,
+so whatever spreads clients should follow `/readyz`. A TCP check of a listener
+port passes already during warm-up. The Compose and quadlet examples do not
+publish the admin port (do not publish it for this): there, take the replica
+out of the front before the restart and put it back when it is ready.
+
+The kill timeout must exceed the sum of the three settings plus a few seconds.
+The shipped examples set `stop_grace_period: 40s` (Compose), `StopTimeout=40`
+with `TimeoutStopSec=60` (quadlet) and `terminationGracePeriodSeconds: 45`
+(Kubernetes, with `pre_stop_delay: 5s`, one pod at a time). Raise them with the
+settings. See `deployment.md` for each runtime.
+
+**Over.** Every replica is ready and reports the same `version` and
+`config_hash` in `/status`.
+
+### Capacity alarms
+
+No load gate has been run yet: the default cap of 20,000 connections and every
+memory figure are design figures, not measurements (`capacity.md`).
+
+| Alarm on | At | Why |
+| --- | --- | --- |
+| Sum of `solace_proxy_connections_open` over the listeners of an instance | Above `(N - 1) / N * limits.max_connections` with N replicas (15,000 for 4 at 20,000) | Above it, the other replicas cannot take the load of one that is down |
+| `solace_proxy_connections_open` of a listener | Near its `max_connections`, when one is set | Clients are reset at the cap |
+| Any increase of `solace_proxy_connection_rejects_total` with `cap-global`, `cap-listener`, `cap-source`, `peek-slots` or `dial-slots` | Any | A limit is being hit (see Reject reasons) |
+| Any increase of `solace_proxy_dial_errors_total{reason="port-exhausted"}` | Any | No local port left toward a node: live connections plus 60 s of clean closes have filled the port range |
+| `process_open_fds` against `process_max_fds` | Approaching it; the budget is `6 * limits.max_connections + 1024` | New connections fail when descriptors run out |
+| `process_resident_memory_bytes`, and the container's own memory figure | Approaching the memory limit (1.5 GiB in the shipped examples) | Without splice each connection costs 64 KiB more; kernel socket memory is not in the process figure |
+
+How close to a limit an alarm fires is the operator's choice.
+
+The reject and dial error series do not exist before their first event, so
+`increase()` alone misses the first burst. Alarm also when a series appears,
+for example `solace_proxy_dial_errors_total{reason="port-exhausted"} unless
+solace_proxy_dial_errors_total{reason="port-exhausted"} offset 5m`.
+
+## Troubleshooting by refusal reason
+
+The reason of a route is in `/status` (`listeners[].routes[].outcome.reason`,
+with a `detail` text) and in `solace_proxy_connection_rejects_total`. The line
+`connection rejected` is INFO at the default `log.connections: errors` and DEBUG
+with `off` (WARN for a cap or a full slot pool), one a minute per listener and
+reason; the counter has the totals. The causes below are in the order to check
+them.
+
+### `starting`
+
+1. Warm-up after a start, 3 to 5 s; a VPN just added by a reload, until the
+   next round; a connection caught by a reload commit. All pass on their own.
+2. No round is being published, if it lasts.
+
+First look: `/readyz`, then `/healthz` and `round.number` in `/status`.
+
+### `signal-lost`
+
+1. The SEMP path or account: see the two runbooks above.
+2. A node that is down with no other node confirmed (failover running, or the
+   site lost).
+3. `dr` mode: the VPN list alone fails, so the readings have ended.
+4. A reload that changed a node's identity (passes in 3 to 6 s), or a stalled
+   proxy (published state older than 12 s).
+
+First look: `semp_outage` and `nodes[].requests[].result` in `/status`.
+
+### `none-active`
+
+1. A failover or switchover is running.
+2. `dr` mode: both sites read `Standby`, as between the two steps of a
+   controlled failover.
+3. Every node answers but none is active: redundancy released or shut down, or
+   the configured nodes are not messaging nodes.
+
+First look: `nodes[].verdict`, `primary_activity` and `backup_activity`; in
+`dr` mode `vpns[].values[]`.
+
+### `ha-conflict`
+
+The end of a conflict hold, or a conflict with nothing to hold.
+
+1. Two configured nodes reach one broker (ERROR `two configured nodes answer as
+   one broker`).
+2. A real fault of the HA pair: both nodes claim activity.
+3. One node of an earlier conflict went unread: it clears 21 s after that
+   node's last "active" answer.
+
+First look: the `conflict declared` ERROR, then both nodes in `/status`.
+
+### `dr-conflict`
+
+The end of a conflict hold, or a conflict with nothing to hold.
+
+1. A promotion within about 21 s of a site loss: the last `Up` of the lost site
+   is kept (`values[].kept`). It ends by itself; demote nothing.
+2. A returning site that was not set to standby.
+3. A promotion before the demotion.
+4. A VPN that is not replicated, has no `pinned_site` and is `Up` at both
+   sites.
+
+First look: `vpns[].result.detail` and `values[]`.
+
+### `vpn-not-up`
+
+`dr` mode only. The detail names each site and its value (`Up`, `Standby`,
+`not-up` or `none`), with `(kept)` for a kept reading; for a pinned VPN it
+starts with `pinned;` and names the pinned site only.
+
+1. A switchover or an HA failover is running: the VPN is not yet `Up`.
+2. The VPN is disabled, down or shut down where it should serve.
+3. The VPN is missing from the list: a wrong name, or the access level of the
+   SEMP account. `kind` is then `absent` in `nodes[].readings[]`;
+   `vpns[].absent` is `true` only when it is missing at every site.
+4. A VPN with `pinned_site` reads `Standby` there: it was switched to the other
+   site, and a pinned VPN does not follow a switchover.
+
+First look: the detail, then `nodes[].readings[]` (`local_status`,
+`down_reason`).
+
+### `standby-unavailable`
+
+Only a route with a standby selector gets it.
+
+1. The standby node is down or unread.
+2. The other site does not read the VPN `Standby`, or its reading has ended.
+3. An HA conflict round, which has no standby node.
+4. The group has no such standby: `ha` mode has no standby site, and a
+   one-node site has no standby node.
+
+First look: the detail, then `sites[].standby_node` and
+`vpns[].result.standby_site`.
+
+## Guidance for client applications
+
+- **One host name.** Give clients one name for the proxy (a VIP, a DNS name or
+  a load balancer in front of the replicas), the same for both DR sites: the
+  proxy picks the site, so a client needs no host list. The port or SNI name a
+  client uses must match the VPN it logs in to.
+- **Reconnect for at least 300 s.** Solace's HA guidance, not tested against
+  this proxy: reconnect retries 20, retry wait 3000 ms and retries per host 5
+  (20 x 5 x 3 s = 300 s). For DR, reconnect retries -1. API defaults are far
+  shorter (JCSMP: about 9 s), shorter than a failover can take.
+- **A refusal is accept, then reset.** The TCP connection opens and is reset at
+  once, before the broker is reached. The client should treat it as any lost
+  connection and retry.
+- **Established connections** are left alone by the proxy in a failover; they
+  end when the broker closes them, or by keepalive and the TCP user timeout
+  when the peer is dead.
+- Which client APIs send SNI has not been measured.
+- What the broker does to open connections on a release or a demotion has not
+  been measured.
