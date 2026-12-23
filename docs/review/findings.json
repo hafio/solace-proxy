@@ -1,0 +1,1479 @@
+{
+  "version": 1,
+  "updated": "2026-12-24",
+  "next_id": 57,
+  "runs": [
+    {
+      "date": "2026-12-24",
+      "commit": "60b07a1",
+      "report": "docs/review/2026-12-24-critical-review.md",
+      "areas": [
+        "all"
+      ],
+      "new": 56,
+      "open": 0,
+      "fixed": 0,
+      "reopened": 0,
+      "accepted": 0
+    }
+  ],
+  "findings": [
+    {
+      "id": "CR-0001",
+      "fingerprint": "7c4fb0f4ac29",
+      "title": "listenerSettings drops any new listener field silently on the connection path",
+      "area": "design",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/proxy/handle.go:47-62",
+        "docs/architecture.md:645-649",
+        "internal/proxy/routes.go:186"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0002",
+      "fingerprint": "410d5f676ed1",
+      "title": "Default branches read any new probe kind as P1 in three places",
+      "area": "design",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/probe/probe.go:131-137",
+        "internal/probe/semp.go:81-86",
+        "internal/probe/runner.go:399-423",
+        "internal/probe/runner.go:221-226",
+        "docs/architecture.md:539-542"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0003",
+      "fingerprint": "32be1531f223",
+      "title": "internal/state/store.go holds seven jobs; each gauge's labels are written twice by hand",
+      "area": "design",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/state/store.go:15-155",
+        "internal/state/store.go:923-993",
+        "internal/state/store.go:1010-1057",
+        "internal/state/store.go:1059-1109",
+        "internal/state/store.go:1111-1411",
+        "internal/state/store_test.go:330-357"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0004",
+      "fingerprint": "a8fc9d284d0f",
+      "title": "Rule registry is bypassed for five key types although its contract says it is the only gate",
+      "area": "design",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/validate/registry.go:35-37",
+        "internal/validate/registry.go:84-92",
+        "internal/config/loader.go:346-354",
+        "internal/config/loader.go:388-394",
+        "internal/config/listeners.go:103-110",
+        "internal/config/listeners.go:274-288",
+        "internal/config/listeners.go:323-331",
+        "internal/config/raw_test.go:59-67"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0005",
+      "fingerprint": "be882d2644b8",
+      "title": "The default of admin.bind is written twice",
+      "area": "design",
+      "severity": "nit",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/config/config.go:133-134",
+        "internal/config/loader.go:346"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0006",
+      "fingerprint": "53869db31253",
+      "title": "Two texts still say node names are unique per site, against H42",
+      "area": "design",
+      "severity": "nit",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/model/settings.go:230-231",
+        "internal/state/store.go:115-117",
+        "internal/config/loader.go:296-298"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0007",
+      "fingerprint": "0fef002ceb2e",
+      "title": "A `parse` failure never drops the session cookie, so one form of expired session never heals",
+      "area": "correctness",
+      "severity": "major",
+      "confidence": "suspected",
+      "status": "open",
+      "locations": [
+        "internal/probe/client.go:498-508",
+        "internal/probe/client.go:549-552",
+        "internal/probe/runner.go:547-549",
+        "internal/probe/session.go:132-137",
+        "docs/plan/design.md:471-475"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0008",
+      "fingerprint": "8e2a4a5e3142",
+      "title": "loadgen counts any bytes as a good echo, so L1, L5, L6 and L7 pass on corrupted data",
+      "area": "correctness",
+      "severity": "major",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "tools/loadgen/conn.go:367-381",
+        "tools/loadgen/conn.go:418-425",
+        "tools/loadgen/hist.go:58-59",
+        "docs/capacity.md:287-290",
+        "docs/capacity.md:423-425",
+        "docs/capacity.md:437-442"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0009",
+      "fingerprint": "9286ceb9d8d1",
+      "title": "A 401 or 403 on one request kind only never backs off, logs an ERROR about every round and uses up the SEMP sessions",
+      "area": "correctness",
+      "severity": "major",
+      "confidence": "suspected",
+      "status": "open",
+      "locations": [
+        "internal/probe/runner.go:434-486",
+        "internal/probe/session.go:76-83",
+        "internal/probe/backoff_test.go:185-211"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0010",
+      "fingerprint": "eadffa703265",
+      "title": "L2, L3-hold and L4 pass with hung relays, and L4 does not check that the route changed",
+      "area": "correctness",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "docs/capacity.md:298-300",
+        "docs/capacity.md:317-322",
+        "docs/capacity.md:354-355",
+        "docs/capacity.md:381-385",
+        "tools/loadgen/engine.go:86-89",
+        "tools/loadgen/dial.go:27"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0011",
+      "fingerprint": "92f7ed4a0238",
+      "title": "fakebroker backend stops accepting for good, silently, on any accept error",
+      "area": "correctness",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/fakebroker/backend.go:70-76",
+        "tools/fakebroker/stack.go:102-103",
+        "docs/capacity.md:111-116"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0012",
+      "fingerprint": "d09539a6d652",
+      "title": "labcapture drops the reply to a refused session cookie and times both requests as one",
+      "area": "correctness",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "tools/labcapture/capture.go:255-263",
+        "tools/labcapture/capture.go:333-340",
+        "docs/plan/facts.md:204-205"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0013",
+      "fingerprint": "f4a89f64dafd",
+      "title": "The address of a dial that no request took is not recorded, against design 4.1",
+      "area": "correctness",
+      "severity": "nit",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/probe/client.go:470-479",
+        "internal/probe/session.go:158-177"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0014",
+      "fingerprint": "e5ebb4440c07",
+      "title": "One request kind failing for good logs a node in twice every 2 to 3 rounds, and no log line says so",
+      "area": "resilience",
+      "severity": "major",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/probe/session.go:76-96",
+        "internal/probe/client.go:498-508",
+        "internal/probe/semp.go:113-122",
+        "internal/probe/runner.go:51-59"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0015",
+      "fingerprint": "0d9e8f04d64a",
+      "title": "Three standing states send a Basic login at every poll without the WARN that should say so",
+      "area": "resilience",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/probe/client.go:481-497",
+        "internal/probe/session.go:64-69",
+        "docs/operations.md:805-810",
+        "docs/plan/design.md:462-478"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0016",
+      "fingerprint": "0e30a2a938ed",
+      "title": "Credential files are read on the round runner, so a stalled mount stops the probes of every node",
+      "area": "resilience",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/probe/runner.go:463",
+        "internal/probe/runner.go:502-524",
+        "internal/probe/runner.go:251",
+        "docs/operations.md:480-487"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0017",
+      "fingerprint": "cd93908e5376",
+      "title": "The state store writes log lines to stderr under its mutex, against its `never waits` contract",
+      "area": "resilience",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/app/build.go:286-290",
+        "internal/state/store.go:307-347",
+        "internal/state/store.go:592-606",
+        "internal/app/osprocess.go:40",
+        "internal/admin/logging.go:191"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0018",
+      "fingerprint": "84eba43b4048",
+      "title": "An accept error on the admin port that net/http does not retry stops the whole proxy",
+      "area": "resilience",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/admin/admin.go:136-141",
+        "internal/app/build.go:383-386",
+        "internal/app/app.go:142-148",
+        "internal/proxy/listener.go:242-252",
+        "docs/plan/design.md:1227-1230"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0019",
+      "fingerprint": "bde1d663faa3",
+      "title": "SNI peek memory (264 KiB times max_peeks per listener) is missing from the memory budget",
+      "area": "resilience",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/proxy/peek.go:76-82",
+        "internal/proxy/handle.go:477-485",
+        "internal/config/loader.go:367-369",
+        "docs/capacity.md:11-40",
+        "docs/configuration.md:380"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0020",
+      "fingerprint": "94de567d2371",
+      "title": "A panic in the second relay goroutine ends the process, against the promise of E60",
+      "area": "resilience",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/proxy/relay.go:286-290",
+        "internal/proxy/relay.go:390-398",
+        "internal/proxy/listener.go:290-301",
+        "internal/proxy/handle.go:222-223",
+        "docs/architecture.md:119-123"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0021",
+      "fingerprint": "c1acd62563cc",
+      "title": "Admin endpoint has no connection cap and its connections are not in the descriptor budget",
+      "area": "resilience",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/admin/admin.go:105-113",
+        "internal/app/selfcheck.go:16-20",
+        "internal/app/selfcheck.go:147-150",
+        "internal/config/loader.go:346"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0022",
+      "fingerprint": "b346e5d1a1fd",
+      "title": "Handler.Handle does the whole connection path in one function of 228 lines",
+      "area": "quality",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/proxy/handle.go:224-452"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0023",
+      "fingerprint": "56b5d9d25bd5",
+      "title": "checkCredentialFiles reads the files again per node and drops the error",
+      "area": "quality",
+      "severity": "nit",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/probe/runner.go:510-522",
+        "internal/probe/creds.go:67-76"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0024",
+      "fingerprint": "a73b92bb7d64",
+      "title": "Two operator texts mislead: the host name warning, and `to=/` for a route without a target",
+      "area": "quality",
+      "severity": "nit",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/app/selfcheck.go:52",
+        "internal/state/store.go:780-788",
+        "internal/model/ids.go:32-34"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0025",
+      "fingerprint": "96fcc8ede56d",
+      "title": "The locked log buffer and the poll helper are written again in most test packages",
+      "area": "quality",
+      "severity": "nit",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/probe/helpers_test.go:24-57",
+        "internal/admin/helpers_test.go:21",
+        "internal/proxy/reject_test.go:19",
+        "internal/app/helpers_test.go:67",
+        "internal/integration/harness_test.go:85-116",
+        "tools/fakebroker/sync_test.go:14",
+        "tools/labcapture/helpers_test.go:25"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0026",
+      "fingerprint": "3741373d1422",
+      "title": "Lab fixture tests keep skipping after fixtures arrive, against the work order",
+      "area": "tests",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/state/store_test.go:932-943",
+        "internal/probe/watchdog_test.go:550-558",
+        "docs/plan/work-orders.md:365-366",
+        "docs/plan/work-orders.md:1063-1067",
+        "scripts/dev.sh:157-168"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0027",
+      "fingerprint": "6e3c17f5024e",
+      "title": "A reply cut or stalled inside its body is untested, and its class contradicts the runbook",
+      "area": "tests",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/probe/client.go:531-538",
+        "internal/fakebroker/node.go:513-526",
+        "docs/operations.md:823-829",
+        "tools/labcapture/capture_test.go:356-359"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0028",
+      "fingerprint": "47763588c3ea",
+      "title": "Log texts the runbook tells operators to search for are pinned by no test",
+      "area": "tests",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/state/store.go:20-47",
+        "internal/admin/docs_test.go:21-50",
+        "internal/state/scenarios_ha_test.go:521",
+        "docs/operations.md:857-871"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0029",
+      "fingerprint": "838b3658962c",
+      "title": "Two tests give real sockets 200 ms of wall time and can fail on a loaded runner",
+      "area": "tests",
+      "severity": "minor",
+      "confidence": "suspected",
+      "status": "open",
+      "locations": [
+        "internal/proxy/handle_test.go:508-524",
+        "internal/proxy/handle_helpers_test.go:199-207",
+        "internal/probe/runner_test.go:923-972"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0030",
+      "fingerprint": "4bb965baacb3",
+      "title": "The uncovered comment on stateOf is wrong: a named test runs that line",
+      "area": "tests",
+      "severity": "nit",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/probe/client.go:124-130",
+        "internal/probe/client.go:61-63",
+        "internal/probe/review_test.go:505-515"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0031",
+      "fingerprint": "d5ec506386fb",
+      "title": "The image goes live under latest and the version tags before the trivy gate that may reject it",
+      "area": "cicd",
+      "severity": "major",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        ".github/workflows/tag.yml:189-207",
+        ".github/workflows/tag.yml:209-226",
+        ".github/workflows/tag.yml:13-14"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0032",
+      "fingerprint": "efe833d636e9",
+      "title": "No step starts the released image or compares its version; the arm64 image is never checked",
+      "area": "cicd",
+      "severity": "major",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        ".github/workflows/tag.yml:140-226",
+        ".github/workflows/tag.yml:264-333",
+        "scripts/dev.sh:231-256",
+        "docs/plan/work-orders.md:148-149"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0033",
+      "fingerprint": "147f288af1f2",
+      "title": "Re-running tag.yml for a released version replaces its image but keeps the old release notes",
+      "area": "cicd",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        ".github/workflows/tag.yml:302-306",
+        ".github/workflows/tag.yml:189-197",
+        ".github/workflows/tag.yml:13-14"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0034",
+      "fingerprint": "08566aec8c3f",
+      "title": "A hotfix on an older line moves the major image tag back to the older release",
+      "area": "cicd",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        ".github/workflows/tag.yml:179-183",
+        ".github/workflows/tag.yml:66-69"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0035",
+      "fingerprint": "47f054ca8510",
+      "title": "The gate on Dependabot PRs runs none of the seven actions that only tag.yml uses",
+      "area": "cicd",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        ".github/workflows/ci.yml:15-25",
+        ".github/dependabot.yml:15-17",
+        ".github/workflows/tag.yml:162-226",
+        ".github/workflows/tag.yml:286"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0036",
+      "fingerprint": "4d86bcda4a6f",
+      "title": "scan skips the image half and passes when docker info prints anything but 'linux' first",
+      "area": "cicd",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "scripts/dev.sh:214-224",
+        "scripts/dev.sh:239-242",
+        "scripts/dev.ps1:323-332",
+        "scripts/dev.ps1:348-351"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0037",
+      "fingerprint": "07154d8cd1a6",
+      "title": "scan fails on a vulnerability without a fix, which the dev-script contract says must pass",
+      "area": "cicd",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "scripts/dev.sh:226-233",
+        "scripts/dev.ps1:335-342"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0038",
+      "fingerprint": "f6dab8003671",
+      "title": "The generated release notes carry neither the licence id nor the changes of the release",
+      "area": "cicd",
+      "severity": "minor",
+      "confidence": "suspected",
+      "status": "open",
+      "locations": [
+        ".github/workflows/tag.yml:315-321",
+        "docs/plan/licence.md:49-51",
+        "CHANGELOG.md:3-39"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0039",
+      "fingerprint": "da880c5447d9",
+      "title": "The image's Go version is not tied to go.mod, and Dependabot image bumps fail on a test literal",
+      "area": "build",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "Dockerfile:19-20",
+        "go.mod:3-5",
+        ".github/dependabot.yml:30-41",
+        "deploy/posture_test.go:1026-1030",
+        "deploy/posture_test.go:661-667"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0040",
+      "fingerprint": "de213aaab0a9",
+      "title": "Loader accepts two nodes with the same probe address, one broker named twice",
+      "area": "interfaces",
+      "severity": "major",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/config/loader.go:276-299",
+        "internal/model/settings.go:42-49",
+        "internal/state/checks.go:52-64",
+        "docs/operations.md:735-742"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0041",
+      "fingerprint": "7032e4997984",
+      "title": "sni.default loads although no policy uses it, so the default route is never taken",
+      "area": "interfaces",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/config/listeners.go:299-313",
+        "internal/proxy/routes.go:104-121",
+        "internal/proxy/routes.go:253-267",
+        "internal/config/listeners_test.go:54-56",
+        "docs/configuration.md:352-369"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0042",
+      "fingerprint": "894535d51626",
+      "title": "Values that cannot take effect load without a warning, and one gives a misleading reject reason",
+      "area": "interfaces",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/config/listeners.go:299",
+        "internal/config/loader.go:376-380",
+        "internal/config/config.go:367-369",
+        "internal/proxy/handle.go:307-312",
+        "internal/proxy/handle.go:337-342",
+        "docs/operations.md:210",
+        "internal/validate/registry.go:250",
+        "internal/probe/prober.go:125-128"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0043",
+      "fingerprint": "aa45662bc27b",
+      "title": "solace_proxy_semp_plaintext reports the opt-in flag, not plain HTTP as its help and docs say",
+      "area": "interfaces",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/app/selfcheck.go:69",
+        "internal/model/metrics_ids.go:285-289",
+        "docs/operations.md:150",
+        "docs/operations.md:366-370"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0044",
+      "fingerprint": "d7fb504bc8bd",
+      "title": "SNI routes are identified only by list position in metrics, logs and /status",
+      "area": "interfaces",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/config/listeners.go:319-322",
+        "internal/admin/status.go:214-218",
+        "internal/admin/status.go:404-408",
+        "internal/state/store.go:1241-1245",
+        "internal/state/store.go:784-789",
+        "docs/operations.md:472-478"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0045",
+      "fingerprint": "93d21b47cdf9",
+      "title": "No compatibility promise for config version, /status schema, metric names or alarmed log lines",
+      "area": "interfaces",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/admin/status.go:10-11",
+        "internal/validate/numbers.go:199-204",
+        "docs/operations.md:34",
+        "docs/operations.md:730",
+        "internal/admin/docs_test.go:24-50",
+        "internal/state/store.go:15-40"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0046",
+      "fingerprint": "74c584a96d67",
+      "title": "healthcheck turns a healthy container unhealthy when a reload rejects a changed admin.bind",
+      "area": "interfaces",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/app/health.go:28-48",
+        "internal/config/config.go:136-142",
+        "docs/operations.md:38-48",
+        "docs/operations.md:876-886"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0047",
+      "fingerprint": "e021b447af44",
+      "title": "--help is an unknown command and -h of a subcommand exits 2; no text describes the commands",
+      "area": "interfaces",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "cmd/solace-proxy/main.go:22-23",
+        "cmd/solace-proxy/main.go:55-69",
+        "cmd/solace-proxy/main.go:97-99",
+        "cmd/solace-proxy/main.go:131-133",
+        "tools/labcapture/main.go:145-151"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0048",
+      "fingerprint": "cf3ebd5341e6",
+      "title": "One wrong site name in a target gives a second, false error",
+      "area": "interfaces",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/config/listeners.go:134-161",
+        "internal/config/listeners.go:190-193",
+        "internal/config/listeners.go:340-350"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0049",
+      "fingerprint": "a48d1fcec91a",
+      "title": "Failed dials leave /status looking healthy and cannot be tied to a route or node in metrics",
+      "area": "observability",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/proxy/handle.go:366-377",
+        "internal/proxy/handle.go:395-419",
+        "internal/proxy/status.go:11-17",
+        "internal/proxy/status.go:59-69",
+        "internal/proxy/reject.go:62-80",
+        "internal/proxy/reject.go:103-114",
+        "internal/model/status.go:33-43"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0050",
+      "fingerprint": "c3355b4f160e",
+      "title": "Reject, dial error and connections_open series are absent until their first event",
+      "area": "observability",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/metrics/metrics.go:77-84",
+        "internal/proxy/registry.go:267-288",
+        "internal/app/build.go:239-245",
+        "docs/operations.md:927-941"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0051",
+      "fingerprint": "09535e4e3d5e",
+      "title": "Effective limits and timings are not visible after start, and a reload can log an empty change list",
+      "area": "observability",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/admin/logging.go:170-185",
+        "internal/app/reload.go:641-661",
+        "internal/config/diff.go:14-32",
+        "docs/operations.md:528-537",
+        "internal/app/reload.go:637-662"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0052",
+      "fingerprint": "e0fe4d8a5b08",
+      "title": "Accept failures, panics and failed prefaces have no metric, and a failing accept loop stays healthy",
+      "area": "observability",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "internal/proxy/listener.go:214-252",
+        "internal/proxy/listener.go:308-327",
+        "internal/proxy/handle.go:431-451"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0053",
+      "fingerprint": "91afd40be538",
+      "title": "The operations guide recommends no alarm for clients being refused",
+      "area": "observability",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "docs/operations.md:922-941",
+        "docs/operations.md:730"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0054",
+      "fingerprint": "27545656391b",
+      "title": "The dev scripts set GOTOOLCHAIN, which the dev-script contract forbids",
+      "area": "conventions",
+      "severity": "minor",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "scripts/dev.sh:19-25",
+        "scripts/dev.ps1:20-27"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0055",
+      "fingerprint": "05c3e908c0f0",
+      "title": "up and down still treat the dev stack as future work and pass when its file is missing",
+      "area": "conventions",
+      "severity": "nit",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "scripts/dev.sh:258-267",
+        "scripts/dev.ps1:369-378"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    },
+    {
+      "id": "CR-0056",
+      "fingerprint": "0157a183e83e",
+      "title": "design.md says go.mod comments give the reason for each dependency; go.mod has no comments",
+      "area": "conventions",
+      "severity": "nit",
+      "confidence": "verified",
+      "status": "open",
+      "locations": [
+        "docs/plan/design.md:1908-1913",
+        "go.mod:13-17"
+      ],
+      "first_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "last_seen": {
+        "date": "2026-12-24",
+        "commit": "60b07a1"
+      },
+      "resolved": null,
+      "history": [],
+      "notes": ""
+    }
+  ]
+}
